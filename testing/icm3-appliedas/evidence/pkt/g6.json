@@ -1,0 +1,203 @@
+{
+ "gate": "g6",
+ "label": "pkt-g6",
+ "core": "4b0419e20180f708193f01b77ee6dd73eb69427b",
+ "packets": {
+  "candidate": {
+   "dir": "C:\\ai-work\\testing\\_test-runs\\icm3-appliedas\\packet-51d4b171",
+   "commit": "51d4b171e4720de30045219ba423b8fbb08d32a3"
+  },
+  "cp083": {
+   "dir": "C:\\ai-work\\testing\\_test-runs\\icm3-appliedas\\packet-41ff6da0",
+   "commit": "41ff6da0c7b50071f42420aefb98c9d77501abb2"
+  },
+  "candidateNoCounter": {
+   "dir": "C:\\ai-work\\testing\\_test-runs\\icm3-appliedas\\packet-51d4b171-nodeepseek",
+   "commit": "51d4b171e4720de30045219ba423b8fbb08d32a3",
+   "base": "C:\\ai-work\\testing\\_test-runs\\icm3-appliedas\\packet-51d4b171"
+  },
+  "cp083NoCounter": {
+   "dir": "C:\\ai-work\\testing\\_test-runs\\icm3-appliedas\\packet-41ff6da0-nodeepseek",
+   "commit": "41ff6da0c7b50071f42420aefb98c9d77501abb2",
+   "base": "C:\\ai-work\\testing\\_test-runs\\icm3-appliedas\\packet-41ff6da0"
+  }
+ },
+ "started": "2026-11-20T16:08:22.186Z",
+ "data": {
+  "established": {
+   "labels": [
+    "msg0001",
+    "msg0002",
+    "msg0003"
+   ],
+   "calls": {
+    "init": "call_fx_5",
+    "t6": "call_fx_6",
+    "queueClear": "call_fx_7",
+    "q": "call_fx_8",
+    "n": "call_fx_9",
+    "execute": "call_fx_10"
+   },
+   "results": {
+    "init": "Management phase initiated.\n\n<icm-id>msg0007</icm-id>",
+    "t6": "{\"error\":{\"type\":\"tool.execution\",\"message\":\"Invalid arguments for tool \\\"compress\\\":\\n- content.summary: Invalid input: expected string, received undefined\\n\\nArguments provided:\\n{\\n  \\\"topic\\\": \\\"FX copied display\\\",\\n  \\\"content\\\": {\\n    \\\"startId\\\": \\\"msg0001\\\",\\n    \\\"endId\\\": \\\"msg0001\\\"\\n  },\\n  \\\"applied_as\\\": \\\"b1\\\"\\n}\\n\\nUpdate the arguments and call the tool again.\\n<icm-id>msg0009</icm-id>\"},\"content\":[]}",
+    "queueClear": "Queue is already empty.\n\n<icm-id>msg0011</icm-id>",
+    "q": "Queued compress for message range msg0001 to msg0001: 1 message(s) (1 tool call(s)) planned for summary replacement.\nPlanned reduction: ~6.4K.\nQueue: 1 operation, ~6.4K planned.\nProjected after execution: ~1% (~986.7K before model input limit) — currently ~2%.\n<icm-id>msg0012</icm-id>",
+    "n": "Queued compress for message range msg0002 to msg0002: 1 message(s) (1 tool call(s)) planned for summary replacement.\nPlanned reduction: ~6.6K.\nQueue: 2 operations, ~13.0K planned.\nProjected after execution: ~1% (~992.9K before model input limit) — currently ~2%.\n<icm-id>msg0013</icm-id>",
+    "execute": "Executed: 2 ops, ~13.2K → ~252.\n<icm-id>msg0014</icm-id>"
+   }
+  },
+  "shapedAt": 1,
+  "firstShape": 1
+ },
+ "providerState": {
+  "serial": 13,
+  "rejections": 0,
+  "unexpected": 0
+ },
+ "remainingProcesses": [],
+ "generations": [
+  {
+   "generation": "first",
+   "packet": "candidate",
+   "packetCommit": "51d4b171e4720de30045219ba423b8fbb08d32a3",
+   "placeholders": true,
+   "pid": 25276,
+   "origin": "http://127.0.0.1:60138",
+   "at": "2026-11-20T16:08:49.312Z"
+  }
+ ],
+ "checks": [
+  {
+   "id": "t6.refused-at-content.summary",
+   "ok": true,
+   "detail": {
+    "refusal": "Invalid arguments for tool \"compress\":\n- content.summary: Invalid input: expected string, received undefined\n\nArguments provided:\n{\n  \"topic\": \"FX copied display\",\n  \"content\": {\n    \"startId\": \"msg0001\",\n    \"endId\": \"msg0001\"\n  },\n  \"applied_as\": \"b1\"\n}\n\nUpdate the arguments and call the tool agai"
+   }
+  },
+  {
+   "id": "t6.echo-and-tail",
+   "ok": true
+  },
+  {
+   "id": "t6.nothing-staged",
+   "ok": true,
+   "detail": {
+    "queueClear": "Queue is already empty.\n\n<icm-id>msg0011</icm-id>"
+   }
+  },
+  {
+   "id": "t6.stored-errored",
+   "ok": true,
+   "detail": {
+    "status": "error"
+   }
+  },
+  {
+   "id": "t4.stored-input-keeps-raw-applied_as-first",
+   "ok": true,
+   "detail": {
+    "keys": [
+     "applied_as",
+     "topic",
+     "content"
+    ],
+    "status": "completed"
+   }
+  },
+  {
+   "id": "t4.completed-and-staged",
+   "ok": true,
+   "detail": {
+    "result": "Queued compress for message range msg0001 to msg0001: 1 message(s) (1 tool call(s)) planned for summary replacement.\nPlanned reduction: ~6.4K.\nQueue: 1 operation, ~6.4K planned.\nProjected after execution: ~1% (~986.7K before model input limit) — currently ~2%.\n<icm-id>msg0012</icm-id>"
+   }
+  },
+  {
+   "id": "t4.shaped-within-bound",
+   "ok": true,
+   "detail": {
+    "shapedAt": 1,
+    "requests": 2
+   }
+  },
+  {
+   "id": "t4.display-real-block-last",
+   "ok": true,
+   "detail": {
+    "wire": "{\"topic\":\"FX qualifying range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\"},\"applied_as\":\"b1\"}"
+   }
+  },
+  {
+   "id": "t4.wire.q-present-once",
+   "ok": true,
+   "detail": {
+    "found": 1
+   }
+  },
+  {
+   "id": "t4.wire.q-shaped-bytes",
+   "ok": true,
+   "detail": {
+    "wire": "{\"topic\":\"FX qualifying range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\"},\"applied_as\":\"b1\"}",
+    "expected": "{\"topic\":\"FX qualifying range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\"},\"applied_as\":\"b1\"}"
+   }
+  },
+  {
+   "id": "t4.wire.q-applied_as-last",
+   "ok": true,
+   "detail": {
+    "keys": [
+     "topic",
+     "content",
+     "applied_as"
+    ],
+    "content": [
+     "startId",
+     "endId"
+    ]
+   }
+  },
+  {
+   "id": "t4.wire.q-carrier-type",
+   "ok": true,
+   "detail": {
+    "carrier": "string"
+   }
+  },
+  {
+   "id": "t4.wire.n-raw-non-qualifying",
+   "ok": true,
+   "detail": {
+    "wire": "{\"topic\":\"FX short range\",\"content\":{\"startId\":\"msg0002\",\"endId\":\"msg0002\",\"summary\":\"Done.\"}}"
+   }
+  },
+  {
+   "id": "t4.wire.q-result-paired",
+   "ok": true,
+   "detail": {
+    "results": 1
+   }
+  },
+  {
+   "id": "t4.wire.n-result-paired",
+   "ok": true,
+   "detail": {
+    "results": 1
+   }
+  },
+  {
+   "id": "t4.wire.t6-raw-and-errored",
+   "ok": true,
+   "detail": {}
+  },
+  {
+   "id": "t4.execute-applied-all",
+   "ok": true,
+   "detail": {
+    "execute": "Executed: 2 ops, ~13.2K → ~252.\n<icm-id>msg0014</icm-id>"
+   }
+  }
+ ],
+ "finished": "2026-11-20T16:08:54.351Z",
+ "verdict": "PASS"
+}

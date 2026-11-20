@@ -396,3 +396,28 @@ Limits:
 - **Check before A6 runs on this Core:** in these Core 4b0419e201 runs `session_part` is empty for the whole DB (tool
   parts sit in `session_message.data.content`). A6's `inputItem` reads `session_part`, so my adapter built `originalC`
   from the message row. I did not establish how A6's own venue populates `session_part`.
+
+## Final packet 51d4b171 (code review round 3)
+Added by: Partner-Opus (ses_e0d0e1e03ffeo6yIYV64g0SqjH) 2026-11-20T10:10-06:00
+
+- **Packet.** `packet-51d4b171`, built by `prepare\build-candidate.ps1` from packet source `51d4b171` (INSTALL section 0
+  only, on code commit `1cbcbc90`). It has manifest `ae2edc776b9ceda2a6b25a98bbc601a2ce4ef08a41a428518773f52ea8235e0c`, external seal
+  `fb09ccbb5f13ccb3c9d0fa1e5375ec8b3c963aa6199a4fd0ec8005d5fc05b7c2` and `verify-packet` 9/9. Its `server.js`
+  (`c9cceaa8...`) is byte-identical to `packet-056660b0`'s, so the r9 product results above carry to it. Between those
+  commits only README, INSTALL and this harness changed.
+- **Harness, review R3-N1.** `g4r`'s off-leg check now requires every record captured before feature-off to exist
+  with a numeric retirement revision, masked predecessors included; a missing record fails. The rollback leg requires
+  the exact ID-to-retirement set feature-off produced, with nothing added, lost or changed. The rollback packet's
+  row-capture count is labelled report-only.
+- **G6 on the final packet** (`pkt-g6`): **PASS 17/17**, chat route, no remaining processes. This attaches a final-packet
+  G6 receipt (review R3-S1); `final-g6` ran on `4a96cf9a`.
+- **The recovery sequence on the final packet** (`pkt-g4r`, rollback packet `41ff6da0`): **PASS 82/82** with the strict
+  checks, all four routes. Per session, 4 of 4 records were captured before feature-off, 4 retired, 0 missing; the masked
+  predecessor was retired at revision 192. After the rollback with feature-off kept, 4 records, 0 live, 0 added, lost
+  or changed. Row-capture failures: 0 on the off leg (gated), 0 on rollback and re-enable (report-only).
+- **Scope (review R3-S1).** This is the tested sequence under healthy counting, with loopback fakes. It shows feature-off
+  retirement, sendability and rollback with feature-off kept. Retirement while counts fail rests on the code reviewer's
+  unit-level C0 probe, not on this run. The combined near-limit case (enlarged raw inputs at the ceiling during
+  recovery), induced timeout, CAS exhaustion and floor-window faults, signed thinking, SSE and real backends stay open.
+  No ISC claim was taken: neither run measures timing.
+- Evidence: `evidence\pkt\` (`g6.json`, `g4r.json`, `index.json`).
