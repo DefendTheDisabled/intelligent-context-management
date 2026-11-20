@@ -11,7 +11,7 @@ import { cold, toolPart } from "./cp054-production-fixture"
 import { fixture, render, compress, distill, execute, findTool, SUMMARY, DISTILLATION, appendText, appendExecute } from "./cp077-fixture"
 import { appliedCallKey, deriveAppliedCallIndex, withAppliedCallPlaceholders, applyAppliedCallPlaceholders,
     appliedSummaryPlaceholder, APPLIED_DISTILLATION_PLACEHOLDER, buildRawMessageIndex,
-    appliedCallInputRestorations } from "../lib/messages/active-representation"
+    appliedCallInputRestorations, type AppliedCallEntry } from "../lib/messages/active-representation"
 import { candidateCommitSurvival } from "../lib/state/output-authority-candidate-render"
 import { computeOrderedPartIdsFingerprint } from "../lib/state/fingerprints"
 import { applyManagement } from "../lib/messages/apply-management"
@@ -55,6 +55,18 @@ const index = (f: ReturnType<typeof fixture>, raw = f.raw) => deriveAppliedCallI
 )
 const source = (file: string, commit = "87688ca") => execFileSync("git", ["show", `${commit}:${file}`], { encoding: "utf8", cwd: resolve(import.meta.dirname, "..") })
 const input = (messages: any[], call = "compress-call") => findTool(messages, call).state.input
+/** CP-ctx-088 C1: what an applied compress call shows for stored input `raw` applied as `bN`. */
+const shownCompress = (raw: any, n = 1) => {
+    const { summary: _summary, ...content } = raw.content
+    const { applied_as: _raw, ...rest } = raw
+    return { ...rest, content, applied_as: `b${n}` }
+}
+/** The C1 form: no summary, the real block, `applied_as` written last. */
+const assertShown = (value: any, n = 1, message?: string) => {
+    assert.equal(value.content.summary, undefined, message)
+    assert.equal(value.applied_as, `b${n}`, message)
+    assert.equal(Object.keys(value).at(-1), "applied_as", message)
+}
 
 describe("CP077 E1 — application and presentation", () => {
     it("T-1 completed compress declares the part and survives refuse; removing declare restores full text", async () => {
@@ -69,11 +81,12 @@ describe("CP077 E1 — application and presentation", () => {
         assert.equal(findTool(presented, "compress-call"), findTool(f.raw, "compress-call"))
         applyManagement(f.state, f.logger, f.config, presented, { authoritative: true },
             (ids) => ids.forEach((id) => declared.add(id)))
-        assert.equal(input(presented).content.summary, cp)
-        assert.deepEqual(input(presented), { ...input(stored), content: { ...input(stored).content, summary: cp } })
+        assertShown(input(presented))
+        // Serialized bytes, not deep equality alone: key order is part of what the model reads.
+        assert.equal(JSON.stringify(input(presented)), JSON.stringify(shownCompress(input(stored))))
         assert.deepEqual(input(presented, "execute-call"), input(stored, "execute-call"))
         assert.deepEqual(findTool(presented, "prune-call"), findTool(stored, "prune-call"))
-        assert.equal(input(applyDeclarations(stored, presented, declared) as any[]).content.summary, cp)
+        assertShown(input(applyDeclarations(stored, presented, declared) as any[]))
         assert.ok(declared.has("p-compress-call"))
         declared.delete("p-compress-call")
         assert.equal(input(applyDeclarations(stored, presented, declared) as any[]).content.summary, SUMMARY)
@@ -186,7 +199,7 @@ describe("CP077 E1 — application and presentation", () => {
         const applied = installStagedQueue(f.state, ready, bound, valueQueueApplication(ready, bound, valuation, f.logger), f.logger)
         assert.equal(applied.opCount, 1, "the queued operation was applied")
         assert.equal((f.state.outputAuthority.records[0] as any).commit.kind, "request-tail")
-        assert.equal(input(render(f, f.raw)).content.summary, cp)
+        assertShown(input(render(f, f.raw)))
     })
 
     it("T-6 speculative compress valuation uses authoritative application identity outside its subset", async () => {
@@ -195,7 +208,7 @@ describe("CP077 E1 — application and presentation", () => {
         await execute(f)
         const representation = resolveRemovedMassRepresentation(f.state, f.config, f.raw, ["compress-author"], [])!
         assert.ok(representation)
-        assert.equal(input(representation.removedCopy).content.summary, cp)
+        assertShown(input(representation.removedCopy))
         const broken = structuredClone(f.raw.filter((m) => m.info.id === "compress-author"))
         const subsetIndex = index(f, broken)
         assert.equal(subsetIndex.size, 0)
@@ -237,7 +250,7 @@ describe("CP077 E1 — application and presentation", () => {
             const b = render(f, f.raw)
             assert.ok(prefix(a, b))
             if (enabled) {
-                input(b).content.summary += " step 2"
+                input(b).applied_as += " step 2"
                 assert.equal(prefix(a, b), false, "negative: unstable marker changes an earlier request")
             }
         }
@@ -301,7 +314,7 @@ describe("CP077 E1 — application and presentation", () => {
     it("T-10 undo of an execution returns full input and unmanaged sources", async () => {
         const f = fixture()
         await compress(f); await execute(f)
-        assert.equal(input(render(f, f.raw)).content.summary, cp)
+        assertShown(input(render(f, f.raw)))
         f.raw = f.raw.filter((m) => m.info.id !== "execute-author")
         const after = render(f, f.raw)
         assert.equal(input(after).content.summary, SUMMARY)
@@ -360,8 +373,11 @@ describe("CP077 E1 — application and presentation", () => {
             assert.equal(withAppliedCallPlaceholders(part, entry, counting), null)
         }
         assert.equal(withAppliedCallPlaceholders(good, undefined, counting), null)
-        good.state.input.content.summary = "x".repeat(cp.length)
-        assert.equal(withAppliedCallPlaceholders(good, entry, counting), null, "equal length is not shorter")
+        // CP-ctx-088 C3: removing a 6-character summary and adding `applied_as` leaves this bare input
+        // the same serialized length (32), which is not shorter.
+        good.state.input.content.summary = "x".repeat(6)
+        assert.equal(JSON.stringify(shownCompress(good.state.input)).length, JSON.stringify(good.state.input).length, "FIXTURE GUARD: equal")
+        assert.equal(withAppliedCallPlaceholders(good, entry, counting), null, "equal serialized length is not shorter")
         const mixed: any = toolPart("distill-author", "extract-distill", "", { targets: [
             { id: "short", distillation: "short" }, { id: "long", distillation: DISTILLATION },
         ] })
@@ -371,18 +387,25 @@ describe("CP077 E1 — application and presentation", () => {
         assert.equal(mixed.state.input.targets[1].distillation, DISTILLATION, "copy-on-write leaves stored input full")
     })
 
+    // extract-distill (CP-ctx-083): the stub is 78 characters, so the confusable must be longer than
+    // that and still not token-longer than the stub (96 repeated letters: 12 o200k tokens against 18).
+    // compress (CP-ctx-088): removing a highly compressible summary saves fewer tokens than
+    // `"applied_as":"b1"` adds, so whitespace or repeated punctuation is shorter but not token-smaller.
+    const confusables = {
+        // (A whitespace-only summary is refused at staging, so it cannot be applied.)
+        "compress": [["spaced-letters", "x" + " ".repeat(90) + "x"], ["dashes", "-".repeat(40)]],
+        "extract-distill": [["repeated-letter", "a".repeat(96)], ["spaces", "x" + " ".repeat(90) + "x"]],
+    } as const
     for (const tool of ["compress", "extract-distill"] as const) {
-        // CP-ctx-083: the stubs are 78-79 characters, so the confusable must be longer than that and
-        // still not token-longer than the stub (96 repeated letters: 12 o200k tokens against 18).
-        for (const [label, authored] of [["repeated-letter", "a".repeat(96)], ["spaces", "x" + " ".repeat(90) + "x"]]) {
+        for (const [label, authored] of confusables[tool]) {
             it(`T-13 token gate keeps the character-shorter but token-larger input (${tool}, ${label})`, async () => {
                 const f = fixture()
                 if (tool === "compress") { await compress(f, authored); await execute(f) }
                 else { await distill(f, [{ id: f.outputRef("bodyBB"), distillation: authored }]); await execute(f, true) }
                 const call = tool === "compress" ? "compress-call" : "distill-call"
                 const stored = input(f.raw, call)
-                const hypothetical = structuredClone(stored)
-                if (tool === "compress") hypothetical.content.summary = cp
+                let hypothetical = structuredClone(stored)
+                if (tool === "compress") hypothetical = shownCompress(stored)
                 else hypothetical.targets[0].distillation = dp
                 const counter = resolveStepOverflowCounter(f.state, f.config, f.raw)
                 assert.ok(JSON.stringify(hypothetical).length < JSON.stringify(stored).length, "character pre-filter passes")
@@ -433,10 +456,10 @@ describe("CP077 E1 — application and presentation", () => {
     })
 
     it("T-13 failed count is not memoized; a later successful count decides (C-B)", () => {
-        const part: any = toolPart("retry-call", "compress", "", { content: { summary: "a".repeat(96) } })
+        const part: any = toolPart("retry-call", "compress", "", { content: { summary: " ".repeat(40) } })
         const entry = { compressBlockId: 1, distillRevisionCount: 0, distillProducts: [] }
-        const hypothetical = { content: { summary: cp } }
-        assert.ok(cp.length < part.state.input.content.summary.length)
+        const hypothetical = shownCompress(part.state.input)
+        assert.ok(JSON.stringify(hypothetical).length < JSON.stringify(part.state.input).length)
         assert.ok(counting.counter.count(JSON.stringify(hypothetical)) >= counting.counter.count(JSON.stringify(part.state.input)),
             "successful counting must reject this character-shorter confusable")
         let unavailable = true, counts = 0, degradations = 0
@@ -447,7 +470,7 @@ describe("CP077 E1 — application and presentation", () => {
         } }
         const policy = { counter, scope: fixture().state.sessionId!, onDegradation: () => { degradations++ } }
         const key = appliedCallKey("retry-author", part.id, part.callID)
-        assert.equal((withAppliedCallPlaceholders(part, entry, policy, undefined, key)!.state.input as any).content.summary, cp,
+        assertShown(withAppliedCallPlaceholders(part, entry, policy, undefined, key)!.state.input as any, 1,
             "first failure uses the specified character fallback")
         assert.equal(counts, 1)
         assert.equal(degradations, 1)
@@ -517,7 +540,7 @@ describe("CP077 E1 — application and presentation", () => {
         const missingAnchor = f.raw.filter((m) => m.info.id !== "R1")
         const suppressed = render(f, missingAnchor)
         assert.equal(input(suppressed).content.summary, summary)
-        assert.equal(input(normal).content.summary, cp)
+        assertShown(input(normal))
         const counter = resolveOverflowTokenCounter({ modelId: "gpt-5.5" })
         const charge = counter.count(JSON.stringify(input(f.raw))) - counter.count(JSON.stringify(input(normal)))
         assert.ok(charge > 0)
@@ -528,7 +551,7 @@ describe("CP077 E1 — application and presentation", () => {
         assert.equal(withCallCharge - withoutCallCharge, charge, "isolate only the authoring-input restoration, not source growth")
         f.config.tools.settings.appliedCallPlaceholders = true
         render(f, f.raw)
-        assert.equal(input(render(f, f.raw)).content.summary, cp)
+        assertShown(input(render(f, f.raw)))
         assert.equal(f.state.overflowBoundEffects.suppressionCharge, 0)
     })
 
@@ -662,14 +685,15 @@ describe("CP077 E1 — application and presentation", () => {
         assert.deepEqual(input(render(f, f.raw), "distill-call"), { targets }, "a partial call remains wholly verbatim")
     })
 
-    it("T-19 provider input is still an object of the identical shape and value types", async () => {
+    it("T-19 provider input is still an object: stored keys in order, summary left out, `applied_as` last (CP-ctx-088)", async () => {
         const f = fixture(); await compress(f); await execute(f)
         const before = input(f.raw), after = input(render(f, f.raw))
         assert.equal(typeof after, "object")
-        assert.deepEqual(Object.keys(after), Object.keys(before))
-        assert.deepEqual(Object.keys(after.content), Object.keys(before.content))
-        for (const key of Object.keys(before.content)) assert.equal(typeof after.content[key], typeof before.content[key])
-        assert.equal(JSON.parse(JSON.stringify(after)).content.summary, cp)
+        assert.deepEqual(Object.keys(after), [...Object.keys(before), "applied_as"])
+        assert.deepEqual(Object.keys(after.content), Object.keys(before.content).filter((key) => key !== "summary"))
+        for (const key of Object.keys(after.content)) assert.equal(after.content[key], before.content[key])
+        assert.equal(typeof after.applied_as, "string")
+        assertShown(JSON.parse(JSON.stringify(after)))
     })
 
     it("T-21 input restoration de-duplicates, excludes whole messages, and degrades failed counter terms safely", async () => {
@@ -783,12 +807,107 @@ describe("CP-ctx-083 — history applied before the change presents the self-des
             for (const marker of ["Applied as block", "Applied to this target", "placeholder stub"]) {
                 assert.ok(!envelope.includes(marker), marker)
             }
-            // After a restart into this build, from the same saved records: the self-describing stub.
+            // After a restart into this build, from the same saved records: the current form
+            // (CP-ctx-083's stub for extract-distill; CP-ctx-088's `applied_as` for compress).
             const restored = await cold(f)
             assert.notEqual(restored.state, f.state)
-            assert.equal(shown(render(restored, f.raw)), kind === "compress" ? cp : dp)
-            assert.ok(isAppliedCallPlaceholder(shown(old)) && isAppliedCallPlaceholder(shown(render(restored, f.raw))))
+            if (kind === "compress") assertShown(input(render(restored, f.raw), call))
+            else assert.equal(shown(render(restored, f.raw)), dp)
+            assert.ok(isAppliedCallPlaceholder(shown(old)))
+            if (kind !== "compress") assert.ok(isAppliedCallPlaceholder(shown(render(restored, f.raw))))
             assert.deepEqual(f.raw, stored, "stored inputs are unchanged")
         })
     }
+})
+
+describe("CP-ctx-088 — an applied compress call shows `applied_as`, not text in `content.summary`", () => {
+    /** CP-ctx-083's presenter at this cut's base, run from Git with its imports bound to this tree. */
+    const BASE = "72dc3f5d"
+    async function presenterAtBase() {
+        const file = resolve(import.meta.dirname, "../lib/messages/active-representation.ts")
+        const compiled = ts.transpile(source("lib/messages/active-representation.ts", BASE), { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext })
+            .replace(/from "(\.[^"]+)"/g, (_, spec) => `from "${pathToFileURL(resolve(dirname(file), spec + ".ts")).href}"`)
+        return import(`data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`)
+    }
+    const entry = { compressBlockId: 7, distillRevisionCount: 0, distillProducts: [] }
+    const raw = (input: object) => toolPart("c088", "compress", "", input) as any
+
+    it("T-1 other keys verbatim and in order; a raw `applied_as` is removed first; the real block is last", () => {
+        const stored = { applied_as: "b99", topic: "t", content: { startId: "msg0001", endId: "msg0009", summary: SUMMARY },
+            preserve: ["msg0003"], replace: ["b2"] }
+        const shown = withAppliedCallPlaceholders(raw(stored), entry, counting)!.state.input as any
+        assert.equal(JSON.stringify(shown),
+            JSON.stringify({ topic: "t", content: { startId: "msg0001", endId: "msg0009" }, preserve: ["msg0003"], replace: ["b2"], applied_as: "b7" }))
+        assert.equal(stored.applied_as, "b99", "copy-on-write leaves the stored input untouched")
+        assert.equal(stored.content.summary, SUMMARY)
+        // A content object with extra keys keeps them, in order, around the removed summary.
+        const extra = { topic: "t", content: { startId: "msg0001", summary: SUMMARY, endId: "msg0009" } }
+        assert.equal(JSON.stringify((withAppliedCallPlaceholders(raw(extra), entry, counting)!.state.input as any).content),
+            JSON.stringify({ startId: "msg0001", endId: "msg0009" }))
+    })
+
+    it("T-1 an extract-distill call in the same history keeps CP-ctx-083's stub; the record line keeps its fields", () => {
+        // Synthetic history: in this fixture a containing compress subsumes the distillation.
+        const c = raw({ topic: "t", content: { startId: "msg0001", endId: "msg0002", summary: SUMMARY } })
+        const d = toolPart("d088", "extract-distill", "", { targets: [{ id: "x", distillation: DISTILLATION }] }) as any
+        const messages: any[] = [{ info: { id: "m1" }, parts: [c, d] }]
+        const idx = new Map<string, AppliedCallEntry>([[appliedCallKey("m1", c.id, c.callID), entry],
+            [appliedCallKey("m1", d.id, d.callID), { distillRevisionCount: 1, distillProducts: [DISTILLATION] }]])
+        const totals = applyAppliedCallPlaceholders(messages, idx, new Set(), counting)
+        assert.deepEqual(totals, { calls: 2, fields: 2, charsReplaced: SUMMARY.length + DISTILLATION.length })
+        assertShown(messages[0].parts[0].state.input, 7)
+        assert.equal(messages[0].parts[1].state.input.targets[0].distillation, dp)
+    })
+
+    it("T-1b extract-distill presentation is byte-identical to the base presenter, including counter failure", async () => {
+        const base = await presenterAtBase()
+        const long = toolPart("ed", "extract-distill", "", { targets: [{ id: "a", distillation: DISTILLATION },
+            { id: "b", distillation: "x".repeat(dp.length) }, { id: "c", distillation: "short" }] }) as any
+        const edEntry = { distillRevisionCount: 3, distillProducts: [DISTILLATION, "x".repeat(dp.length), "short"] }
+        const failing = { counter: { ...counting.counter, count: () => { throw new Error("down") } } }
+        for (const policy of [counting, failing]) {
+            const now = withAppliedCallPlaceholders(long, edEntry, policy)
+            const then = base.withAppliedCallPlaceholders(long, edEntry, policy)
+            assert.equal(JSON.stringify(now), JSON.stringify(then))
+        }
+        assert.equal((withAppliedCallPlaceholders(long, edEntry, counting)!.state.input as any).targets[1].distillation,
+            "x".repeat(dp.length), "equal-length distillation stays")
+    })
+
+    it("T-3 both currencies: only a call shorter serialized AND smaller under a working counter is replaced", () => {
+        // Prose: both fall.
+        assertShown(withAppliedCallPlaceholders(raw({ topic: "t", content: { startId: "msg0001", endId: "msg0002", summary: SUMMARY } }), entry, counting)!.state.input as any, 7)
+        // Token-dense short summaries: fewer o200k tokens, but not shorter serialized (79 -> 81 and 81 -> 81).
+        for (const summary of ["\uA66E\uA66E\uA66E", "\u2E80\u2E81\u2E82\u2E83\u2E84"]) {
+            const stored = { topic: "t", content: { startId: "msg0001", endId: "msg0002", summary } }
+            const hypothetical = shownCompress(stored, 7)
+            assert.ok(JSON.stringify(hypothetical).length >= JSON.stringify(stored).length, "FIXTURE GUARD: not shorter")
+            assert.ok(counting.counter.count(JSON.stringify(hypothetical)) < counting.counter.count(JSON.stringify(stored)), "FIXTURE GUARD: fewer tokens")
+            assert.equal(withAppliedCallPlaceholders(raw(stored), entry, counting), null, "a token-only shrink stays raw")
+            let degraded = 0
+            assert.equal(withAppliedCallPlaceholders(raw(stored), entry, { counter: { ...counting.counter, count: () => { throw new Error("down") } },
+                onDegradation: () => { degraded++ } }), null, "a counter failure cannot admit what the length test refuses")
+            assert.equal(degraded, 0, "the counter is not consulted when the length test already refuses")
+        }
+        // Counter failures of every kind degrade to the length decision.
+        for (const fail of [() => { throw new Error("x") }, () => NaN, () => -1, () => 1.5, () => Number.MAX_SAFE_INTEGER + 2]) {
+            let degraded = 0
+            const shown = withAppliedCallPlaceholders(raw({ topic: "t", content: { startId: "msg0001", endId: "msg0002", summary: SUMMARY } }), entry,
+                { counter: { ...counting.counter, count: fail }, onDegradation: () => { degraded++ } })
+            assertShown(shown!.state.input as any, 7)
+            assert.equal(degraded, 1)
+        }
+    })
+
+    it("T-24 history shown under CP-ctx-083 at the base takes the `applied_as` form after a restart", async () => {
+        const f = fixture(); await compress(f); await execute(f)
+        const stored = structuredClone(f.raw)
+        const base = await presenterAtBase()
+        const old = structuredClone(f.raw)
+        assert.equal(base.applyAppliedCallPlaceholders(old, index(f), new Set(), counting).calls, 1, "FIXTURE GUARD: the call qualified")
+        assert.equal(input(old).content.summary, cp)
+        const restored = await cold(f)
+        assertShown(input(render(restored, f.raw)))
+        assert.deepEqual(f.raw, stored, "stored inputs are unchanged")
+    })
 })

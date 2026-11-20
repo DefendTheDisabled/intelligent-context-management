@@ -1864,10 +1864,12 @@ export async function returnedBConsumption(
             placeholder,
             "historical B must win over the legacy projection for applied-call evidence",
         )
+        // CP-ctx-088 C1: the applied compress call shows no summary and names its block in `applied_as`.
+        const shown = placeholder.value as any
         ledger.same(
             "B's historical application remains b1",
-            (placeholder.value as any).content.summary,
-            "[this text is a placeholder stub; this call's summary was applied as block b1]",
+            { applied_as: shown.applied_as, hasSummary: "summary" in (shown.content ?? {}) },
+            { applied_as: "b1", hasSummary: false },
         )
 
         const compare = async (host: Fake, label: string, lo?: number) => {

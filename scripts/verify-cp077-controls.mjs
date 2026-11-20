@@ -17,10 +17,18 @@ const controls = [
     { id: "T6-subset-index", file: "lib/tools/compress.ts", test: application, pattern: "T-6 speculative", failures: 1,
         changes: [["candidateCommitSurvival(authoritativeRaw, computeOrderedPartIdsFingerprint)",
             "candidateCommitSurvival(buildRawMessageIndex(removedCopy), computeOrderedPartIdsFingerprint)"]] },
+    // CP-ctx-088 C1: a compress call's marker is `applied_as`, so the step-varying mutant moves there.
     { id: "T7-step-marker", file: active, test: application, pattern: "T-7 on/off", failures: 1,
         changes: [["export const appliedSummaryPlaceholder", "let unstablePlaceholderStep = 0\nexport const appliedSummaryPlaceholder"],
-            ["`[this text is a placeholder stub; this call's summary was applied as block b${blockId}]`",
-                "`[this text is a placeholder stub; this call's summary was applied as block b${blockId}; step ${++unstablePlaceholderStep}]`"]] },
+            ["applied_as: `b${entry.compressBlockId}`,", "applied_as: `b${entry.compressBlockId}; step ${++unstablePlaceholderStep}`,"]] },
+    // CP-ctx-088 C1/C3 controls: each breaks one property the CP names.
+    { id: "C1-summary-shown", file: active, test: application, pattern: "T-1 other keys verbatim", failures: 1,
+        changes: [["content: contentWithoutSummary, applied_as",
+            "content: { ...contentWithoutSummary, summary: appliedSummaryPlaceholder(entry.compressBlockId!) }, applied_as"]] },
+    { id: "C1-raw-applied-as-kept", file: active, test: application, pattern: "T-1 other keys verbatim", failures: 1,
+        changes: [["const { applied_as: _raw, ...rest } = input", "const rest = input // DELIBERATE MUTANT: raw applied_as keeps its slot"]] },
+    { id: "C3-tokens-only", file: active, test: application, pattern: "T-3 both currencies", failures: 1,
+        changes: [["let falls = placeholdered.length < full.length", "let falls = true // DELIBERATE MUTANT: no serialized-length test"]] },
     // T-20 populations (A7-03): the reversal suite runs only its `ordinary=true` arm on 3.x. Its
     // `ordinary=false` arm drove v1's overflow-only binder (`preflightOverflowAccounting`), which left
     // the 3.x line; `tests/cp077-reversal-projection.test.ts` records that retirement beside its
@@ -83,8 +91,9 @@ const controls = [
         ["    const excluded = compressionOmittedMessageIds",
             "    const excluded = new Set(compressionOmittedMessageIds)\n    const all = replayCompressionJournal({ journal: composeCompressionJournal(state),\n        legacyCompressedMessageIds: legacyOmitFloor(state), commitSurvives: () => true })\n    for (const id of all.omittedMessageIds) excluded.add(id) // DELIBERATE MUTANT: historical omission is not a current whole charge"]] },
     { id: "T13-cache-failure", file: active, test: application, pattern: "T-13 failed count", failures: 1,
-        changes: [["try { counting.onDegradation?.() } catch { /* diagnostics cannot change the fallback */ }\n        return true",
-            "try { counting.onDegradation?.() } catch { /* diagnostics cannot change the fallback */ }\n        if (cacheKey !== undefined) {\n            let decisions = appliedCallTokenDecisions.get(cacheKey)\n            if (!decisions) appliedCallTokenDecisions.set(cacheKey, decisions = new Map())\n            decisions.set(counter.kind, true) // DELIBERATE MUTANT: cache the failed-count fallback\n        }\n        return true"]] },
+        // CP-ctx-088 C3 nests the counter inside the serialized-length test (12-space indent).
+        changes: [["try { counting.onDegradation?.() } catch { /* diagnostics cannot change the fallback */ }\n            return true",
+            "try { counting.onDegradation?.() } catch { /* diagnostics cannot change the fallback */ }\n            if (cacheKey !== undefined) {\n                let decisions = appliedCallTokenDecisions.get(cacheKey)\n                if (!decisions) appliedCallTokenDecisions.set(cacheKey, decisions = new Map())\n                decisions.set(counter.kind, true) // DELIBERATE MUTANT: cache the failed-count fallback\n            }\n            return true"]] },
     ...["messageId", "partId", "callId"].map((field) => ({
         id: `T12-missing-${field}`, file: active, test: application, pattern: "T-12 historical", failures: 1,
         changes: [["`${messageId}\\0${partId}\\0${callId}`", "`${messageId}\\0${partId}\\0${callId}`".replace(`\${${field}}`, "")]],

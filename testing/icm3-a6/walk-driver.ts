@@ -431,8 +431,11 @@ async function management() {
     for (let index = 0; index < 2; index++) {
         const dc = calls(h.body, "extract-distill").find((call: any) => call.id === originalD.call_id)
         const cc = calls(h.body, "compress").find((call: any) => call.id === originalC.call_id)
+        // CP-ctx-088 C1: the applied compress call shows no `content.summary` and names its block in `applied_as`;
+        // extract-distill keeps CP-083's in-field stub.
+        const shownC = cc && argsOf(cc)
         const okay = dc && cc && argsOf(dc).targets[0].distillation === "[this text is a placeholder stub; the distillation was applied to this target]" &&
-            /^\[this text is a placeholder stub; this call's summary was applied as block b\d+\]$/.test(argsOf(cc).content.summary)
+            !("summary" in (shownC.content ?? {})) && /^b\d+$/.test(shownC.applied_as) && Object.keys(shownC).at(-1) === "applied_as"
         observations.push({ type: "cp077-input-hiding", n: h.entry.n, visible: Boolean(okay) })
         if (okay) { placeholderLoads++; break }
         h = (await command(h, "icm-cmd context-status")).held

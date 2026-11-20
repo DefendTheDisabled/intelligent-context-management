@@ -1,9 +1,12 @@
 /**
  * CP-077/CP-083 applied-call reconciliation under ICM's own concurrent commits (director 2026-11-09, acrecon).
  *
- * A session whose stored applied-call input still holds the pre-CP-083 stub must be brought to the current
- * stub once. The background job plans that at the revision it read; ICM's own state-only K-8 commits then
+ * A session whose stored applied-call input still holds an earlier form must be brought to the current
+ * form once. The background job plans that at the revision it read; ICM's own state-only K-8 commits then
  * move the revision before the plan is used. These tests drive the real assembly on the C0 fake Core.
+ *
+ * CP-ctx-088: the current compress form leaves out `content.summary` and adds `applied_as`; the earlier
+ * form these tests upgrade from is CP-ctx-083's stub, the state of every kept database at that cut.
  */
 import assert from "node:assert/strict"
 import { test } from "node:test"
@@ -21,8 +24,12 @@ import { createIcmV2SessionState } from "../lib/host/v2/session-state"
 import { createSessionState } from "../lib/state/state"
 
 const change = (config: any) => { config.tools.settings.appliedCallPlaceholders = true }
-const OLD = "[Applied as block b1; summary text omitted]"
-const NEW = appliedSummaryPlaceholder(1)
+/** CP-ctx-077's form, which no current build writes. */
+const OLD_077 = "[Applied as block b1; summary text omitted]"
+/** CP-ctx-083's stub: the earlier form CP-ctx-088 supersedes. */
+const OLD = appliedSummaryPlaceholder(1)
+/** CP-ctx-088's form, as it appears in a serialized record value. */
+const NEW = `"applied_as":"b1"`
 const RACE = "ICM applied-call CAS race"
 const FAILED = "ICM applied-call preparation failed; peer work continues"
 
@@ -84,14 +91,16 @@ async function applied(beforeWrite?: (h: A3Fixture) => Promise<void>) {
     return { h, io, commits }
 }
 
-/** The seeded session, rewritten to the pre-CP-083 stub and restarted cold (the kept A4 databases' state). */
+/** The seeded session, rewritten to CP-ctx-083's stub and restarted cold (the kept databases' state). */
 async function upgrade() {
     const h = await seeded()
     const [head] = await live(h)
     assert.ok(head, "the seed wrote an applied-call input")
-    assert.ok(JSON.stringify(head.record.value).includes(NEW), "the seed holds the current stub")
+    assert.ok(JSON.stringify(head.record.value).includes(NEW), "the seed holds the current form")
     const view = await h.core.domain.view(h.sid, { presented: false })
-    const value = JSON.parse(JSON.stringify(head.record.value).replace(NEW, OLD))
+    // CP-ctx-083's record value: the stored keys in order, the stub in `content.summary`, no `applied_as`.
+    const { applied_as: _marker, ...rest } = head.record.value
+    const value = { ...rest, content: { ...rest.content, summary: OLD } }
     const rewritten = await h.core.domain.commit(h.sid, { base: view.revision, author: { kind: "preparation" },
         records: [{ ...head.record, id: "icm_applied_old_form", value }], supersede: [{ by: "icm_applied_old_form", ids: [head.id] }] } as any)
     assert.ok(rewritten.ok, JSON.stringify(rewritten))
@@ -255,7 +264,7 @@ test("AC-5 a converged session reads and writes exactly as before", async () => 
 // AC-6. /icm import compiles no applied-call input (lib/host/v2/import.ts compiles the operator batch with no
 // applied-call plan; v1 stored none, it rendered placeholders at transform), so an imported session holds no stub
 // of either form and has nothing to rewrite. Any placeholder it gets is added by the ordinary reconciler, the same
-// path AC-1 covers; on this fixture v1's own qualifier finds no saving, so none is added.
+// path AC-1 covers; on this fixture it adds one (CP-ctx-088, below).
 test("AC-6 an imported v1 session holds no applied-call input and reconciles without a race", async () => {
     const { source, rows } = fixture("two-applications.92e6c4f4")
     const tools = ((source.rows as any).part as any[]).map((row: any) => JSON.parse(row.data))
@@ -266,7 +275,8 @@ test("AC-6 an imported v1 session holds no applied-call input and reconciles wit
     const records: any[] = r.batch.records ?? []
     assert.ok(records.length > 0, "the import wrote its records")
     assert.equal(records.filter((record) => record.meta?.kind === "applied-call").length, 0, "the importer compiles no applied-call input")
-    assert.ok(!JSON.stringify(records).includes(OLD) && !JSON.stringify(records).includes("[Applied to this target; distillation text omitted]"), "no pre-CP-083 stub")
+    assert.ok(![OLD_077, OLD, NEW, "[Applied to this target; distillation text omitted]"].some((form) => JSON.stringify(records).includes(form)),
+        "no stored applied-call form of any generation")
     const g = await createA3Fixture({ sessionID: source.session.id as any, snapshot: structuredClone(r.fake.drive.snapshot()), change })
     const io = { bodyViews: 0, unbounded: 0 }
     g.faults.view = async (...args: any[]) => {
@@ -280,7 +290,15 @@ test("AC-6 an imported v1 session holds no applied-call input and reconciles wit
         for (const entry of await live(g)) assert.ok(!JSON.stringify(entry.record.value).includes(OLD))
         assert.ok(g.commits.slice(commitsAtCold).every((c: any) => (c.records ?? []).every((record: any) => record.meta?.kind === "applied-call")),
             "after import, ICM writes only state and, where they qualify, placeholder inputs")
-        assert.ok(steps.filter((s) => s.k >= 2).every((s) => s.bodyViews === 0 && s.allBodies === 0), JSON.stringify(steps))
+        // CP-ctx-088: this fixture's compress summary is shorter than CP-ctx-083's stub, so the old qualifier
+        // found no saving; leaving the summary out does save, so the ordinary reconciler adds exactly one
+        // input in the C1 form, landing by the third step, and then reads nothing more.
+        assert.equal(appliedCommits(g, commitsAtCold), 1, "one ordinary applied-call commit")
+        const added = (await live(g)).map((entry: any) => entry.record.value)
+        assert.equal(added.length, 1)
+        assert.equal(added[0].content.summary, undefined)
+        assert.equal(Object.keys(added[0]).at(-1), "applied_as")
+        assert.ok(steps.filter((s) => s.k >= 3).every((s) => s.bodyViews === 0 && s.allBodies === 0), JSON.stringify(steps))
     } finally { await g.close() }
 })
 
@@ -374,7 +392,7 @@ async function undoScene() {
 const rawStage = async (s: Awaited<ReturnType<typeof undoScene>>) => {
     const shown = await s.stage()
     assert.ok(shown.includes(AP_SUMMARY.trim().slice(0, 60)), "the staging input is presented raw")
-    assert.ok(!shown.includes("placeholder stub"), "no placeholder over an undone application")
+    assert.ok(!shown.includes("placeholder stub") && !shown.includes(`"applied_as"`), "no placeholder over an undone application")
 }
 
 test("AC-9a an undo delivered while the plan reads its head leaves the staging input raw", async () => {
@@ -419,7 +437,7 @@ test("AC-9c a plan invalidated while it reads its head is not written; the next 
         await s.g.prepare("msg_review_after"); await settle(s.g); await s.g.complete("msg_review_after", 10400)
         const after = await s.heads()
         assert.equal(after.length, 1, "planned again and landed")
-        assert.ok(JSON.stringify((after[0].record as any).value).includes("placeholder stub"))
+        assert.ok(JSON.stringify((after[0].record as any).value).includes(`"applied_as":"b`))
         assert.equal(races(s.g), 0); assert.equal(failed(s.g), 0)
     } finally { s.release(); await s.g.close() }
 })

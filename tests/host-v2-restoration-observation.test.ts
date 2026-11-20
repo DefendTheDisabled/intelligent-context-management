@@ -4,7 +4,6 @@ import { createFake } from "../.c0/packages/core/test/acf/context/fake"
 import { SESSION, facts, decodeRow } from "../.c0/packages/core/test/acf/context/suite"
 import type { StoredRow } from "../.c0/packages/plugin/src/promise/acf-context"
 import { defaultConfig } from "../lib/config"
-import { appliedSummaryPlaceholder } from "../lib/messages/active-representation"
 import { FOUNDATION_OWNER } from "../lib/host/v2/capability"
 import { createAppliedCallReconciler } from "../lib/host/v2/applied-calls"
 import { prepareAppliedCallRestore } from "../lib/host/v2/applied-call-restorations"
@@ -298,7 +297,8 @@ function productBatch(records: readonly CoreRecord[]) {
 }
 const qualifiedHead = (basis: "token" | "character" = "token"): CoreRecord => ({
     ...head,
-    value: { content: { ...full.content, summary: appliedSummaryPlaceholder(1) } },
+    // CP-ctx-088 C1: what the presenter qualifies for block 1 (summary removed, `applied_as` last).
+    value: { content: { other: full.content.other }, applied_as: "b1" },
     meta: { ...(head.meta as object), basis },
 })
 async function fixture(records: readonly CoreRecord[] = [head]) {

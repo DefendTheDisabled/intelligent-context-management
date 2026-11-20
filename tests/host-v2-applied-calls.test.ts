@@ -28,7 +28,12 @@ import {
 } from "../lib/messages/active-representation"
 import type { OverflowTokenCounter } from "../lib/token-utils"
 import { asyncRegionKey, classifyAsyncCallbacks } from "../lib/messages/async-task-return"
-import { appliedSummaryPlaceholder } from "../lib/messages/active-representation"
+/** CP-ctx-088 C1: an applied compress call shows no summary and `applied_as` last. */
+const assertMarker = (input: any, block = 1) => {
+    assert.equal(input.content.summary, undefined)
+    assert.equal(input.applied_as, `b${block}`)
+    assert.equal(Object.keys(input).at(-1), "applied_as")
+}
 import {
     recordsToolBridge,
     type RecordApplicationValuation,
@@ -1319,7 +1324,7 @@ test("T-077 hidden compress carrier remains historical evidence; suppression and
     })
     assert.ok(installed.ok, JSON.stringify(installed))
     await f.quiesce()
-    assert.equal((await f.shownInput()).content.summary, appliedSummaryPlaceholder(1))
+    assertMarker(await f.shownInput())
     const hideStageSeq = f.core.drive.snapshot().clock + 1 // the block-removal record below names this row
     f.core.drive.append(
         row(hideStageSeq, "hide_stage", "assistant", { content: [tool("call_HIDE", "prune")] }),
@@ -1353,7 +1358,7 @@ test("T-077 hidden compress carrier remains historical evidence; suppression and
     )
     f.driver.invalidate(SESSION)
     await f.quiesce()
-    assert.equal((await f.shownInput()).content.summary, appliedSummaryPlaceholder(1))
+    assertMarker(await f.shownInput())
     const view = await f.view(),
         raw = await f.core.domain.bodies(SESSION, undefined, { presented: false })
     const mapped = mapRows(SESSION, raw as unknown as StoredRow[], view.rows),
@@ -1380,7 +1385,7 @@ test("T-077 hidden compress carrier remains historical evidence; suppression and
     f.setSuppressed(new Set())
     await f.pre()
     await f.quiesce()
-    assert.equal((await f.shownInput()).content.summary, appliedSummaryPlaceholder(1))
+    assertMarker(await f.shownInput())
     f.driver.invalidate(SESSION)
     await f.quiesce()
     f.cfg.tools.settings.appliedCallPlaceholders = false

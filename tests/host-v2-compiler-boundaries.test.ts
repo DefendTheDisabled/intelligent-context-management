@@ -328,10 +328,10 @@ test("T-COMP-12 real same-row stage/execute, cold key, manual preparation placeh
     const nextCall: any = next.messages
         .find((m) => m.info.id === mid("execute"))!
         .parts.find((p) => p.type === "tool" && p.callID === "call_STAGE123")
-    assert.equal(
-        nextCall.state.input.content.summary,
-        "[this text is a placeholder stub; this call's summary was applied as block b1]",
-    )
+    // CP-ctx-088 C1: Core accepted and presents a record value with no summary and `applied_as` last.
+    assert.equal(nextCall.state.input.content.summary, undefined)
+    assert.equal(nextCall.state.input.applied_as, "b1")
+    assert.equal(Object.keys(nextCall.state.input).at(-1), "applied_as")
     const rawCall: any = next.rawMessages
         .find((m) => m.info.id === mid("execute"))!
         .parts.find((p) => p.type === "tool" && p.callID === "call_STAGE123")
