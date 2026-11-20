@@ -278,7 +278,16 @@ export function planAppliedCalls(
             // Retire the whole input history, not just its head: no masked fallback returns.
             retire.push(...inputHistory(present, key))
         } else {
-            if (!equal(wanted.value, entry.record.value) || !equal(wanted.meta, entry.meta)) {
+            // CP-ctx-088 Revision 8 (code review R2-S1): a failed count of the same operands is no evidence
+            // against a token proof already held for the same value and counter. Keep that head instead of
+            // superseding it with a character copy, which a flapping counter would repeat at every recovery.
+            // Only this basis downgrade is exempt; a new value, counter or other metadata still supersedes.
+            const keepsTokenProof =
+                (entry.meta as IcmRecordMeta)?.basis === "token" &&
+                (wanted.meta as IcmRecordMeta).basis === "character" &&
+                equal(wanted.value, entry.record.value) &&
+                equal({ ...(wanted.meta as IcmRecordMeta), basis: "token" }, entry.meta)
+            if (!keepsTokenProof && (!equal(wanted.value, entry.record.value) || !equal(wanted.meta, entry.meta))) {
                 add(wanted, entry.id)
             }
             desired.delete(key)

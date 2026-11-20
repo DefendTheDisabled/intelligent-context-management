@@ -687,6 +687,19 @@ test("R77 F2: a complete preparation reads and counts a warm fallback once, fail
         f.driver.observePrepared(prepared(1, view.revision))
         f.driver.observePrepared(prepared(2, view.revision))
         assert.equal(f.m.logs.filter((log) => /past one|included/.test(log.message)).length, 0)
+        if (recovers) {
+            // Code review R2-N1: the re-plan's reads ran in its background job, counted above. Consuming its
+            // no-op plan costs the next preparation one metadata view; the preparation after reads nothing.
+            for (const expected of [{ view: 1, bodies: 0, count: 0 }, { view: 0, bodies: 0, count: 0 }]) {
+                const mark = { ...f.calls }
+                await f.driver.preRender(facts(), {} as any)
+                await f.drain()
+                assert.deepEqual(
+                    Object.fromEntries(Object.entries(f.calls).map(([key, value]) => [key, value - mark[key as keyof typeof mark]])),
+                    expected,
+                )
+            }
+        }
     }
 })
 

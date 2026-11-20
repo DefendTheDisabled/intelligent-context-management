@@ -40,6 +40,9 @@ const controls = [
     // CP-ctx-088 Revision 8 (code review M1): without the re-plan, a recovered head keeps its written form.
     { id: "C3-recovery-no-replan", file: "lib/host/v2/applied-calls.ts", test: reconcile, pattern: "T-12 (?:a |control)", failures: 2,
         changes: [["if (promoted) raiseHere()", "if (false) raiseHere() // DELIBERATE MUTANT: no re-plan after recovery"]] },
+    // Code review R2-S1: without the kept token proof, a flapping counter supersedes an identical head every cycle.
+    { id: "C3-token-proof-dropped", file: "lib/host/v2/applied-calls.ts", test: reconcile, pattern: "T-12 flap", failures: 2,
+        changes: [["            const keepsTokenProof =\n", "            const keepsTokenProof = false && // DELIBERATE MUTANT: token proof not kept\n"]] },
     // T-20 populations (A7-03): the reversal suite runs only its `ordinary=true` arm on 3.x. Its
     // `ordinary=false` arm drove v1's overflow-only binder (`preflightOverflowAccounting`), which left
     // the 3.x line; `tests/cp077-reversal-projection.test.ts` records that retirement beside its

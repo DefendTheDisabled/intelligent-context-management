@@ -80,9 +80,14 @@ async function setup(opts: {
     const installed = await f.domain.commit(SESSION, { base: (await view()).revision, author: { kind: "preparation" }, records, units } as any)
     assert.ok(installed.ok, JSON.stringify(installed))
     let down = opts.stored?.basis === "character"
+    let budget = Infinity // healthy counts left before counting fails again (a flapping counter)
     const healthy = characters()
     const base = opts.counter?.(healthy) ?? healthy
-    const counter = { ...base, count: (text: string) => { if (down) throw new Error("synthetic count failure"); return base.count(text) } }
+    const counter = { ...base, count: (text: string) => {
+        if (down || budget <= 0) throw new Error("synthetic count failure")
+        budget--
+        return base.count(text)
+    } }
     const jobs: Promise<unknown>[] = [], warnings: unknown[] = [], writes: any[] = []
     const suppressed = new Set<number>()
     const d = createAppliedCallReconciler({ core: f.domain, config: structuredClone(defaultConfig),
@@ -99,7 +104,10 @@ async function setup(opts: {
         await Promise.all(jobs)
         assert.deepEqual(warnings, [])
     }
-    return { f, d, step, head, heads, writes, suppressed, recover: () => { down = false }, view }
+    return { f, d, step, head, heads, writes, suppressed, view,
+        recover: () => { down = false; budget = Infinity },
+        fail: () => { down = true },
+        allow: (n: number) => { down = false; budget = n } }
 }
 const json = (value: unknown) => JSON.stringify(value)
 const quiet = async (s: Setup, steps = 3) => {
@@ -139,6 +147,41 @@ test("T-12 control: a character head already in the serving form gets its promot
     assert.equal(json(now?.record.value), json(C1))
     assert.equal(now?.meta.basis, "token")
     assert.equal(s.writes.length - failing, 1, "the basis promotion only; the re-plan is a no-op")
+    await quiet(s)
+})
+
+// T-12 flap (code review R2-S1): each recovery grants two healthy counts, enough for the mandatory recount's
+// promotion, then counting fails again through the re-plan and its delivery. A token proof held for the same
+// value and counter must survive those failed counts; only a real change of form is written.
+const flap = async (s: Setup, cycles: number) => {
+    for (let n = 0; n < cycles; n++) {
+        s.allow(2); await s.step()
+        s.fail(); await s.step()
+    }
+}
+test("T-12 flap, same form: one promotion, then the token proof survives every failed re-plan", async () => {
+    const s = await setup({ stored: { value: C1, basis: "character" } })
+    await s.step()
+    const start = s.writes.length
+    await flap(s, 3)
+    assert.equal(s.writes.length - start, 1, "the one promotion; no character copy supersedes it")
+    const now = await s.head()
+    assert.equal(json(now?.record.value), json(C1))
+    assert.equal(now?.meta.basis, "token")
+    s.recover()
+    await quiet(s)
+})
+test("T-12 flap, CP-ctx-083 form: the change of form lands once, then the token proof survives", async () => {
+    const s = await setup({ stored: { value: CP083, basis: "character" } })
+    await s.step()
+    const start = s.writes.length
+    await flap(s, 3)
+    // Promotion of the old head, the re-plan's character C1 (its count failed), then that head's promotion.
+    assert.equal(s.writes.length - start, 3)
+    const now = await s.head()
+    assert.equal(json(now?.record.value), json(C1))
+    assert.equal(now?.meta.basis, "token")
+    s.recover()
     await quiet(s)
 })
 

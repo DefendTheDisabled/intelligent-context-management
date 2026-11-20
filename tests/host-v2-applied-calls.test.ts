@@ -24,6 +24,7 @@ import type { RecordCore, CoreCommit, CoreRecord, CoreResult } from "../lib/host
 import {
     deriveAppliedCallIndex,
     applyAppliedCallPlaceholders,
+    appliedSummaryPlaceholder,
     APPLIED_DISTILLATION_PLACEHOLDER,
 } from "../lib/messages/active-representation"
 import type { OverflowTokenCounter } from "../lib/token-utils"
@@ -479,7 +480,22 @@ test("T-077 recovery retires the fallback head and its masked token predecessor"
         }),
     )
     await f.quiesce()
-    const tokenID = (await f.live())[0].id
+    // CP-ctx-088 Revision 9 (code review R2-S1): a failed count no longer downgrades a token proof held for
+    // the same value, so the fallback head here comes from a real change of form. The token predecessor holds
+    // an older form (CP-ctx-083's placeholder, as a kept database does), and the re-plan under a failed count
+    // supersedes it with a character-basis head in the serving form.
+    const current = (await f.live())[0]
+    const { applied_as: _marker, ...rest } = (current.record as any).value
+    const tokenID = "icm_applied_older_form"
+    const rewritten = await f.core.domain.commit(SESSION, {
+        base: (await f.view()).revision,
+        author: { kind: "preparation" },
+        records: [{ ...(current.record as any), id: tokenID,
+            value: { ...rest, content: { ...rest.content, summary: appliedSummaryPlaceholder(1) } } }],
+        supersede: [{ by: tokenID, ids: [current.id] }],
+    } as any)
+    assert.ok(rewritten.ok, JSON.stringify(rewritten))
+    assert.equal((await f.live())[0].id, tokenID)
     mode = "failed"
     f.driver.invalidate(SESSION, "fork")
     await f.quiesce()
