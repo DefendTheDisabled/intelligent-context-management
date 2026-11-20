@@ -31,7 +31,7 @@ Medians, with 95th percentiles where given. From the November 8 measurement unle
 | An ordinary request, final check on November 9 (two runs) | 14, 17 | 178, 161 | 21, 19 | 834, 804 |
 | A request that opens a management phase | 313 (p95 428) | 260 (p95 272) | 754 (p95 844) | 655 (p95 762) |
 | A request while overflow set-asides are in effect | 320 (p95 375) | 250 (p95 301) | 668 (p95 842) | 649 (p95 855) |
-| The request after the agent applies a management plan | 340 (p95 679) | 293 (p95 422) | 765 (p95 1,668) | 654 (p95 711) |
+| The request after the agent applies its staged queue | 340 (p95 679) | 293 (p95 422) | 765 (p95 1,668) | 654 (p95 711) |
 | A request on which overflow protection acts | 1,283 | 499 | 2,193 | 929 |
 
 - **Ordinary requests.** At 1,000 messages, the November 9 check gave 9 and 7 ms against ICM 2.x's 52.6
@@ -45,7 +45,7 @@ Medians, with 95th percentiles where given. From the November 8 measurement unle
   raw comparison bars on repeat; adjusting for the busier machine, by how much slower ICM 2.x's replay ran
   in the same run, brought most of them near baseline. The exceptions were cold-start costs (the ordinary 95th percentiles
   described above, and the first request's own time at 5,000 messages, 18–20% higher) and two small
-  residuals: the management-plan 95th percentile at 5,000 messages (7–12% higher) and the ordinary
+  residuals: the 95th percentile after applying a staged queue at 5,000 messages (7–12% higher) and the ordinary
   median at 20,000 messages (about 3 ms). The adjustment assumes ICM 3.x slows with load as ICM 2.x does;
   that is an inference, made from one run per figure and one repeat.
 
@@ -73,7 +73,7 @@ ratios.
 
 ## Many sessions at once
 
-- **Restart bursts.** In one synthetic restart of 100 sessions at once, with a warm disk cache, the median
+- **Restart bursts.** In one synthetic restart of 100 sessions at once, with a warmed OS file cache, the median
   first request took 42.7 seconds (95th percentile 96.4) with ICM, against 11.2 seconds (12.5) for the
   same sessions with an empty context-management plugin. Profiling of such bursts points to history
   restoration running on OpenCode's single main thread; that attribution is inferred from samples, not

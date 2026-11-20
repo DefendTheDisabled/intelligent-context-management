@@ -24,7 +24,7 @@ operations; `execute-management` applies everything staged as one transformation
   `replace`. Best for completed task sequences, exploration and long exchanges.
 - **`prune`** removes the content of tool outputs, or of Task callback regions, that no longer serve
   the work, leaving a short stub in each one's place; it also removes the compressed blocks (`bN`) the
-  agent names, entirely. None of the removed content stays in the model's view. Best for noise and
+  agent names, entirely. None of the removed content stays in context. Best for noise and
   content already fully used.
 - **`execute-management`** applies the staged queue as one transformation. Its optional `continuity`
   argument carries corrections or understanding the retained context does not state; its optional

@@ -16,7 +16,7 @@ capacity management and overflow protection work the same way in every mode.
 | Mode | When management opens | Assessment checkpoints |
 |---|---|---|
 | `cyclic` (default) | When context reaches the management-phase threshold (90% of usable capacity by default). It has no scheduled checkpoints by default: the agent manages in one phase and returns to work. | Off (`accumulationInterval.cyclic: 0`) |
-| `optimize` | At the agent's own choice after an assessment checkpoint, and at the management-phase threshold. When it manages, it prepares its whole working model and applies one plan. | Every 150,000 tokens of accumulated work (`accumulationInterval.optimize`) |
+| `optimize` | At the agent's own choice after an assessment checkpoint, and at the management-phase threshold. When it manages, it prepares its whole working model and applies one staged queue. | Every 150,000 tokens of accumulated work (`accumulationInterval.optimize`) |
 | `compact` | When the agent enters management, during work or after an assessment checkpoint, and at its own threshold (`compactThreshold`, the management percentage by default). It renews the whole working context in one deliberate pass with the same selective tools. | Every 250,000 tokens (`accumulationInterval.compact`); `0` turns checkpoints off but not manual entry |
 | `auto` | `optimize` for models whose context limit is at least `modeAutoThreshold` (300,000 tokens), otherwise `cyclic` | As the chosen mode |
 

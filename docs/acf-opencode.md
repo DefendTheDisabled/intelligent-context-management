@@ -28,7 +28,8 @@ them. [INSTALL.md](../INSTALL.md) covers installing, upgrading and uninstalling.
 ## How ICM runs inside acf-opencode
 
 ICM registers once per Location as the context-management owner, through acf-opencode's context
-subsystem. OpenCode then calls ICM's owner functions, each within a time budget OpenCode sets:
+subsystem. OpenCode then calls ICM's `owns` predicate and its five owner hooks, each within a time
+budget OpenCode sets:
 
 - **`owns`** decides whether ICM manages a session. It declines subagents named in
   `contextAwareness.disabledAgents`, which then use native compaction.
@@ -50,9 +51,10 @@ guarantee a cache hit.
   the protection settings. Between such changes it stays in the cacheable prefix; tool definitions
   are fixed from the first turn.
 - Notices and status lines arrive at the newest end of the conversation.
-- Applying a queue, by `execute-management` or by overflow protection, can make the next request
-  reprocess the whole conversation, wherever the changes sit. Applying a plan in one application
-  avoids paying that cost repeatedly, as splitting it across closely spaced applications can.
+- Applying a queue, by `execute-management` or by overflow protection, breaks reuse of any cached
+  prefix that spans a change; an earlier cached prefix may still match, and if none does, the next
+  request reprocesses the whole conversation. Applying a whole queue in one application avoids paying
+  that cost repeatedly, as splitting it across closely spaced applications can.
 
 **Subagents.** While enabled, ICM manages primary and subagent sessions by default.
 `contextAwareness.disabledAgents` is a subagent-only exclusion list: a listed subagent gets no ICM
@@ -103,7 +105,7 @@ presented text; it does not promise identical provider bytes or that the model's
 carries over.
 
 When ICM is enabled again, it takes the session back from the latest boundary with a fresh
-management state; an old staged plan or phase is not restored. A session that compacted natively
+management state; an old staged queue or phase is not restored. A session that compacted natively
 before ICM was installed can also be taken on.
 
 **Removing is not failing.** An upgrade, reload, setup failure, incompatible API or a temporarily
