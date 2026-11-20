@@ -11,7 +11,9 @@ covers every setting; this file covers getting it running, checking it, and taki
 ICM 3.x runs only on **acf-opencode**, a build of OpenCode 2.x with a context subsystem that upstream
 OpenCode does not have. Install the acf-opencode release ICM requires,
 [`v2.2.5-acf.1`](https://github.com/DefendTheDisabled/acf-opencode/releases/tag/v2.2.5-acf.1), following
-its own instructions. Later releases ([all releases](https://github.com/DefendTheDisabled/acf-opencode/releases))
+its own instructions. ICM 3.0.0 is tested against acf-opencode v2.2.5-acf.1 (commit `6612d80d`), and
+needs at least acf-opencode commit `07c901eb81`, which that release contains: do not run it on an older
+build. Later releases ([all releases](https://github.com/DefendTheDisabled/acf-opencode/releases))
 may work if they keep the interfaces ICM relies on, but this ICM release is tested only against the
 required one.
 

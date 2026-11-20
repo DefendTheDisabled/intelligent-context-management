@@ -259,7 +259,7 @@ describe("CP-033 §4.1 — canonical `bN` grammar", () => {
 })
 
 // ===========================================================================
-// Namespace safety — the property SAMS :1019 directs Wave 4 to protect
+// Namespace safety — the property Wave 4 protects
 // ===========================================================================
 
 describe("CP-033 — the block namespace is inert at the grant's existing readers", () => {

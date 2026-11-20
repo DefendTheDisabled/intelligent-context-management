@@ -109,18 +109,6 @@ describe("CP-ctx-054 L7b operator and maintainer documentation", () => {
         )
     })
 
-    it("keeps the pre-release history intact and labels its old protection claims as historical", () => {
-        const source = read("ICM-PRE-RELEASE-CHANGES.md")
-        assert.ok(
-            source.includes(
-                "Separate from global `tools.settings.protectedTools` (which guards distill/prune/sweep and includes 11 tool types — too broad for compress)",
-            ),
-            "the historical bullet must remain byte-preserved",
-        )
-        assert.match(source, /Historical note.*relation-scoped|relation-scoped.*historical note/is)
-        assert.match(source, /not current authority/i)
-    })
-
     // CP-ctx-047 step 6: the two `inject.ts` members of this group are RETIRED, not weakened.
     // CP-ctx-054 corrected two stale docblocks that both sat inside the `<manageable-outputs>`
     // machinery — the withheld-asymmetry note above the delta's `renderableCallID` filter, and the

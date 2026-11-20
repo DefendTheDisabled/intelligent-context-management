@@ -6,7 +6,7 @@
  * registry and nothing else. Where a resumed process takes a NEW reading, the test records that
  * reading's request through the real `chat.params` hook in the resumed process, as production
  * does - a record made after the restore, named here. Counts are deliberately non-round so a
- * fractional or rounded amount cannot pass by coincidence (SAMS :1048).
+ * fractional or rounded amount cannot pass by coincidence.
  */
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"

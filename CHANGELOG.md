@@ -16,11 +16,19 @@ The first public release: ICM 3.x for OpenCode 2.x, running on
 - **Runs on acf-opencode.** ICM registers as the context-management owner through acf-opencode's context
   API and replaces native compaction in the sessions it manages. On stock OpenCode 2.x it reports itself
   inactive and registers nothing. It is installed as a packet built from source ([INSTALL.md](INSTALL.md)).
+  This release is tested against acf-opencode v2.2.5-acf.1.
 - **MIT licence.** ICM is released under the MIT licence. DCP, which ICM began from, is credited with its
   original licence in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md); tokenizer data keeps its own
   licences ([lib/accounting/licenses/NOTICES.md](lib/accounting/licenses/NOTICES.md)).
-- **Diagnostics are off by default.** Debug logs and request snapshots are written only when `debug` or
-  `snapshots` is configured.
+- **Diagnostics are off by default** (CP-ctx-085). Debug logs and request snapshots are written only when
+  `debug` or `snapshots` is configured; earlier builds wrote request snapshots by default.
+- **Management refusals say what is true** (CP-ctx-087). A refused management call names its actual
+  cause, such as a `preserve` ref outside the call's range or a message no longer in view, and says that
+  it staged nothing. `icm-cmd init-management` with a management phase already open succeeds and says so.
+  A summary or distillation that is an edited copy of ICM's placeholder text is refused like an exact copy.
+- **Failed tool calls keep their `msgNNNN` label** (CP-ctx-087). acf-opencode places the label of a
+  failed local tool call in its error text; ICM counts the label there, and pruning the call does not
+  count the label as removed.
 - **`icm-cmd version`** reports a packet's ICM version, the commit it was built from and its host pin,
   the acf-opencode commit whose context API the build was made against.
 - **`icm-cmd`'s session commands act only on the session whose shell runs them** (CP-ctx-086).

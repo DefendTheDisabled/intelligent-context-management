@@ -1307,7 +1307,7 @@ describe("CP-ctx-060 addendum §5.3 - the async region form travels from the rea
         // 4,003 tests**: `asRegion` only ever produced `raw` and `journal-body`, both `{true,true}`,
         // so no test anywhere gave a region an inoperable form. Section J was genuinely
         // producer-driven for `reRefinementGrantRequired` and could not cover applicability — the
-        // sampling-frame lesson (SAMS #12) one addendum after it was written down. This is that
+        // sampling-frame lesson one addendum after it was written down. This is that
         // test, and it must die under the region-gate mutation.
         const spent = regionSpine(asRegion("journal-prune"))
         assert.deepEqual(

@@ -26,7 +26,7 @@ the help.
 
 | `icm-cmd` command | What it does |
 |---|---|
-| `init-management` | Enter a management phase (see [Modes](modes.md#modes) for when it is available) |
+| `init-management` | Enter a management phase (see [Modes](modes.md#modes) for when it is available); with one already open, it says so and succeeds |
 | `promote <ref> [<ref> ...]` | Make protected content eligible for the current management phase |
 | `enumerate [tools\|regions\|blocks] [<msgNNNN> ...] [--sort size]` | During management, list items with their size, position and protection |
 | `queue-clear [prune\|extract-distill\|compress]` | Clear the staged queue, or one tool's operations |

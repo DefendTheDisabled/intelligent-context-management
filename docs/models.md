@@ -33,7 +33,7 @@ is qualified.
 **Gemini: not supported.** I can't maintain compatibility with Gemini models: my Google AI Pro
 Antigravity OAuth is not accessible in OpenCode, and I don't have the budget to burn API-priced tokens
 building support for a model I can't afford to use in my normal workflows. Google hasn't published a
-Gemini 4 tokenizer, so ICM can only estimate Gemini 4 token counts. <!-- pending Sean's OK: corrected Gemini sentence -->
+Gemini 4 tokenizer, so ICM can only estimate Gemini 4 token counts.
 If you need Gemini supported, you'll need to build a tokenizer up to ACF and ICM standards and submit
 it as a PR.
 

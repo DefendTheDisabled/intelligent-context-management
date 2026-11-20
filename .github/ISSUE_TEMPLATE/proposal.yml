@@ -1,0 +1,45 @@
+name: Proposal
+description: A change to ICM beyond a fix that restores documented behaviour. A paragraph per field is enough until a maintainer answers.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Read "Straight to a pull request, or an issue first" and "Non-goals and rejected ideas" in CONTRIBUTING.md. A pull request waits for the `wanted` label, or `design agreed` where a design is asked for. If we ask for a design write-up, the shared policy (section 4) says what it holds.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem and evidence
+      description: What doesn't work, or can't be done, today, and what shows it.
+    validations:
+      required: true
+
+  - type: textarea
+    id: direction
+    attributes:
+      label: Proposed direction
+      description: What you would change, briefly. If it revisits a rejected idea, answer the recorded reason.
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: areas
+    attributes:
+      label: Areas it touches
+      options:
+        - label: Text the model reads (prompts, tool descriptions, notices, tool results, icm-cmd output)
+        - label: How management works (staging, eligibility, protection, phases, thresholds, overflow order)
+        - label: Counting (basis, overflow arithmetic, reasoning-token credit)
+        - label: Saved state, restart or import
+        - label: The context API with acf-opencode
+        - label: Dependencies, settings or defaults
+        - label: Removing or rewriting agent content without the agent deciding
+        - label: Message numbering
+
+  - type: textarea
+    id: reach
+    attributes:
+      label: Reach
+      description: What you know of what it affects (every request? every agent? stored data?) and what you don't.
+    validations:
+      required: true

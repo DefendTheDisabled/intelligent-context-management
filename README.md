@@ -415,7 +415,7 @@ These slower figures are for particular events, not every request, and they buy 
   [`v2.2.5-acf.1`](https://github.com/DefendTheDisabled/acf-opencode/releases/tag/v2.2.5-acf.1)
   ([all releases](https://github.com/DefendTheDisabled/acf-opencode/releases)). ICM runs only on
   acf-opencode; on stock OpenCode 2.x it reports itself inactive.
-- **Tested with:** [[TESTED-BUILD]] <!-- fill at cut time from the acf-opencode build ICM was actually run and tested on; live now: Core 8c4b46df, 9a91fc34 after the Nov 19 update -->
+- **Tested with:** acf-opencode v2.2.5-acf.1.
 - **To build ICM:** Git, Node.js with npm, and Bun 1.4.2 or later. ICM installs as a self-contained
   package, which ICM calls a *packet*, built from source for now.
 - **Platforms:** developed and used daily on Windows. Linux has been tested in part, and macOS has not

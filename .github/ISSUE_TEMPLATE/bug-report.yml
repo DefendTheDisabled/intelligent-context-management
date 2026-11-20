@@ -1,0 +1,73 @@
+name: Bug or behaviour report
+description: ICM did something wrong, or an agent acted wrongly because of what ICM showed it. Lead with what happened.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Never attach context snapshots (they hold the whole conversation), whole debug logs, session databases or credentials. Quote only the lines needed, after reading them. A possible vulnerability goes privately (see the contact links), not here.
+
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Kind
+      options:
+        - "Bug: ICM did something wrong (error, wrong count, lost content, crash)"
+        - "Behaviour: an agent acted wrongly because of ICM's text or what ICM showed it"
+    validations:
+      required: true
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened, and what you expected
+      description: One or two sentences each.
+    validations:
+      required: true
+
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: Output of `icm-cmd version` (or `sourceCommit` from MANIFEST.json in your installed ICM folder), the acf-opencode release or commit, OS, and `bun --version`.
+      placeholder: "ICM 3.0.0 <commit>; acf-opencode v2.2.5-acf.1; Windows 10 22H2; Bun 1.4.2"
+    validations:
+      required: true
+
+  - type: textarea
+    id: setup
+    attributes:
+      label: Setup
+      description: |
+        - The model as configured (`provider/model`).
+        - ICM mode: `optimize`, `cyclic` or `compact`.
+        - Any non-default `icm.jsonc` settings.
+        - Output of `icm-cmd context-status`, if you have it.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Reproduction
+      description: The fewest steps that show it, on synthetic content, in a separate OpenCode settings home, never in sessions you or others are working in. If you can't reproduce it, say how often it happened and when.
+    validations:
+      required: true
+
+  - type: textarea
+    id: icm-text
+    attributes:
+      label: Exact ICM text the agent received
+      description: The notice, phase line, refusal or tool result, quoted exactly. For a behaviour report, also what the agent did, the runs and models you tried, and their outcomes.
+      render: text
+    validations:
+      required: false
+
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence
+      description: |
+        Error text, and selected debug-log lines (set `"debug": true` in icm.jsonc and reproduce). For a counting problem, the provider's reported usage (input, cache read, cache write) beside ICM's figure.
+      render: text
+    validations:
+      required: false
