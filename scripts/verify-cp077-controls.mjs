@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url"
 const root = fileURLToPath(new URL("../", import.meta.url))
 const application = "tests/cp077-applied-call-placeholders.test.ts"
 const reversal = "tests/cp077-reversal-projection.test.ts"
+const reconcile = "tests/host-v2-cp088-reconcile.test.ts"
 const active = "lib/messages/active-representation.ts"
 const controls = [
     { id: "T1-undeclared", file: active, test: application, pattern: "T-1 completed", failures: 1,
@@ -29,6 +30,16 @@ const controls = [
         changes: [["const { applied_as: _raw, ...rest } = input", "const rest = input // DELIBERATE MUTANT: raw applied_as keeps its slot"]] },
     { id: "C3-tokens-only", file: active, test: application, pattern: "T-3 both currencies", failures: 1,
         changes: [["let falls = placeholdered.length < full.length", "let falls = true // DELIBERATE MUTANT: no serialized-length test"]] },
+    // CP-ctx-088 Revision 8 (code review S2): the same mutant in a reconciler lifecycle, where it installs a
+    // token-only head that the character-counting history check would later retire and re-hide.
+    { id: "C3-tokens-only-lifecycle", file: active, test: reconcile, pattern: "T-3b unrelated", failures: 2,
+        changes: [["let falls = placeholdered.length < full.length", "let falls = true // DELIBERATE MUTANT: no serialized-length test"]] },
+    // Proves both T-3b triggers reach the history check's per-head decision: forced to retire, they fail.
+    { id: "T3b-history-check-reached", file: "lib/host/v2/applied-calls.ts", test: reconcile, pattern: "T-3b unrelated", failures: 2,
+        changes: [["                                        !next ||", "                                        true || // DELIBERATE MUTANT: retire every head"]] },
+    // CP-ctx-088 Revision 8 (code review M1): without the re-plan, a recovered head keeps its written form.
+    { id: "C3-recovery-no-replan", file: "lib/host/v2/applied-calls.ts", test: reconcile, pattern: "T-12 (?:a |control)", failures: 2,
+        changes: [["if (promoted) raiseHere()", "if (false) raiseHere() // DELIBERATE MUTANT: no re-plan after recovery"]] },
     // T-20 populations (A7-03): the reversal suite runs only its `ordinary=true` arm on 3.x. Its
     // `ordinary=false` arm drove v1's overflow-only binder (`preflightOverflowAccounting`), which left
     // the 3.x line; `tests/cp077-reversal-projection.test.ts` records that retirement beside its

@@ -979,8 +979,10 @@ export function createAppliedCallReconciler(options: {
                     }
                     if (mandatoryGeneration === state.generation) state.checkHistory = false
                     if (!skipMandatory && state.fallback.size) {
+                        let promoted: boolean = false
                         if (
                             !(await restore(async () => {
+                                promoted = false
                                 const present = (await read(true)).records.filter(isApplied)
                                 const retry = present.filter(
                                     (entry) => !entry.masked && state.fallback.has(entry.id),
@@ -1010,6 +1012,7 @@ export function createAppliedCallReconciler(options: {
                                         }
                                         records.push(wanted)
                                         supersede.push({ by: wanted.id, ids: [entry.id] })
+                                        promoted = true
                                     } else if (
                                         decision === "restore" ||
                                         decision === "missing" ||
@@ -1022,6 +1025,10 @@ export function createAppliedCallReconciler(options: {
                             }, "counter-recovery"))
                         )
                             return
+                        // CP-ctx-088 C3: a promotion keeps the form the head was written in, which may be
+                        // another packet's. Once counting works, the ordinary job re-plans the call from its
+                        // raw input under the serving form; a head already in that form is a no-op there.
+                        if (promoted) raiseHere()
                     }
                     if (state.deferred && enabled(options.config) &&
                         (phase === "optional" || candidates(state.deferred.records, state.deferred.supersede).length)) {

@@ -670,7 +670,10 @@ test("R77 F2: a complete preparation reads and counts a warm fallback once, fail
                     value - before[key as keyof typeof before],
                 ]),
             ),
-            { view: 2, bodies: 1, count: recovers ? 2 : 1 },
+            // CP-ctx-088 Revision 8 (code review M1): a recovery promotion raises the generation, so one
+            // background job re-plans the call under the serving form (one view, one bodies read, two counts).
+            // This head is already in that form, so the job writes nothing: still one write, the promotion.
+            recovers ? { view: 3, bodies: 2, count: 4 } : { view: 2, bodies: 1, count: 1 },
         )
         assert.equal(f.batches.length - writes, recovers ? 1 : 0)
         assert.equal(f.driver.status(SESSION).fallback, recovers ? 0 : 1)

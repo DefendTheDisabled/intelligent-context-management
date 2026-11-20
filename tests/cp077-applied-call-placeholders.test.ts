@@ -840,10 +840,12 @@ describe("CP-ctx-088 — an applied compress call shows `applied_as`, not text i
             JSON.stringify({ topic: "t", content: { startId: "msg0001", endId: "msg0009" }, preserve: ["msg0003"], replace: ["b2"], applied_as: "b7" }))
         assert.equal(stored.applied_as, "b99", "copy-on-write leaves the stored input untouched")
         assert.equal(stored.content.summary, SUMMARY)
-        // A content object with extra keys keeps them, in order, around the removed summary.
-        const extra = { topic: "t", content: { startId: "msg0001", summary: SUMMARY, endId: "msg0009" } }
-        assert.equal(JSON.stringify((withAppliedCallPlaceholders(raw(extra), entry, counting)!.state.input as any).content),
-            JSON.stringify({ startId: "msg0001", endId: "msg0009" }))
+        // A content object with an extra key keeps it, in order, around the removed summary; a raw `applied_as`
+        // first in the input loses its slot to the real block, last (code review S1: whole bytes, not a field).
+        const extra = { applied_as: "b99", topic: "t", content: { startId: "msg0001", note: "kept", summary: SUMMARY, endId: "msg0009" } }
+        assert.equal(JSON.stringify(withAppliedCallPlaceholders(raw(extra), entry, counting)!.state.input),
+            JSON.stringify({ topic: "t", content: { startId: "msg0001", note: "kept", endId: "msg0009" }, applied_as: "b7" }))
+        assert.equal(JSON.stringify(extra.content), JSON.stringify({ startId: "msg0001", note: "kept", summary: SUMMARY, endId: "msg0009" }))
     })
 
     it("T-1 an extract-distill call in the same history keeps CP-ctx-083's stub; the record line keeps its fields", () => {

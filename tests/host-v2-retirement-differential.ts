@@ -1866,10 +1866,17 @@ export async function returnedBConsumption(
         )
         // CP-ctx-088 C1: the applied compress call shows no summary and names its block in `applied_as`.
         const shown = placeholder.value as any
+        // The preserved `content` object must be there, with its range and without a summary (code review S1).
         ledger.same(
             "B's historical application remains b1",
-            { applied_as: shown.applied_as, hasSummary: "summary" in (shown.content ?? {}) },
-            { applied_as: "b1", hasSummary: false },
+            {
+                applied_as: shown.applied_as,
+                last: Object.keys(shown).at(-1),
+                content: typeof shown.content === "object" && shown.content !== null,
+                hasSummary: "summary" in (shown.content ?? {}),
+                range: typeof shown.content?.startId === "string" && typeof shown.content?.endId === "string",
+            },
+            { applied_as: "b1", last: "applied_as", content: true, hasSummary: false, range: true },
         )
 
         const compare = async (host: Fake, label: string, lo?: number) => {

@@ -328,10 +328,14 @@ test("T-COMP-12 real same-row stage/execute, cold key, manual preparation placeh
     const nextCall: any = next.messages
         .find((m) => m.info.id === mid("execute"))!
         .parts.find((p) => p.type === "tool" && p.callID === "call_STAGE123")
-    // CP-ctx-088 C1: Core accepted and presents a record value with no summary and `applied_as` last.
-    assert.equal(nextCall.state.input.content.summary, undefined)
-    assert.equal(nextCall.state.input.applied_as, "b1")
-    assert.equal(Object.keys(nextCall.state.input).at(-1), "applied_as")
+    // CP-ctx-088 C1: Core accepted, persisted and presents the whole value: the stored keys in order, the
+    // `content` object without its summary, and `applied_as` naming the real block, last (code review S1).
+    const expected = JSON.stringify({ topic: "consolidate", content: { startId: "msg0001", endId: "msg0002" }, preserve: [], applied_as: "b1" })
+    assert.equal(JSON.stringify(placeholder.value), expected, "the persisted record value")
+    const persisted: any = (await h.core.domain.view(SESSION, { presented: false, bodies: true })).records
+        .find((entry: any) => entry.id === "manual-next-preparation")
+    assert.equal(JSON.stringify(persisted?.record?.value), expected, "the value Core stored")
+    assert.equal(JSON.stringify(nextCall.state.input), expected, "the presented input")
     const rawCall: any = next.rawMessages
         .find((m) => m.info.id === mid("execute"))!
         .parts.find((p) => p.type === "tool" && p.callID === "call_STAGE123")

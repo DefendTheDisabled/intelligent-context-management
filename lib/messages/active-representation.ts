@@ -280,6 +280,9 @@ export function applyAppliedCallPlaceholders(
             const next = withAppliedCallPlaceholders(part, index.get(key), counting, suppressed, key)
             if (!next) return part
             totals.calls++
+            // Diagnostic units: `fields` counts authored text fields left out, and `charsReplaced` their original
+            // length. Neither is net shrink: the marker or stub shown instead, and any raw `applied_as`
+            // dropped, are not subtracted. Projection and pricing use the serialized operands, not these.
             const before = part.state.input as any
             const after = next.state.input as any
             const values: string[] = part.tool === "compress" ? [before.content.summary] :

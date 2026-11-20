@@ -296,8 +296,14 @@ test("AC-6 an imported v1 session holds no applied-call input and reconciles wit
         assert.equal(appliedCommits(g, commitsAtCold), 1, "one ordinary applied-call commit")
         const added = (await live(g)).map((entry: any) => entry.record.value)
         assert.equal(added.length, 1)
+        assert.equal(typeof added[0].content, "object", "the preserved content object, not an absent one")
+        assert.equal(typeof added[0].content.startId, "string"); assert.equal(typeof added[0].content.endId, "string")
         assert.equal(added[0].content.summary, undefined)
         assert.equal(Object.keys(added[0]).at(-1), "applied_as")
+        // The marker names a block the session actually holds (code review S1: the value, not only its slot).
+        const blocks = (await g.core.domain.view(g.sid, { presented: false, boundary: "latest" })).records
+            .filter((entry: any) => entry.kind === "carrier" && !entry.retired).map((entry: any) => `b${entry.meta.blockId}`)
+        assert.ok(blocks.includes(added[0].applied_as), JSON.stringify({ shown: added[0].applied_as, blocks }))
         assert.ok(steps.filter((s) => s.k >= 3).every((s) => s.bodyViews === 0 && s.allBodies === 0), JSON.stringify(steps))
     } finally { await g.close() }
 })
