@@ -105,18 +105,23 @@ the most to judge relevance from. A *management phase*, the only time ICM's mana
 meant to turn that load into higher-signal context, so that each stretch of work can start from a
 better base.
 
-When management happens depends on ICM's [mode](docs/modes.md). In every mode, ICM can open a
-management phase when estimated context reaches a *management-phase threshold*, by default 90% of
-*usable capacity*: the model's input window (the smaller of its input limit and context window, or
-whichever is known) less OpenCode's compaction reserve, which `compaction.buffer` can override. By
-default, `cyclic` has no scheduled checkpoints. `optimize` and `compact` offer *assessment
-checkpoints* after a configured amount of accumulated work, measured in tokens: the agent assesses
-its context during the work phase, then opens a management phase or simply carries on. `compact`,
-which despite its name is not compaction, has the agent renew its whole working context in one
-deliberate pass with the same tools; its checkpoints come less often than in `optimize` by default,
-and the agent can open a management phase at any time during work. In every mode overflow
-protection works, and the agent can open a management phase itself, within limits the mode sets.
-Opening a phase doesn't choose an edit; the agent still decides whether to change anything.
+When management happens depends on ICM's [mode](docs/modes.md), and which mode to use depends
+largely on the model and how its provider serves it. In every mode, ICM can open a management phase
+when estimated context reaches a *management-phase threshold*, by default 90% of *usable capacity*:
+the model's input window (the smaller of its input limit and context window, or whichever is known)
+less OpenCode's compaction reserve, which `compaction.buffer` can override. `optimize` is designed
+for the best agent performance. It offers *assessment checkpoints* after a configured amount of
+accumulated work, measured in tokens: the agent assesses its context during the work phase, then
+opens a management phase or simply carries on. `compact`, which despite its name is not compaction,
+is designed to compensate for Anthropic's preserved thinking, which [What it costs](#what-it-costs)
+explains. Its *Structured Context Renewal* has the agent prepare its whole working context in one
+deliberate pass, with the same tools, and carry forward what its earlier reasoning built, aiming to
+change earlier context at fewer points. Its scheduled checkpoints come less often than in `optimize`
+by default, and the agent can open a management phase at any time during work. `cyclic`, the mode
+ICM uses when none is configured, has no scheduled checkpoints by default; ICM never selects
+`compact` by itself ([Choosing a mode](docs/modes.md#modes)). In every mode overflow protection
+works, and the agent can open a management phase itself, within limits the mode sets. Opening a
+phase doesn't choose an edit; the agent still decides whether to change anything.
 Refinement has a natural end, the *optimization-plateau*: the point the agent reaches when every
 further edit would cost more useful context than it adds.
 
@@ -213,9 +218,9 @@ managed hands over to native compaction at its next eligible use ([details](docs
 
 ### What it costs
 
-- **Larger contexts.** ICM keeps more of what the work needs, and a larger context means more input
-  tokens on every request, which can cost more. [Benchmarks](#benchmarks) weighs that against the cost
-  of recovering what compaction drops.
+- **Context size and token cost.** Keeping more context can raise the input cost of a request, but
+  that alone does not tell us which approach costs more over a whole task. [Benchmarks](#benchmarks)
+  sets out both sides.
 - **The agent's own effort.** Assessing and managing take the agent's turns. In the one end-to-end case
   study, on one long software-engineering task
   ([§9.2 of the study](docs/benchmarks/icm-vs-compaction-replay-2026-10.md#92-swe-marathon-one-long-task-october-2026)),
@@ -231,10 +236,15 @@ managed hands over to native compaction at its next eligible use ([details](docs
   Messages and Bedrock Converse protocols, acf-opencode by default sets `prefix_mismatch_behavior` to
   `drop_block` when thinking is on and the model is recognized as supporting thinking-block binding
   (normally Claude 5.1 or later), so a supporting API drops the invalid blocks rather than rejecting
-  the request for that mismatch, but the model loses that earlier reasoning. For these models we,
-  ICM's developers, run ICM's `compact` mode ([described above](#work-then-manage-then-work)). The aim
-  is that earlier content, and with it the model's earlier thinking, is disturbed at fewer points in a
-  session. We will revisit the choice if Anthropic changes preserved thinking.
+  the request for that mismatch, but the model loses that earlier reasoning. This is what `compact`
+  ([described above](#work-then-manage-then-work)) is designed for, and we, ICM's developers, run
+  these models in it. If Anthropic removes or fixes preserved thinking, we will revisit that mapping,
+  with the aim of moving those models back to `optimize`. Anthropic documents this binding; we know
+  of no equivalent documented binding for the other models we run, though that is not proof that
+  they keep all earlier reasoning.
+  Sean holds that preserved thinking puts Claude models at a disadvantage under ICM relative to other
+  models: he expects GPT-6.2-Sol in `optimize` to gain more from ICM than Claude Opus 5.5 in
+  `compact`. That is his expectation; it has not yet been quantitatively measured.
 - **Some slower requests.** On an ordinary request, ICM's own work takes far less time than ICM 2.x's
   did on OpenCode 1.x. Requests on which overflow protection acts, the request after a staged queue
   is applied and the first request after a restart take longer; see [Performance](#performance).
@@ -371,7 +381,7 @@ These principles decide what ICM does now and what it will do next.
 
 Every session-level lead held when a fresh GPT model re-graded edge-case answers without labels identifying their source context, and when scoring was deliberately tilted in compaction's favour; the smallest was 19.4 percentage points. These checks do not address the choice of questions. Two methods audits, by a GPT and a Claude model not involved in the study, found no invalidating defect in this bounded replay, and a further fresh GPT model checked the revised scores. All the documented reviews were by AI models; no human has re-scored the study.
 
-**What we expect it means for your work.** What the agent judges it needs can stay in its context, and in this study the pertinent material largely did, so we expect better task performance on long work that depends on earlier findings: less re-reading, and fewer decisions made without what was learned earlier. That is an inference: the effect of that retention on task performance has not yet been quantitatively measured. ICM's contexts were larger, which means more input tokens and can cost more; the study did not measure spend. Against that stands what compaction costs afterwards: recovering what its summary dropped, by re-reading files, re-running commands and re-deriving findings, and, by our inference, poorer work on long tasks carried out from unoptimized context.
+**What we expect it means for your work.** What the agent judges it needs can stay in its context, and in this study the pertinent material largely did, so we expect better task performance on long work that depends on earlier findings: less re-reading, and fewer decisions made without what was learned earlier. That is an inference: the effect of that retention on task performance has not yet been quantitatively measured. At the later replay points ICM's contexts were larger, and the study did not measure spend. Default summary-based compaction lets context grow until its threshold or a manual `/compact`, then adds a summarization request, and recovery work when the agent needs what the summary left out: re-reading files, re-running commands and re-deriving findings. ICM spends tokens on assessment and management, and an applied edit can cause reprocessing. We have not measured which approach uses more tokens or costs more over the long, complex work ICM is built for. By our inference, work on long tasks also suffers when it is carried out from context never curated to the task.
 
 **Scope.** This exploratory replay measured what was answerable from context, not task performance. Its limits, each set out in the [study report](docs/benchmarks/icm-vs-compaction-replay-2026-10.md#5-what-this-shows-what-we-expect-it-means-and-its-scope), with the full method, sensitivities and a separate end-to-end case study:
 - four sessions, chosen by the study's author, not at random, from sessions that passed a filter that did not look at outcomes, before this replay produced any results; one had already been used in an earlier pilot;
@@ -417,10 +427,14 @@ These slower figures are for particular events, not every request, and they buy 
 upgrading and removing it. Two OpenCode settings matter: `compaction.buffer`, the reserve OpenCode
 subtracts from the input window to give usable capacity, on which ICM's thresholds are based, and
 `compaction.auto`, which should stay on, its default, so that sessions ICM does not manage keep
-automatic native compaction. ICM needs no settings of its own, and its diagnostics are off by default.
+automatic native compaction. With no mode configured, ICM uses `cyclic`. For Claude on a route that
+enforces Anthropic's prefix check, we recommend setting `compact` in `icm.jsonc` under
+`contextAwareness.modelModes`, with an exact `provider/model` key
+([Choosing a mode](docs/modes.md#modes)). ICM's diagnostics are off by default.
 
 **Documentation:**
-- [Modes, thresholds and phases](docs/modes.md): when the agent manages its context.
+- [Modes, thresholds and phases](docs/modes.md): when the agent manages its context, and which mode
+  suits which model.
 - [Management tools](docs/tools.md) and [commands](docs/commands.md) (`/icm` and `icm-cmd`).
 - [Configuration](docs/configuration.md): settings, protection, diagnostics and log retention.
 - [Supported models](docs/models.md): how each model's text is counted.

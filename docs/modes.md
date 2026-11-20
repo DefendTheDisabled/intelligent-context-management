@@ -27,12 +27,35 @@ compact it gets one manual opening after ICM activates; a new checkpoint, capaci
 phase renews it. Entering a capacity or overflow phase can also reset the work accumulated toward the
 next checkpoint.
 
-**Choosing a mode.** We run our newer Claude models in `compact`, and GPT models mostly in
-`optimize`; these are our choices, not defaults. Edits that management makes to earlier context can
-break the provider's reuse of cached input and, on Claude, can invalidate some of the model's
-earlier thinking. Compact gathers the agent's edits into deliberate renewal
-passes. Set a mode per model with `modelModes` or per agent with `agentOverrides` (see
-[Per-agent and per-model settings](configuration.md#per-agent-and-per-model-settings)).
+**Choosing a mode.** Which mode to use depends largely on the model and how its provider serves it.
+The [README](../README.md#work-then-manage-then-work) states what each mode is designed for, and its
+[What it costs](../README.md#what-it-costs) explains the preserved-thinking constraint `compact`
+answers. In short: on Claude routes that enforce Anthropic's
+[prefix check](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks),
+a thinking block sent back from an earlier turn is checked against the content that preceded it when
+it was produced, so an edit to that earlier content invalidates the thinking blocks after it. On the
+Anthropic Messages and Bedrock Converse protocols, when thinking is on and the model is recognized as
+supporting thinking-block binding (normally Claude 5.1 or later), acf-opencode by default sets
+`prefix_mismatch_behavior: "drop_block"`, so a supporting API drops the invalid blocks rather than
+rejecting the request for that mismatch; the model loses that earlier reasoning. `compact` aims to
+change earlier context at fewer points: its scheduled checkpoints come less often by default, and its
+Structured Context Renewal prepares the whole working context in one deliberate pass. Any applied
+edit to earlier context can also break the provider's reuse of cached input, in every mode.
+
+We run Claude on routes that enforce the prefix check in `compact`, and GPT models mostly in
+`optimize`; these are our choices, not defaults. If Anthropic removes or fixes preserved thinking, we
+will revisit that mapping, with the aim of moving those models back to `optimize`. Anthropic
+documents this binding; we know of no equivalent documented binding for the other models we run,
+though that is not proof that they keep all earlier reasoning.
+
+ICM never selects `compact` by itself: with no mode configured it uses `cyclic`, and `auto` chooses
+only between `optimize` and `cyclic`. To run a model in `compact`, add a rule under
+`contextAwareness.modelModes`. Keys are exact: a `provider/model` key is checked before a bare model
+ID, and neither matches later model versions, so add a rule for each model you use. `agentOverrides`
+can also set a mode per agent (see
+[Per-agent and per-model settings](configuration.md#per-agent-and-per-model-settings)). Under
+request-only notice delivery `compact` is not available, and ICM runs that model in `optimize`
+([Notices](configuration.md#notices)).
 
 ## Thresholds and phases
 

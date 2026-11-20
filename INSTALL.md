@@ -151,6 +151,11 @@ A small example:
 }
 ```
 
+With no mode configured, ICM uses `cyclic`, and it never selects `compact` by itself. For Claude on a
+route that enforces Anthropic's prefix check, we recommend setting `compact` under
+`contextAwareness.modelModes`, with an exact `provider/model` key
+([Choosing a mode](https://github.com/DefendTheDisabled/intelligent-context-management/blob/main/docs/modes.md#modes)).
+
 [`icm.schema.json`](https://github.com/DefendTheDisabled/intelligent-context-management/blob/main/icm.schema.json)
 lists every key, and
 [docs/configuration.md](https://github.com/DefendTheDisabled/intelligent-context-management/blob/main/docs/configuration.md)
