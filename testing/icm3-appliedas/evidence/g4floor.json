@@ -1,0 +1,774 @@
+{
+ "gate": "g4floor",
+ "label": "final-g4floor",
+ "core": "4b0419e20180f708193f01b77ee6dd73eb69427b",
+ "packets": {
+  "candidate": {
+   "dir": "C:\\ai-work\\testing\\_test-runs\\icm3-appliedas\\packet-4a96cf9a",
+   "commit": "4a96cf9a3714143f9fb01f0cfbb559044214ba5a"
+  },
+  "cp083": {
+   "dir": "C:\\ai-work\\testing\\_test-runs\\icm3-appliedas\\packet-41ff6da0",
+   "commit": "41ff6da0c7b50071f42420aefb98c9d77501abb2"
+  },
+  "candidateNoCounter": {
+   "dir": "C:\\ai-work\\testing\\_test-runs\\icm3-appliedas\\packet-4a96cf9a-nodeepseek",
+   "commit": "4a96cf9a3714143f9fb01f0cfbb559044214ba5a",
+   "base": "C:\\ai-work\\testing\\_test-runs\\icm3-appliedas\\packet-4a96cf9a"
+  },
+  "cp083NoCounter": {
+   "dir": "C:\\ai-work\\testing\\_test-runs\\icm3-appliedas\\packet-41ff6da0-nodeepseek",
+   "commit": "41ff6da0c7b50071f42420aefb98c9d77501abb2",
+   "base": "C:\\ai-work\\testing\\_test-runs\\icm3-appliedas\\packet-41ff6da0"
+  }
+ },
+ "started": "2026-11-20T14:22:07.196Z",
+ "data": {
+  "candidate": {
+   "control": {
+    "budget": 11257,
+    "requests": [
+     {
+      "n": 15,
+      "rejected": true,
+      "mode": "full",
+      "transport": "http"
+     }
+    ],
+    "error": {
+     "type": "provider.invalid-request",
+     "status": 400,
+     "message": "This model's maximum context length is 11257 tokens. However, your messages resulted in 11880 tokens. (fixture over-budget refusal, request 15)"
+    }
+   },
+   "unmanagedEstimate": 45438,
+   "reads": [
+    {
+     "n": 17,
+     "rejected": false,
+     "measured": 12023,
+     "forms": {
+      "q": "c1",
+      "n": "raw",
+      "e": "c1",
+      "d": "cp083"
+     },
+     "withheldNotices": 0
+    },
+    {
+     "n": 18,
+     "rejected": false,
+     "measured": 12273,
+     "forms": {
+      "q": "c1",
+      "n": "raw",
+      "e": "c1",
+      "d": "cp083"
+     },
+     "withheldNotices": 1
+    },
+    {
+     "n": 19,
+     "rejected": false,
+     "measured": 13348,
+     "forms": {
+      "q": "c1",
+      "n": "raw",
+      "e": "c1",
+      "d": "cp083"
+     },
+     "withheldNotices": 2
+    },
+    {
+     "n": 20,
+     "rejected": false,
+     "measured": 14333,
+     "forms": {
+      "q": "c1",
+      "n": "raw",
+      "e": "c1",
+      "d": "cp083"
+     },
+     "withheldNotices": 3
+    },
+    {
+     "n": 21,
+     "rejected": false,
+     "measured": 15364,
+     "forms": {
+      "q": "c1",
+      "n": "raw",
+      "e": "c1",
+      "d": "cp083"
+     },
+     "withheldNotices": 4
+    },
+    {
+     "n": 22,
+     "rejected": false,
+     "measured": 16268,
+     "forms": {
+      "q": "c1",
+      "n": "raw",
+      "e": "c1",
+      "d": "cp083"
+     },
+     "withheldNotices": 4
+    }
+   ],
+   "withheld": [],
+   "phase": [
+    "2026-11-20T14:22:11.702Z INFO  server: Overflow phase exited | cycleCount=1 exitPct=94 hadManagementTool=false",
+    "2026-11-20T14:22:11.364Z INFO  server: Overflow phase entered | projectedTokens=12274 cycleCount=1 phaseReason=overflow",
+    "2026-11-20T14:22:11.371Z INFO  server: Overflow phase entered | projectedTokens=12274 cycleCount=1 phaseReason=overflow"
+   ],
+   "projections": [
+    {
+     "projected": 12182,
+     "trigger": 34976,
+     "target": 26976
+    },
+    {
+     "projected": 47143,
+     "trigger": 34976,
+     "target": 26976
+    },
+    {
+     "projected": 12339,
+     "trigger": 34976,
+     "target": 26976
+    },
+    {
+     "projected": 50642,
+     "trigger": 34976,
+     "target": 26976
+    },
+    {
+     "projected": 13382,
+     "trigger": 34976,
+     "target": 26976
+    },
+    {
+     "projected": 51357,
+     "trigger": 34976,
+     "target": 26976
+    },
+    {
+     "projected": 14394,
+     "trigger": 34976,
+     "target": 26976
+    },
+    {
+     "projected": 52521,
+     "trigger": 34976,
+     "target": 26976
+    },
+    {
+     "projected": 15434,
+     "trigger": 34976,
+     "target": 26976
+    },
+    {
+     "projected": 18833,
+     "trigger": 34976,
+     "target": 26976
+    }
+   ],
+   "faults": []
+  },
+  "cp083": {
+   "control": {
+    "budget": 11283,
+    "requests": [
+     {
+      "n": 37,
+      "rejected": true,
+      "mode": "full",
+      "transport": "http"
+     }
+    ],
+    "error": {
+     "type": "provider.invalid-request",
+     "status": 400,
+     "message": "This model's maximum context length is 11283 tokens. However, your messages resulted in 11905 tokens. (fixture over-budget refusal, request 37)"
+    }
+   },
+   "unmanagedEstimate": 45462,
+   "reads": [
+    {
+     "n": 39,
+     "rejected": false,
+     "measured": 12046,
+     "forms": {
+      "q": "cp083",
+      "n": "raw",
+      "e": "raw",
+      "d": "cp083"
+     },
+     "withheldNotices": 0
+    },
+    {
+     "n": 40,
+     "rejected": false,
+     "measured": 12295,
+     "forms": {
+      "q": "cp083",
+      "n": "raw",
+      "e": "raw",
+      "d": "cp083"
+     },
+     "withheldNotices": 1
+    },
+    {
+     "n": 41,
+     "rejected": false,
+     "measured": 13369,
+     "forms": {
+      "q": "cp083",
+      "n": "raw",
+      "e": "raw",
+      "d": "cp083"
+     },
+     "withheldNotices": 2
+    },
+    {
+     "n": 42,
+     "rejected": false,
+     "measured": 14353,
+     "forms": {
+      "q": "cp083",
+      "n": "raw",
+      "e": "raw",
+      "d": "cp083"
+     },
+     "withheldNotices": 3
+    },
+    {
+     "n": 43,
+     "rejected": false,
+     "measured": 15383,
+     "forms": {
+      "q": "cp083",
+      "n": "raw",
+      "e": "raw",
+      "d": "cp083"
+     },
+     "withheldNotices": 4
+    },
+    {
+     "n": 44,
+     "rejected": false,
+     "measured": 16286,
+     "forms": {
+      "q": "cp083",
+      "n": "raw",
+      "e": "raw",
+      "d": "cp083"
+     },
+     "withheldNotices": 4
+    }
+   ],
+   "withheld": [],
+   "phase": [
+    "2026-11-20T14:22:17.802Z INFO  server: Overflow phase exited | cycleCount=1 exitPct=94 hadManagementTool=false",
+    "2026-11-20T14:22:17.461Z INFO  server: Overflow phase entered | projectedTokens=12298 cycleCount=1 phaseReason=overflow",
+    "2026-11-20T14:22:17.468Z INFO  server: Overflow phase entered | projectedTokens=12298 cycleCount=1 phaseReason=overflow"
+   ],
+   "projections": [
+    {
+     "projected": 12202,
+     "trigger": 34976,
+     "target": 26976
+    },
+    {
+     "projected": 47158,
+     "trigger": 34976,
+     "target": 26976
+    },
+    {
+     "projected": 12363,
+     "trigger": 34976,
+     "target": 26976
+    },
+    {
+     "projected": 50656,
+     "trigger": 34976,
+     "target": 26976
+    },
+    {
+     "projected": 13405,
+     "trigger": 34976,
+     "target": 26976
+    },
+    {
+     "projected": 51370,
+     "trigger": 34976,
+     "target": 26976
+    },
+    {
+     "projected": 14416,
+     "trigger": 34976,
+     "target": 26976
+    },
+    {
+     "projected": 52533,
+     "trigger": 34976,
+     "target": 26976
+    },
+    {
+     "projected": 15455,
+     "trigger": 34976,
+     "target": 26976
+    },
+    {
+     "projected": 18848,
+     "trigger": 34976,
+     "target": 26976
+    }
+   ],
+   "faults": []
+  }
+ },
+ "providerState": {
+  "serial": 44,
+  "rejections": 2,
+  "unexpected": 0
+ },
+ "remainingProcesses": [],
+ "generations": [
+  {
+   "generation": "floor-candidate",
+   "packet": "candidate",
+   "packetCommit": "4a96cf9a3714143f9fb01f0cfbb559044214ba5a",
+   "placeholders": true,
+   "pid": 43668,
+   "origin": "http://127.0.0.1:57151",
+   "at": "2026-11-20T14:22:08.784Z"
+  },
+  {
+   "generation": "floor-cp083",
+   "packet": "cp083",
+   "packetCommit": "41ff6da0c7b50071f42420aefb98c9d77501abb2",
+   "placeholders": true,
+   "pid": 31252,
+   "origin": "http://127.0.0.1:57158",
+   "at": "2026-11-20T14:22:14.927Z"
+  }
+ ],
+ "checks": [
+  {
+   "id": "g4floor.candidate.history",
+   "ok": true,
+   "detail": {
+    "q": "c1",
+    "n": "raw",
+    "e": "c1",
+    "d": "cp083"
+   }
+  },
+  {
+   "id": "g4floor.candidate.fake-refuses-over-budget",
+   "ok": true,
+   "detail": {
+    "budget": 11257,
+    "requests": [
+     {
+      "n": 15,
+      "rejected": true,
+      "mode": "full",
+      "transport": "http"
+     }
+    ],
+    "error": {
+     "type": "provider.invalid-request",
+     "status": 400,
+     "message": "This model's maximum context length is 11257 tokens. However, your messages resulted in 11880 tokens. (fixture over-budget refusal, request 15)"
+    }
+   }
+  },
+  {
+   "id": "g4floor.candidate.healthy-under-budget",
+   "ok": true,
+   "detail": {
+    "requests": [
+     {
+      "n": 16,
+      "rejected": false,
+      "mode": "full",
+      "transport": "http"
+     }
+    ],
+    "accepted": true,
+    "forms": {
+     "q": "c1",
+     "n": "raw",
+     "e": "c1",
+     "d": "cp083"
+    },
+    "clause": true
+   }
+  },
+  {
+   "id": "g4floor.candidate.unmanaged-would-exceed",
+   "ok": true,
+   "detail": {
+    "unmanagedEstimate": 45438,
+    "limit": 40000
+   }
+  },
+  {
+   "id": "g4floor.candidate.every-request-sendable",
+   "ok": true,
+   "detail": [
+    {
+     "n": 17,
+     "rejected": false,
+     "measured": 12023
+    },
+    {
+     "n": 18,
+     "rejected": false,
+     "measured": 12273
+    },
+    {
+     "n": 19,
+     "rejected": false,
+     "measured": 13348
+    },
+    {
+     "n": 20,
+     "rejected": false,
+     "measured": 14333
+    },
+    {
+     "n": 21,
+     "rejected": false,
+     "measured": 15364
+    },
+    {
+     "n": 22,
+     "rejected": false,
+     "measured": 16268
+    }
+   ]
+  },
+  {
+   "id": "g4floor.candidate.floor-engaged",
+   "ok": true,
+   "detail": {
+    "overTrigger": 4,
+    "withheldNotices": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     4
+    ],
+    "phase": [
+     "2026-11-20T14:22:11.702Z INFO  server: Overflow phase exited | cycleCount=1 exitPct=94 hadManagementTool=false",
+     "2026-11-20T14:22:11.364Z INFO  server: Overflow phase entered | projectedTokens=12274 cycleCount=1 phaseReason=overflow",
+     "2026-11-20T14:22:11.371Z INFO  server: Overflow phase entered | projectedTokens=12274 cycleCount=1 phaseReason=overflow"
+    ]
+   }
+  },
+  {
+   "id": "g4floor.candidate.display-kept",
+   "ok": true,
+   "detail": [
+    {
+     "q": "c1",
+     "n": "raw",
+     "e": "c1",
+     "d": "cp083"
+    },
+    {
+     "q": "c1",
+     "n": "raw",
+     "e": "c1",
+     "d": "cp083"
+    },
+    {
+     "q": "c1",
+     "n": "raw",
+     "e": "c1",
+     "d": "cp083"
+    },
+    {
+     "q": "c1",
+     "n": "raw",
+     "e": "c1",
+     "d": "cp083"
+    },
+    {
+     "q": "c1",
+     "n": "raw",
+     "e": "c1",
+     "d": "cp083"
+    },
+    {
+     "q": "c1",
+     "n": "raw",
+     "e": "c1",
+     "d": "cp083"
+    }
+   ]
+  },
+  {
+   "id": "g4floor.candidate.applied-records-unchanged",
+   "ok": true,
+   "detail": {
+    "before": [
+     {
+      "call": "d",
+      "form": "distill-cp083",
+      "counter": "legacy-claude2"
+     },
+     {
+      "call": "e",
+      "form": "c1",
+      "counter": "legacy-claude2"
+     },
+     {
+      "call": "q",
+      "form": "c1",
+      "counter": "legacy-claude2"
+     }
+    ],
+    "after": [
+     {
+      "call": "d",
+      "form": "distill-cp083",
+      "counter": "legacy-claude2"
+     },
+     {
+      "call": "e",
+      "form": "c1",
+      "counter": "legacy-claude2"
+     },
+     {
+      "call": "q",
+      "form": "c1",
+      "counter": "legacy-claude2"
+     }
+    ]
+   }
+  },
+  {
+   "id": "g4floor.candidate.stored-inputs-unchanged",
+   "ok": true,
+   "detail": {
+    "before": 11,
+    "after": 15
+   }
+  },
+  {
+   "id": "g4floor.candidate.no-applied-call-faults",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "id": "g4floor.cp083.history",
+   "ok": true,
+   "detail": {
+    "q": "cp083",
+    "n": "raw",
+    "e": "raw",
+    "d": "cp083"
+   }
+  },
+  {
+   "id": "g4floor.cp083.fake-refuses-over-budget",
+   "ok": true,
+   "detail": {
+    "budget": 11283,
+    "requests": [
+     {
+      "n": 37,
+      "rejected": true,
+      "mode": "full",
+      "transport": "http"
+     }
+    ],
+    "error": {
+     "type": "provider.invalid-request",
+     "status": 400,
+     "message": "This model's maximum context length is 11283 tokens. However, your messages resulted in 11905 tokens. (fixture over-budget refusal, request 37)"
+    }
+   }
+  },
+  {
+   "id": "g4floor.cp083.healthy-under-budget",
+   "ok": true,
+   "detail": {
+    "requests": [
+     {
+      "n": 38,
+      "rejected": false,
+      "mode": "full",
+      "transport": "http"
+     }
+    ],
+    "accepted": true,
+    "forms": {
+     "q": "cp083",
+     "n": "raw",
+     "e": "raw",
+     "d": "cp083"
+    },
+    "clause": true
+   }
+  },
+  {
+   "id": "g4floor.cp083.unmanaged-would-exceed",
+   "ok": true,
+   "detail": {
+    "unmanagedEstimate": 45462,
+    "limit": 40000
+   }
+  },
+  {
+   "id": "g4floor.cp083.every-request-sendable",
+   "ok": true,
+   "detail": [
+    {
+     "n": 39,
+     "rejected": false,
+     "measured": 12046
+    },
+    {
+     "n": 40,
+     "rejected": false,
+     "measured": 12295
+    },
+    {
+     "n": 41,
+     "rejected": false,
+     "measured": 13369
+    },
+    {
+     "n": 42,
+     "rejected": false,
+     "measured": 14353
+    },
+    {
+     "n": 43,
+     "rejected": false,
+     "measured": 15383
+    },
+    {
+     "n": 44,
+     "rejected": false,
+     "measured": 16286
+    }
+   ]
+  },
+  {
+   "id": "g4floor.cp083.floor-engaged",
+   "ok": true,
+   "detail": {
+    "overTrigger": 4,
+    "withheldNotices": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     4
+    ],
+    "phase": [
+     "2026-11-20T14:22:17.802Z INFO  server: Overflow phase exited | cycleCount=1 exitPct=94 hadManagementTool=false",
+     "2026-11-20T14:22:17.461Z INFO  server: Overflow phase entered | projectedTokens=12298 cycleCount=1 phaseReason=overflow",
+     "2026-11-20T14:22:17.468Z INFO  server: Overflow phase entered | projectedTokens=12298 cycleCount=1 phaseReason=overflow"
+    ]
+   }
+  },
+  {
+   "id": "g4floor.cp083.display-kept",
+   "ok": true,
+   "detail": [
+    {
+     "q": "cp083",
+     "n": "raw",
+     "e": "raw",
+     "d": "cp083"
+    },
+    {
+     "q": "cp083",
+     "n": "raw",
+     "e": "raw",
+     "d": "cp083"
+    },
+    {
+     "q": "cp083",
+     "n": "raw",
+     "e": "raw",
+     "d": "cp083"
+    },
+    {
+     "q": "cp083",
+     "n": "raw",
+     "e": "raw",
+     "d": "cp083"
+    },
+    {
+     "q": "cp083",
+     "n": "raw",
+     "e": "raw",
+     "d": "cp083"
+    },
+    {
+     "q": "cp083",
+     "n": "raw",
+     "e": "raw",
+     "d": "cp083"
+    }
+   ]
+  },
+  {
+   "id": "g4floor.cp083.applied-records-unchanged",
+   "ok": true,
+   "detail": {
+    "before": [
+     {
+      "call": "d",
+      "form": "distill-cp083",
+      "counter": "legacy-claude2"
+     },
+     {
+      "call": "q",
+      "form": "cp083",
+      "counter": "legacy-claude2"
+     }
+    ],
+    "after": [
+     {
+      "call": "d",
+      "form": "distill-cp083",
+      "counter": "legacy-claude2"
+     },
+     {
+      "call": "q",
+      "form": "cp083",
+      "counter": "legacy-claude2"
+     }
+    ]
+   }
+  },
+  {
+   "id": "g4floor.cp083.stored-inputs-unchanged",
+   "ok": true,
+   "detail": {
+    "before": 11,
+    "after": 15
+   }
+  },
+  {
+   "id": "g4floor.cp083.no-applied-call-faults",
+   "ok": true,
+   "detail": []
+  }
+ ],
+ "finished": "2026-11-20T14:22:21.329Z",
+ "verdict": "PASS"
+}
