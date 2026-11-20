@@ -208,7 +208,7 @@
                         "appliedCallPlaceholders": {
                             "type": "boolean",
                             "default": true,
-                            "description": "Present qualifying applied compress summaries and extract-distill distillations as short placeholders when the whole serialized input shrinks under the step's overflow token counter (character-only fallback if counting fails). Stored inputs and products are unchanged. Later management of a product keeps the old call placeholdered. Set false and restart to present full authored text again; only the restored input difference is charged until an earned post-startup reading, not the whole view. A first transform without applied-call records never arms this charge."
+                            "description": "Show a qualifying applied compress call without content.summary and with applied_as naming the block it was applied as, and a qualifying applied extract-distill distillation as a short placeholder. A call qualifies when its whole serialized input gets shorter and, when the step's overflow token counter works, also counts fewer tokens (characters alone decide if counting fails). Stored inputs and products are unchanged. Later management of a product keeps the old call placeholdered. Set false and restart to present full authored text again; only the restored input difference is charged until an earned post-startup reading, not the whole view. A first transform without applied-call records never arms this charge."
                         },
                         "protectedTools": {
                             "type": "array",
