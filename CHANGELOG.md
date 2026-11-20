@@ -24,10 +24,11 @@ The first public release: ICM 3.x for OpenCode 2.x, running on
   and new request snapshots only while `snapshots` is on (`"management"` or `"all"`); earlier builds
   wrote request snapshots by default. Retention of what is already in the log folder still runs.
 - **Management refusals say what is true** (CP-ctx-087). Refusals name their actual cause, such as a
-  `preserve` ref outside the call's range or a message no longer in view, and compress refusals say that
-  the call staged nothing. `icm-cmd init-management` with a management phase already open succeeds and
-  says so. A summary or distillation that is ICM's placeholder sentence with small edits, standing alone,
-  is refused like an exact copy; quoting a placeholder inside a synthesis is still accepted.
+  `preserve` ref outside the call's range or a message no longer in view, and the revised compress refusals
+  say that the call staged nothing. `icm-cmd init-management` with a management phase already open
+  succeeds and says so. A summary or distillation that is a recognized variant of ICM's placeholder
+  sentence, standing alone, is refused like an exact copy; quoting a placeholder inside a synthesis is
+  still accepted.
 - **Failed tool calls can carry their message's `msgNNNN` label** (CP-ctx-087). When acf-opencode puts an
   assistant message's label on a failed local tool call, it appends the label to that call's error text,
   and ICM counts it there. Pruning that call does not count the label as removed: it stays with the
