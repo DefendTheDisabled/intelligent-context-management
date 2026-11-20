@@ -700,7 +700,7 @@ async function normalizedSecond<T = undefined>(model: A3Model, total?: number, a
 }
 
 /**
- * CP-ctx-085 T-N1/T-N3 (context-management:2892; the CP-084 recheck's reproduction). On the warm path the accepted
+ * CP-ctx-085 T-N1/T-N3 (the CP-084 recheck's reproduction). On the warm path the accepted
  * correction's effects replace the initial ones (records/tool-bridge.ts), so its installation's guard flags are what
  * the live HOLD and the execute qualifier read. The placed GPT correction is contradicted: its installation must
  * carry `withheldCredit`, arming a guarded HOLD the session did not hold before and the removal-estimate qualifier.

@@ -175,7 +175,7 @@ export function maintenanceWanted(
 }
 
 /**
- * CP-ctx-074 M3a, SAMS context-management:2605 item 9: v1 installed the archive reader and
+ * CP-ctx-074 M3a: v1 installed the archive reader and
  * then swept once when the plugin loaded (canonical `index.ts:139-157`). A v2 service can run
  * for days, so this activation runs that same sweep at start and then re-checks: one interval
  * after a sweep it ran or one that failed, at most an hour after one the lock skipped (spacing

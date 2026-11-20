@@ -1,4 +1,4 @@
-// Author: FX1 (Associate-Opus, ses_e4247b5a0ffeA2GKDG79dlYdT2) 2026-11-08T20:34-06:00
+// Author: FX1 (Associate-Opus) 2026-11-08T20:34-06:00
 /**
  * M3d T-IMPORT lifetime helpers (tests/v1-import-lifetime.test.ts). A v1 source (rows plus the
  * sidecar its pinned canonical writer saved) is projected by the REAL host importer, extracted,

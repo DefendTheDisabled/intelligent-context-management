@@ -68,11 +68,16 @@ export function verifyC0Export(destination, expectedManifestSha256) {
 function main() {
     const pinPath = join(root, "c0-pin.json")
     const savedPin = JSON.parse(readFileSync(pinPath, "utf8"))
+    const usage =
+        "Usage: npm run c0:export -- [<C0 commit> <acf-opencode Git repository> [Core results.json]]. " +
+        "The repository may instead come from ICM_HOST_REPO; the commit defaults to c0-pin.json's."
     const pin = process.argv[2] ?? savedPin.commit
-    const host = process.argv[3] ?? "C:/ai-work/DTD/opencode-pr/opencode_main"
-    if (!pin || !/^[0-9a-f]{7,40}$/.test(pin))
+    const host = process.argv[3] ?? process.env.ICM_HOST_REPO
+    if (!pin || !/^[0-9a-f]{7,40}$/.test(pin)) throw new Error(usage)
+    if (!host)
         throw new Error(
-            "Usage: npm run c0:export -- <C0 commit> [host Git repository] [Core results.json]",
+            `No acf-opencode Git repository given. ${usage} ` +
+                "Clone acf-opencode (any checkout containing that commit) and name its folder.",
         )
     // A new pin is commissioned with Core's separately recorded proof. Persist only
     // its integrity anchor and suite expectations; later exports need no owner file.

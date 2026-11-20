@@ -141,23 +141,31 @@ describe("CP-ctx-061 T-9 — in-package source and operator text", () => {
         )
     })
 
-    it("BLOCKS 10-13 — README protection prose distinguishes the two populations", () => {
+    it("BLOCKS 10-13 - the protection reference distinguishes the two populations", () => {
+        // The protection reference moved from the README to docs/configuration.md at the
+        // publication cut; prose there is rewrapped freely, so compare with whitespace collapsed.
+        // The corrected text must be in that reference, and the retired text in no public document.
+        const flat = (text: string): string => text.replace(/\s+/g, " ")
+        const retired = [
+            "extract-distill, prune, and the manageable-outputs list",
+            "compress anchoring: a range containing a protected output of such a tool keeps that output's whole containing message beside the summary",
+            "can keep a message whole regardless of any one promotion.",
+            "compress (a matching output anchors its whole containing message)",
+        ]
         pinPair(
-            readPackage("README.md"),
-            "README.md",
+            flat(readPackage("docs", "configuration.md")),
+            "docs/configuration.md",
             [
-                "| `tools.settings.protectedTools` | extract-distill and prune —",
+                "| `tools.settings.protectedTools` | extract-distill and prune of synchronous tool outputs and asynchronous Task callback regions",
                 "a protected synchronous output remains with its containing message's reasoning and assistant text",
                 "can independently keep a message from being folded regardless of any one promotion",
                 "A matching synchronous output is held from every deliberate management operation",
             ],
-            [
-                "extract-distill, prune, and the manageable-outputs list",
-                "compress anchoring: a range containing a protected output of such a tool keeps that output's whole containing message beside the summary",
-                "can keep a message whole regardless of any one promotion.",
-                "compress (a matching output anchors its whole containing message)",
-            ],
+            retired,
         )
+        for (const name of ["README.md", "INSTALL.md", ...["acf-opencode.md", "commands.md", "models.md", "modes.md", "tools.md"].map((file) => `docs/${file}`)]) {
+            pinPair(flat(readPackage(...name.split("/"))), name, [], retired)
+        }
     })
 
     it("BLOCKS 7-9 — all three schema anchor descriptions, not only the filed one", () => {

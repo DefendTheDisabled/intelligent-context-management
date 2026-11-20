@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security problem
+    url: https://github.com/DefendTheDisabled/intelligent-context-management/blob/main/CONTRIBUTING.md#vulnerabilities
+    about: Do not open a public issue. Read what counts as a vulnerability in ICM and report it privately.
+  - name: Problem in acf-opencode (ownership, handover, /compact, the context API)
+    url: https://github.com/DefendTheDisabled/acf-opencode/issues
+    about: The host owns these unless ICM gives it a wrong answer. See "ICM or acf-opencode?" in ICM's CONTRIBUTING.md.
+  - name: How to contribute to ICM
+    url: https://github.com/DefendTheDisabled/intelligent-context-management/blob/main/CONTRIBUTING.md
+    about: What may go straight to a pull request, what needs a design first, the checks, and the tokenizer standard.

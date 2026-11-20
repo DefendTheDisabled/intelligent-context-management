@@ -1,4 +1,4 @@
-// Author: Partner-Opus (ses_e42603918fferTKxxLdkpItjV9) 2026-11-09T06:30-06:00
+// Author: Partner-Opus 2026-11-09T06:30-06:00
 // Director's ruling (b), 2026-11-09, on the final-A6 stuck-owner finding: after `project` times out, Core's late round
 // carries no figure (projected = target = 0), and a rejection whose wording Core cannot parse (every OpenAI context-
 // length message on this pin) carries no counts, so `floorNeed` had nothing and the request failed visibly. ICM had
@@ -164,7 +164,7 @@ test("control: a late round where Core holds the figure is the existing path, un
     assert.equal(t.logs.some((l) => l.message === "ICM late floor uses its own figure for the rejected request"), false)
 })
 
-// Review F1 (Associate-GPT ses_e3fc15532ffe, relay 2026-11-09T06-32_review_icm3-latefig.md): the prepared identity was recorded
+// Review F1 (Associate-GPT, relay 2026-11-09T06-32_review_icm3-latefig.md): the prepared identity was recorded
 // only after prepared's receipt observation, so two schedules lost it although the frame was the request's own. Both are
 // adapted from the reviewer's probes; each runs a serialized arm and the interleaved arm, which now both recover.
 const gate = () => {

@@ -10,7 +10,7 @@ import { createIcmV2SessionState } from "../lib/host/v2/session-state"
 import { readPolicyView, type RecordsSession } from "../lib/host/v2/policy-view"
 import { createSessionState } from "../lib/state/state"
 import { defaultConfig } from "../lib/config"
-import { v1N1Oracle } from "./host-v2-m1f-v1"
+import { m1fV1Skip, v1N1Oracle } from "./host-v2-m1f-v1"
 import { collectRemovedMass } from "../lib/tools/compress"
 import { isSummaryCompaction } from "../lib/host/v2/source"
 import { isProtectedUserMessage } from "../lib/messages/utils"
@@ -83,7 +83,7 @@ function nativeAssistant(
 for (const shape of ["itemless", "text", "reasoning"])
     for (const error of [undefined, "provider.internal", "aborted"])
         for (const finish of [undefined, "stop", "error"])
-            test(`N-1 v1/Core label-only and ICM-row equality ${shape}, error=${error}, finish=${finish}`, async () => {
+            test(`N-1 v1/Core label-only and ICM-row equality ${shape}, error=${error}, finish=${finish}`, { skip: m1fV1Skip() }, async () => {
                 const oracle = await v1N1Oracle()
                 const expected = error === undefined || error === "aborted"
                 const native = oracle.observe([nativeAssistant(shape, error, finish)])
@@ -179,7 +179,7 @@ test(
     },
 )
 
-test("N-1 actual v1 gates are finish-independent; tagger makes an aborted empty row visible", async (t) => {
+test("N-1 actual v1 gates are finish-independent; tagger makes an aborted empty row visible", { skip: m1fV1Skip() }, async (t) => {
     const oracle = await v1N1Oracle()
     assert.equal(
         oracle.observe([nativeAssistant("itemless", "aborted", "error")], true).kept.length,

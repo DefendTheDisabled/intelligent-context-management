@@ -1,5 +1,5 @@
 // Author: Partner-Opus 2026-11-08T19:08-06:00
-// Edited by: Associate-Opus (ses_e4058fb7fffeeU7gba4KIKLJ0K) 2026-11-09T04:05-06:00 - a frozen v6 record in a packet refuses as not produced by this extractor
+// Edited by: Associate-Opus 2026-11-09T04:05-06:00 - a frozen v6 record in a packet refuses as not produced by this extractor
 /**
  * CP-ctx-074 §2.15 (M3d): the v2 half of the v1 converter. It turns one v1 import packet into
  * Core records, frozen v1 labels and ICM's K-8 owner state, and commits them through Core's

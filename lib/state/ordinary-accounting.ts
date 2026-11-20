@@ -86,8 +86,8 @@ export function countBody(counter: OrdinaryBodyCounter, text: string | readonly 
  * form returned `{ordinary, legacy, legacyBasis, count(): BodyCountPair}` and its `count` ran the
  * Claude-2 twin on every qualified modern route. There is no second count and no second basis to
  * return, so what remains is the selected counter itself — and a caller that wanted the discarded
- * counterpart has no field to read it from rather than a comment telling it not to (SAMS
- * `context-management:1285` technique 1: narrow the type rather than warn).
+ * counterpart has no field to read it from rather than a comment telling it not to
+ * (narrow the type rather than warn).
  *
  * `activeOrdinaryCounter` session-binds, so `countBody(counter, …)` marks use by construction at
  * any call site — the L4 fixes-4 invariant, unchanged. The genuine legacy route (no accepted

@@ -2,9 +2,9 @@
  * CP-ctx-058 L10f — A LATER COMPRESS WHOSE RANGE COVERS A MESSAGE AN EARLIER COMPRESS REMOVED.
  *
  * Field-observed on the production build (`5479b99`; the certified-closure code is unchanged
- * through `47221be`), in the Principal's own session `ses_f6dcdbfc3ffejLFt6PuyjGc3b2`:
+ * through `47221be`), in the Principal's own session:
  *
- *     certified sibling toolu_01GyrvVjh5BTWeNRrNarxUrK resolves to a bodyless current form
+ *     certified sibling <tool call ID> resolves to a bodyless current form
  *     (external-bodyless) with withholding disabled; its presented form cannot be resolved
  *
  * `Queue execution failed — nothing applied, queue retained whole | stage=commit attempted=[1,2]

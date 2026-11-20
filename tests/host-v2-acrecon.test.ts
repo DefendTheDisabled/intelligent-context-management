@@ -424,7 +424,7 @@ test("AC-9c a plan invalidated while it reads its head is not written; the next 
     } finally { s.release(); await s.g.close() }
 })
 
-// AC-10 (review round 2, from Associate-GPT ses_e3f77c554ffe's probe). Authorship does not follow revision order: the
+// AC-10 (review round 2, from Associate-GPT's probe). Authorship does not follow revision order: the
 // application is authored by its own row (4), and a later state-only commit by the newest settled row (3, after Core
 // reopened row 4). An undo of row 4 deletes the application's commit while the plan's base commit survives, so only
 // the count of commits at or before the base shows it; a latest-commit-survives proof would rebase and land a stub.

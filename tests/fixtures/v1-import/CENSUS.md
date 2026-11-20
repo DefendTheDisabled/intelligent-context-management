@@ -1,6 +1,6 @@
 # v1 sidecar writer census, 2026-10-03 to 2026-11-08
-Author: FX1 (Associate-Opus, ses_e4247b5a0ffeA2GKDG79dlYdT2) 2026-11-08T19:14-06:00
-Edited by: Associate-Opus (ses_e4058fb7fffeeU7gba4KIKLJ0K) 2026-11-09T04:06-06:00 - historical v6 records: S14-S16
+Author: FX1 (Associate-Opus) 2026-11-08T19:14-06:00
+Edited by: Associate-Opus 2026-11-09T04:06-06:00 - historical v6 records: S14-S16
 
 Scope: canonical `feature/acf-optimization` (HEAD `7e205dda`, whose `lib/` equals `92e6c4f`).
 A *writer shape* is what `snapshotPersistedSessionState` + `serializeCandidateV7` put on disk:

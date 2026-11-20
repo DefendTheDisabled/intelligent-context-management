@@ -9,9 +9,9 @@ import type { CompressionSnapshot } from "../state/compress-journal"
  *
  * THE `i` FLAG MADE UPPERCASE PROSE PARSE AS A DIRECTIVE. An agent summarizing a document whose
  * items are labelled `B1`/`B2` writes `(B1)` as an ordinary citation, and this captured it as a
- * carry of block 1. Field incident, session `ses_f5cfa4865ffeCME0Onmk7CRrWv` (compress call
- * `toolu_016Zqdzhwr2M8n1B5fmjTaTv`, range msg0193→msg0217): the summary contained fifteen
- * capital-B citations — "3 usage constants (B1)", "16 `tui.tsx` (B2)" — and ZERO lowercase
+ * carry of block 1. Field incident (a compress call over range msg0193→msg0217): the summary
+ * contained fifteen capital-B citations - "3 usage constants (B1)", "16 `tui.tsx` (B2)" - and
+ * ZERO lowercase
  * `(b\d+)`. The call failed with `Invalid block placeholders for selected range: (b1), (b2)` and
  * `Duplicate block placeholders are not allowed: (b1), (b2)`, naming blocks that exist in the
  * session but were outside the selected range.
@@ -20,7 +20,7 @@ import type { CompressionSnapshot } from "../state/compress-journal"
  * closed the UPPERCASE half. Lowercase prose parsed as a directive before the `i` flag ever
  * existed and kept doing so after it was removed, and since `bN` is ICM's own documented
  * spelling, that was the LARGER half. It fired again three days after the case fix landed:
- * session `ses_f6dcdbfc3ffejLFt6PuyjGc3b2`, 2026-09-19, whose summary read ``carried `(b34)`/
+ * a field session, 2026-09-19, whose summary read ``carried `(b34)`/
  * `(b35)` placeholders`` — lowercase, in code spans, both blocks out of range. The
  * line-anchoring rule below is what closes that half.
  *
@@ -308,7 +308,7 @@ type BoundaryEndpoint =
 /**
  * CP-ctx-082 C1 — receipt-boundary normalization (CP §3 steps 1–7).
  *
- * ICM numbers every stored message and keeps the numbers stable (context-management:1965), but
+ * ICM numbers every stored message and keeps the numbers stable, but
  * the host never sends a stored-only row (`isStoredOnlyUserRow`: a stored user message ICM did not
  * build with no part not marked `ignored`, such as an operator receipt) and ICM gives it no
  * `<icm-id>` tag. An agent that computes "the message after my last execute" from the gaps in its

@@ -22,6 +22,7 @@ import {
 import type { ManageToolContext } from "../lib/tools/types"
 import type { RecordCore, CoreCommit, CoreResult } from "../lib/host/v2/records/types"
 
+import { v1PresenterOracle, v1PresenterOracleSkip } from "./v1-phase-oracle"
 /** Real tool path; no SDK messages, sidecar save, model request or production enrollment. */
 async function toolCase(keepOnly: boolean, readFailure = false) {
     const model = { providerID: "test", id: "model" }
@@ -180,7 +181,7 @@ async function toolCase(keepOnly: boolean, readFailure = false) {
     return { core, state, calls, refusal, beforeStage, slot, stagedBasis, initial, cfg, logger }
 }
 
-test("C-7 keep-only kickoff anchors preserve the row and v1's before-anchor carrier order", async () => {
+test("C-7 keep-only kickoff anchors preserve the row and v1's before-anchor carrier order", { skip: v1PresenterOracleSkip() }, async () => {
     const goal = await toolCase(true)
     assert.equal(goal.refusal, undefined)
     assert.equal(goal.state.stagedOps.length, 0)
@@ -198,7 +199,7 @@ test("C-7 keep-only kickoff anchors preserve the row and v1's before-anchor carr
     assert.ok(
         carrierIndex >= 0 && carrierIndex < shown.findIndex((message) => message.id === "msg_goal"),
     )
-    const root = "C:/ai-work/DTD/context-management/intelligent-context-management/lib/"
+    const root = v1PresenterOracle().replaceAll("\\", "/").replace(/\/?$/, "/lib/")
     const [oracle, factory] = await Promise.all([
         import(pathToFileURL(`${root}messages/apply-management.ts`).href),
         import(pathToFileURL(`${root}state/state.ts`).href),

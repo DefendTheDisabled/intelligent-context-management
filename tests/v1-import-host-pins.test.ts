@@ -30,12 +30,10 @@ import {
     type Json,
 } from "./fixtures/v1-import/probe/generate-probe"
 import {
-    BUN,
     checkV2,
     ENTRIES,
     FIXTURES,
     gitBlobId,
-    HOST,
     HOST_PIN,
     hostTree,
     IMPORTER,
@@ -55,12 +53,18 @@ import {
     type V1Fixture,
     type V2File,
 } from "./instruments/icm3-m3d-host-import"
+import { maintainerHostCommitSkip, requireMaintainerInputs } from "./local-checkouts"
+
+// From the environment (tests/local-checkouts.ts). Unset, the live tests skip and say so.
+const BUN = process.env.ICM_HOST_BUN ?? ""
+const HOST = process.env.ICM_HOST_REPO ?? ""
 
 /** Core 2e71d6f82a: acf-main-v2 with CP-ocp-106's receipt fix landed (a fast-forward from d449f7bc). Re-pinned from the
  *  task-branch commit 2e71d6f82a: its importer projects all 24 window fixtures byte-identically (only `host` differs). */
 const PIN = "2e71d6f82affeae1a5ea04b6169c92b2ed7e533f"
 const PIN_SHORT = PIN.slice(0, 8)
-/** The acf-main commit whose session/content-filter-fallback.ts defines the part shapes probed below. */
+/** The acf-main commit whose session/content-filter-fallback.ts defines the part shapes probed below.
+ *  Maintainer-only (tests/host-pins.json): public acf-opencode clones lack it, and the test that reads it skips. */
 const FILTER_REF = "f92dc8607afbaf2b9d989bb2ad90d77d86de14b1"
 const FILTER_SOURCE = "packages/opencode/src/session/content-filter-fallback.ts"
 const C0 = join(ROOT, ".c0/packages/core/test/acf/context")
@@ -70,7 +74,7 @@ const PROBE_V2 = join(FIXTURES, "probe/v2")
 const noC0 =
     !existsSync(join(C0, "suite.ts")) &&
     "C0 export absent (npm run c0:export, then git checkout -- c0-pin.json)"
-const noBun = !existsSync(BUN) && `Bun runtime absent: ${BUN}`
+const noBun = !BUN ? "ICM_HOST_BUN is not set" : !existsSync(BUN) && `Bun runtime absent: ${BUN}`
 const noPin = (pin: string, label: string) => {
     try {
         return hostTree(pin).size > 0 ? false : `${label} tree is empty in ${HOST}`
@@ -78,9 +82,14 @@ const noPin = (pin: string, label: string) => {
         return `${label} (${pin.slice(0, 10)}) is not readable in ${HOST}`
     }
 }
-const noHosts = noPin(HOST_PIN, "default pin") || noPin(PIN, "CP-ocp-106 pin")
+const noHosts = !HOST ? "ICM_HOST_REPO is not set" : noPin(HOST_PIN, "default pin") || noPin(PIN, "CP-ocp-106 pin")
 const live = noBun || noC0 || noHosts
 const noFilterSource = (() => {
+    // ICM_REQUIRE_V1_ORACLES=1: run, so a missing maintainer-only commit fails rather than skips.
+    if (requireMaintainerInputs()) return false
+    if (!HOST) return "ICM_HOST_REPO is not set"
+    const absent = maintainerHostCommitSkip(FILTER_REF)
+    if (absent) return absent
     try {
         execFileSync("git", ["-C", HOST, "cat-file", "-e", `${FILTER_REF}:${FILTER_SOURCE}`], {
             stdio: "ignore",

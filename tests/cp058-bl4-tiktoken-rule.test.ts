@@ -289,9 +289,9 @@ describe("CP-ctx-058 B-L4 — Kimi K3 and the `tiktoken` rule through the compac
         assert.ok(loadClaudeUtokV5OpusCounterSync().count("the quick brown fox") > 0)
     })
 
-    it("Kimi is registered in the default registry, and routed by nothing", () => {
-        // Registered-but-unrouted is the disposition, so BOTH halves are asserted. B-L6 attaching
-        // `opencode/kimi-k3` must change this leaf deliberately rather than discover it later.
+    it("Kimi is registered once in the default registry, with its loaders and algorithm revision", () => {
+        // Registration only. Which routes count with this profile is asserted with the model
+        // registrations (cp058-bl6-hosted-parity-promotion, cp058-route-first-registry).
         const registered = DEFAULT_PROFILE_REGISTRATIONS.filter(
             (entry) => entry.descriptor.profileId === KIMI_K3_COMPACT_DESCRIPTOR.profileId,
         )

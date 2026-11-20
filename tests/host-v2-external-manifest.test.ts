@@ -48,7 +48,7 @@ describe("external manifest (seal and verify)", () => {
             assert.equal(result.files, 4)
             assert.equal(result.hostPin, "b".repeat(40))
             assert.equal(manifest.runtime.version, "1.4.2")
-            assert.match(manifest.notes.coTenancy, /H4 \(owner assertions\) is UNESTABLISHED/)
+            assert.match(manifest.notes.coTenancy, /No owner-assertion manifest is supplied/)
         } finally { rmSync(root, { recursive: true, force: true }) }
     })
     const broken: [string, (root: string, manifest: ExternalManifest) => void, RegExp][] = [

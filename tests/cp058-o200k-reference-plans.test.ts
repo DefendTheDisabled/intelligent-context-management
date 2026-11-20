@@ -350,8 +350,8 @@ describe("CP-ctx-058 §5.4 — a count error propagates", () => {
         // THE SELECTOR IS PART OF THE INSTRUMENT. The first form of this guard scanned the whole file
         // and failed — on this module's own DOCBLOCK, which names `Buffer.byteLength` while explaining
         // the hazard EP-C leaves to L5. A guard matching the prose that describes a defect, rather than
-        // the code that would commit it, is the recurring shape SAMS `context-management:1048`
-        // technique 10 records. So strip comments, and put a positive control on the STRIPPED OUTPUT:
+        // the code that would commit it, is a recurring shape.
+        // So strip comments, and put a positive control on the STRIPPED OUTPUT:
         // a stripper that removed everything would otherwise make the assertion below vacuous.
         const code = source
             .replace(/\/\*[\s\S]*?\*\//g, "")

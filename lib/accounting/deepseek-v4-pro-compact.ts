@@ -10,26 +10,27 @@ import {
 /**
  * DeepSeek V4 Pro, counted by the compact WASM core — CP-ctx-058 Phase B, landing B-L2.
  *
- * REGISTERED BUT NOT ROUTED, as `gemma4E4bItCompact` is. The profile is packaged, conformant
- * (1,476/1,476 against the preserved oracle) and reachable through the real registry by descriptor.
- * No route selects it: `opencode-go/deepseek-v4-pro` stays on the declared fallback.
+ * ROUTED EXACT SINCE B-L6 (2026-09-19). `opencode-go/deepseek-v4-pro` and
+ * `opencode-go/deepseek-v4.1-flash` select this profile as `exact`, each on its own hosted-parity
+ * evidence (see their registrations in `model-registrations.ts`).
  *
- * WHY, AND THE REASON IS NOT GEMMA'S. Gemma has mapping evidence that covers the wrong version —
- * Google's own SDK maps `gemini-3.1-pro-preview` to this vocabulary while the route in use is 3.8.
- * DeepSeek has NO mapping evidence at all: `opencode-go` is a proxy, and whether it serves the
- * open-weight tokenizer this table was packed from is simply unestablished. B1 recorded that
+ * HOW IT GOT THERE. B-L2 landed the profile packaged, conformant (1,476/1,476 against the preserved
+ * oracle) and reachable by descriptor, but selected by no route, for the reason below.
+ *
+ * WHY IT WAITED, AND THE REASON WAS NOT GEMMA'S. Gemma had mapping evidence that covered the
+ * wrong version — Google's own SDK maps `gemini-3.1-pro-preview` to that vocabulary while the route
+ * in use is 3.8. DeepSeek had NO mapping evidence at all: `opencode-go` is a proxy, and whether it
+ * served the open-weight tokenizer this table was packed from was unestablished. B1 recorded that
  * boundary explicitly, and the oracle manifest states it as its own epistemic limit: reproducing
  * these expectations matches the RULE, never that a host SERVES that tokenizer.
  *
  * That the vocabulary is the model's own published artifact is not the question. A proxy can serve a
  * different tokenizer than the weights were trained with, and counting a body against the wrong one
  * produces a confident wrong number — which is worse than the declared fallback, because the fallback
- * is legible as an estimate. B-L6 settles it by usage-differencing through an authorized route.
+ * is legible as an estimate. B-L6 settled it on measurement through each route.
  *
- * Cost of registering without routing is package bytes, not runtime work: preparation is keyed per
- * dependency, so this engine and its table load only when something actually names this descriptor.
- *
- * Reversal: B-L6 evidence that the route's live counts match, or a user ruling.
+ * Preparation is keyed per dependency, so this engine and its table load only when a selected route
+ * names this descriptor.
  */
 const PROFILE_ID = "deepseekV4ProCompact"
 const PROFILE = qualifiedVocabularyProfile(PROFILE_ID)

@@ -46,7 +46,7 @@ import { productionFixture } from "./cp054-production-fixture.js"
  * asserts its correction is genuinely non-zero before asserting where it landed.
  *
  * Everything drives the real producers: the compress tool stages, `prepareStagedQueue` computes,
- * the execute tool applies (`context-management:1048` technique 11).
+ * the execute tool applies.
  */
 
 const IDENTITY = { providerId: "anthropic", modelId: "opus-alias", apiModelId: "claude-opus-5" }

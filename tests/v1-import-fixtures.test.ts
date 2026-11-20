@@ -1,5 +1,5 @@
-// Author: FX1 (Associate-Opus, ses_e4247b5a0ffeA2GKDG79dlYdT2) 2026-11-08T19:14-06:00
-// Edited by: FX1 (Associate-Opus, ses_e4247b5a0ffeA2GKDG79dlYdT2) 2026-11-08T23:17-06:00 - M3e: S12 receipts, S13 init-open tests
+// Author: FX1 (Associate-Opus) 2026-11-08T19:14-06:00
+// Edited by: FX1 (Associate-Opus) 2026-11-08T23:17-06:00 - M3e: S12 receipts, S13 init-open tests
 // M3d v1-import fixtures (tests/fixtures/v1-import/v1): every fixture parses, its rows rebuild into
 // v1's messages, its sidecar loads and certifies under its OWN pin's loader against those
 // messages, the oracle facts reproduce from the committed bytes, and regeneration is

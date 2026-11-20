@@ -1,4 +1,4 @@
-// Author: FX1 (Associate-Opus, ses_e4247b5a0ffeA2GKDG79dlYdT2) 2026-11-08T20:34-06:00
+// Author: FX1 (Associate-Opus) 2026-11-08T20:34-06:00
 // M3d T-IMPORT (CP-ctx-074 §8, the T-IMPORT row; 2.15; R-38, R-39, R-42, R34-F1, R35-F2, S-5, I-2):
 // the lifetimes imported records keep, and the legacy shapes v1 actually wrote. Every v1 session
 // here was written by canonical v1 code (FX1 fixtures, or the CB-3 session built below at pin

@@ -1,5 +1,5 @@
 /**
- * Author: Partner-Opus (ses_e4fcdacdcffeop9nbUETrGha9P) 2026-11-09T09:01-06:00
+ * Author: Partner-Opus 2026-11-09T09:01-06:00
  *
  * CP-ctx-058 §5.4 on ICM 3.x's READING path (F-3 recheck finding 5, Associate-GPT outer 021c0b03). A count failure in
  * the reading kernel's walk substitutes bytes for the failed term; its degraded status, original profile and term must

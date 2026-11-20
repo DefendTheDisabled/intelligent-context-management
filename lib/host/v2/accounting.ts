@@ -727,7 +727,7 @@ export function createIcmV2Accounting(options: {
         catch (error) { if (error instanceof IcmV2ReadinessDeclined) return whole(slot, input); throw error }
         if (!prep) return whole(slot, input)
         prep.declined = undefined
-        // Survival (context-management:2552). Core stops waiting for preRender at its 50 ms budget and then calls
+        // Survival. Core stops waiting for preRender at its 50 ms budget and then calls
         // project, so this request's preparation may still be running. Wait for it within this hook's waiting share;
         // past that, the request is counted whole from its own facts instead of answering 0 (`unestablished`).
         if (prep.settling) await settledWithin(prep.settling, icmHookWaitRemaining("project", input))

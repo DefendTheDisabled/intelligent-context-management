@@ -173,7 +173,7 @@ function toolPart(callID: string, tool: string, output: string): any {
     }
 }
 
-// A fixed-width numeric/tabular body: Claude-2 UNDER-counts this vs o200k (SAMS context-management:733).
+// A fixed-width numeric/tabular body: Claude-2 UNDER-counts this vs o200k.
 const tabular = (rows: number) =>
     Array.from({ length: rows }, () => "12345 67890 11111 22222 33333").join("\n")
 

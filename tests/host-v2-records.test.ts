@@ -65,6 +65,7 @@ import {
 } from "../lib/messages/async-task-return"
 import { classifyV2Callbacks } from "../lib/host/v2/async"
 
+import { v1PhaseOracle, v1OracleSkip, v1PresenterOracle, v1PresenterOracleSkip } from "./v1-phase-oracle"
 // The director authorized the v0.14 optional unit fields before the replacement pin.
 // Check the frozen common subset both ways, not false exact equality with v0.13.
 function frozenRecord(record: CoreRecord): ContextRecord {
@@ -1037,10 +1038,10 @@ test(
     },
 )
 
-test("A1 oracle is canonical v1 at 92e6c4f: mapped raw form matrix", async () => {
+test("A1 oracle is canonical v1 at 92e6c4f: mapped raw form matrix", { skip: v1OracleSkip() }, async () => {
     const oracle = await import(
         pathToFileURL(
-            "C:/ai-work/DTD/context-management/intelligent-context-management/lib/messages/active-representation.ts",
+            v1PhaseOracle().replaceAll("\\", "/").replace(/\/?$/, "/lib/") + "messages/active-representation.ts",
         ).href
     )
     const { classifyOperation, resolveTargetIdentity, materializeActiveOutput } =
@@ -1108,7 +1109,7 @@ async function canonicalModelParity(
     policy: Awaited<ReturnType<typeof readPolicyView>>,
     graph = policy.basis.policyGraph.graph,
 ) {
-    const root = "C:/ai-work/DTD/context-management/intelligent-context-management/lib/"
+    const root = v1PresenterOracle().replaceAll("\\", "/").replace(/\/?$/, "/lib/")
     const oracle = await import(pathToFileURL(`${root}messages/apply-management.ts`).href)
     const factory = await import(pathToFileURL(`${root}state/state.ts`).href)
     const state = factory.createSessionState(),
@@ -1124,7 +1125,7 @@ async function canonicalModelParity(
     )
 }
 
-test("T-COMP-3/DS-6 stacked body revisions supersede siblings, retain historical products and undo independently", async () => {
+test("T-COMP-3/DS-6 stacked body revisions supersede siblings, retain historical products and undo independently", { skip: v1PresenterOracleSkip() }, async () => {
     for (const successor of [
         { kind: "prune" },
         { kind: "extract-distill", text: "second product" },
@@ -1205,7 +1206,7 @@ test("T-COMP-3/DS-6 stacked body revisions supersede siblings, retain historical
     }
 })
 
-test("C-7 CB-3 legacy carrier, floor and unanchored induced revisions remain independent", async () => {
+test("C-7 CB-3 legacy carrier, floor and unanchored induced revisions remain independent", { skip: v1PresenterOracleSkip() }, async () => {
     const rows = [
         ...sourceRows(),
         row(3, "legacy_survivor", "assistant", { content: [tool("call_legacy_survivor")] }),
@@ -1541,10 +1542,10 @@ test("T-COMP-14 frozen assistant text uses absolute content ordinal, not text or
     assert.equal((raw.parts[1] as any).text, "lead")
 })
 
-test("T-COMP-1/2 every supported v1 form compiles and round-trips through Core, rejections equal A1", async () => {
+test("T-COMP-1/2 every supported v1 form compiles and round-trips through Core, rejections equal A1", { skip: v1OracleSkip() }, async () => {
     const oracle = await import(
         pathToFileURL(
-            "C:/ai-work/DTD/context-management/intelligent-context-management/lib/messages/active-representation.ts",
+            v1PhaseOracle().replaceAll("\\", "/").replace(/\/?$/, "/lib/") + "messages/active-representation.ts",
         ).href
     )
     for (const name of ["read", "question", "edit", "write"])
@@ -1683,7 +1684,7 @@ for (const labels of [false, true])
 
 test(
     "T-PV-1 tool output with file attachment preserves v1's complete presentation",
-    {},
+    { skip: v1OracleSkip() },
     async () => {
         const image =
             "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aMuoAAAAASUVORK5CYII="
@@ -1706,7 +1707,7 @@ test(
         )
         const oracle = await import(
             pathToFileURL(
-                "C:/ai-work/DTD/context-management/intelligent-context-management/lib/messages/active-representation.ts",
+                v1PhaseOracle().replaceAll("\\", "/").replace(/\/?$/, "/lib/") + "messages/active-representation.ts",
             ).href
         )
         const raw = oracle.buildRawMessageIndex(before.rawMessages)

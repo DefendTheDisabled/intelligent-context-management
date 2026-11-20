@@ -2,7 +2,7 @@
  * CP-ctx-058 L9-R / R6 - T9's ACTUAL-CARRIER HALF, measured against CP §5.7's fixed allowance.
  *
  * WHAT §5.7 ACTUALLY SAYS, and why this file exists. Under "Could not determine — carrier allowance
- * fitness" the CP records that SAMS `context-management:1282` holds "a representative-line concern
+ * fitness" the CP records that a prior finding holds "a representative-line concern
  * about the fixed 3,000-token future-injection allowance, NOT a real-builder proof", that CP-047
  * changes the carrier, and that "T9 uses the actual installed carrier and preserved non-text terms.
  * A failure blocks the affected release until bounded correction or explicit disposition." This

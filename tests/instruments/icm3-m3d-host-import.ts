@@ -46,6 +46,7 @@
 //   - a real SQLite round trip (the JSON text column is modelled by JSON.parse(JSON.stringify(data))).
 // First use needs the network once, for `bun install` into the isolated asset root; later runs are offline.
 import assert from "node:assert/strict"
+import { hostBun, hostRepo } from "../local-checkouts"
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import {
@@ -61,10 +62,8 @@ import { builtinModules, createRequire } from "node:module"
 import { basename, dirname, join, posix, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 
-export const HOST = "C:/ai-work/DTD/opencode-pr/opencode_main"
 /** The default host pin (Core a801b90e10): every call that names no host projects at this commit. */
 export const HOST_PIN = "a801b90e10c4c81d7ac6273b8568fe7a5aff75b6"
-export const BUN = "C:/ai-work/testing/runtime/bun-1.4.2/bun.exe"
 export const BUN_VERSION = "1.4.2"
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..")
 /** The asset root of the default pin; another pin's is `importerRoot(pin)`. */
@@ -90,7 +89,7 @@ export const gitBlobId = (bytes: Buffer) =>
     createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex")
 
 const hostGit = (...args: string[]) =>
-    execFileSync("git", ["-C", HOST, ...args], { maxBuffer: 512 * 1024 * 1024 })
+    execFileSync("git", ["-C", hostRepo(), ...args], { maxBuffer: 512 * 1024 * 1024 })
 
 const FULL_SHA = /^[0-9a-f]{40}$/
 
@@ -112,7 +111,7 @@ export function tryResolveHost(commitish: string): string | undefined {
 }
 export function resolveHost(commitish: string): string {
     const full = tryResolveHost(commitish)
-    assert.ok(full, `host commit not found in ${HOST}: ${JSON.stringify(commitish)}`)
+    assert.ok(full, `host commit not found in ${hostRepo()}: ${JSON.stringify(commitish)}`)
     return full
 }
 
@@ -424,7 +423,7 @@ export function importerEnv(root: string = IMPORTER) {
     const env: NodeJS.ProcessEnv = {
         SystemRoot: process.env.SystemRoot,
         ComSpec: process.env.ComSpec,
-        PATH: `${dirname(BUN)};${process.env.SystemRoot}/System32`,
+        PATH: `${dirname(hostBun())};${process.env.SystemRoot}/System32`,
         HOME: join(runtime, "home"),
         USERPROFILE: join(runtime, "home"),
         APPDATA: join(runtime, "appdata"),
@@ -479,7 +478,7 @@ export function importerSetup(host?: string): Prepared {
         existsSync(parent) && !lstatSync(parent).isSymbolicLink(),
         "export C0 into this checkout first (npm run c0:export, then git checkout -- c0-pin.json)",
     )
-    assert.ok(existsSync(BUN), `Bun runtime absent: ${BUN}`)
+    assert.ok(existsSync(hostBun()), `Bun runtime absent: ${hostBun()}`)
     mkdirSync(root, { recursive: true })
     assert.ok(!lstatSync(root).isSymbolicLink(), "refuse a linked importer asset root")
     const owner = {
@@ -608,7 +607,7 @@ export function importerSetup(host?: string): Prepared {
             JSON.stringify({ bun: BUN_VERSION, manifestSha256: sha(manifestBytes) }) + "\n"
         if (!existsSync(installed) || readFileSync(installed, "utf8") !== stamp) {
             assert.equal(
-                execFileSync(BUN, ["--version"], { env, encoding: "utf8" }).trim(),
+                execFileSync(hostBun(), ["--version"], { env, encoding: "utf8" }).trim(),
                 BUN_VERSION,
             )
             rmSync(join(root, "node_modules"), { recursive: true, force: true })
@@ -616,7 +615,7 @@ export function importerSetup(host?: string): Prepared {
                 `bun install of ${Object.keys(manifest.dependencies).length} packages (network, once)`,
             )
             execFileSync(
-                BUN,
+                hostBun(),
                 ["install", "--ignore-scripts", "--backend=copyfile", "--no-env-file"],
                 {
                     cwd: root,
@@ -810,7 +809,7 @@ function runChild(jobs: object[], prepared: Prepared): ChildOutput {
     let stdout: string
     try {
         stdout = execFileSync(
-            BUN,
+            hostBun(),
             ["--no-env-file", "--no-install", "--eval", childProgram(prepared)],
             {
                 cwd: prepared.root,
@@ -1060,7 +1059,7 @@ export function checkV2(inputs: readonly string[], host?: HostRef) {
     for (const [pin, group] of byHost) {
         if (tryResolveHost(pin) !== pin) {
             for (const { path } of group)
-                failures.push(`${path}: host ${pin} is not a commit of ${HOST}`)
+                failures.push(`${path}: host ${pin} is not a commit of ${hostRepo()}`)
             continue
         }
         const prepared = typeof host === "object" ? host : importerSetup(pin)

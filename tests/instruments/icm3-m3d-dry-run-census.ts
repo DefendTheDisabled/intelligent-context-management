@@ -18,7 +18,7 @@
  *   clean --run <dir>
  *       Deletes <run>/copies and verifies it is gone. census.json stays.
  *
- * <run> must lie under C:\ai-work\testing\_test-runs\ (the grant's throwaway folder). The owner policy is
+ * <run> must lie under the run root, ICM_TEST_RUN_ROOT (a throwaway folder). The owner policy is
  * ICM's default configuration unless --disabled-agents/--enabled are given; census.json records which.
  *
  * Privacy: an identifier appears in any output only if it is a trusted key of the copied session (its
@@ -40,7 +40,12 @@ import { extractV1Session, createV1ImportCounterRegistry } from "../../lib/v1-im
 import type { V1ImportPacket, V1ImportResidual } from "../../lib/v1-import/packet"
 import { projectV1, importerSetup, type ProjectionJob, type ProjectionResult } from "./icm3-m3d-host-import"
 
-export const RUN_ROOT = "C:\\ai-work\\testing\\_test-runs"
+/** The throwaway run root, from ICM_TEST_RUN_ROOT; needed only when a command names no root. */
+const runRoot = () => {
+    const r = process.env.ICM_TEST_RUN_ROOT
+    if (!r) throw new Error("Set ICM_TEST_RUN_ROOT to a throwaway run folder")
+    return r
+}
 export const CENSUS_FORMAT = "icm.m3d-dry-run-census/1"
 const COPY_FORMAT = "icm.m3d-dry-run-copy/1"
 
@@ -108,7 +113,7 @@ export interface SampleInput {
     root?: string
 }
 export function sample(input: SampleInput): { sessions: string[]; copies: string } {
-    const root = input.root ?? RUN_ROOT
+    const root = input.root ?? runRoot()
     requireRun(input.run, root)
     for (const source of [input.sourceDb, input.sourceStorage])
         if (inside(input.run, source) || resolve(source).toLowerCase() === resolve(input.run).toLowerCase())
@@ -209,7 +214,7 @@ export async function census(input: {
     enabled?: boolean
     root?: string
 }): Promise<Census> {
-    requireRun(input.run, input.root ?? RUN_ROOT)
+    requireRun(input.run, input.root ?? runRoot())
     const config = deepCloneConfig(defaultConfig)
     const flags = input.disabledAgents !== undefined || input.enabled !== undefined
     if (input.disabledAgents) config.contextAwareness.disabledAgents = [...input.disabledAgents]
@@ -344,7 +349,7 @@ export async function census(input: {
 }
 
 export function clean(input: { run: string; root?: string }): void {
-    requireRun(input.run, input.root ?? RUN_ROOT)
+    requireRun(input.run, input.root ?? runRoot())
     const copies = join(input.run, "copies")
     rmSync(copies, { recursive: true, force: true })
     if (existsSync(copies)) throw new Error(`copies still present: ${copies}`)

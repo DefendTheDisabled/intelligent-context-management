@@ -69,12 +69,18 @@ const result = await Bun.build({
 if (!result.success) throw new AggregateError(result.logs, "v2 bundle failed")
 const lf = (text: string) => text.replace(/\r\n/g, "\n")
 for (const file of result.outputs) await writeFile(file.path, lf(await file.text()))
-for (const name of ["LICENSE", "INSTALL.md", "bin/icm-cmd", "bin/icm-cmd.cmd"]) {
+for (const name of [
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
+    "INSTALL.md",
+    "bin/icm-cmd",
+    "bin/icm-cmd.cmd",
+]) {
     const target = join(packet, name)
     await mkdir(dirname(target), { recursive: true })
     await writeFile(target, lf(await readFile(join(root, name), "utf8")))
 }
-// The external-manifest verifier travels with the packet (SAMS ships its verifier the same way); builtins only.
+// The external-manifest verifier travels with the packet; builtins only.
 await writeFile(join(packet, "external-manifest.ts"), lf(await readFile(join(root, "scripts/v2/external-manifest.ts"), "utf8")))
 await chmod(join(packet, "bin/icm-cmd"), 0o755)
 // Existing v1 build performs the full inventory, closure and license qualification.
@@ -142,6 +148,8 @@ const manifest = {
     // v2: no bundled host schema to record (the former runtimeSchema hashed a private path the
     // published @opencode/ai does not ship); the host pin is the C0 contract ICM is tested against.
     schema: "icm-v2-packet-v2",
+    // The package version, for `icm-cmd version` (lib/commands/version.ts).
+    version: JSON.parse(await readFile(join(root, "package.json"), "utf8")).version,
     sourceCommit: git("rev-parse", "HEAD"),
     sourceDirty: git("status", "--porcelain", "--untracked-files=normal") !== "",
     hostPin: JSON.parse(await readFile(join(root, "c0-pin.json"), "utf8")).commit,

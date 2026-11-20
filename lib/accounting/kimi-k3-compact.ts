@@ -24,7 +24,7 @@ import {
  * the rank of an arbitrary slice of the body, there is no reduction available and no id-pair form of
  * the question. The table carries the WHOLE vocabulary — 163,584 surface forms, 1,105,983 bytes of
  * decoded UTF-8 — where GLM carries a 893-entry count-equivalent reduction and the other two carry
- * none at all. Kimi's licence is NOT a standard OSI licence, so that is a redistribution fact and is
+ * no multi-character surface forms at all. Kimi's licence is NOT a standard OSI licence, so that is a redistribution fact and is
  * stated in `licenses/NOTICES.md` §3 rather than left in the bytes. §3's original claim that no table
  * carried upstream surface forms was falsified once by GLM; this landing re-states it per rule rather
  * than patching it a second time.
@@ -40,17 +40,18 @@ import {
  * skips the merge loop on the common case. Its error direction is the safe one: over-firing returns 1
  * where BPE returns more and conformance catches it, while under-firing is invisible AND count-safe.
  *
- * REGISTERED BUT NOT ROUTED, for DeepSeek's and GLM's reason rather than Gemma's. `opencode/kimi-k3`
- * is a proxy, and whether it serves the open-weight tokenizer this table was packed from is simply
- * unestablished. Reproducing 210/210 offline matches the RULE; it never establishes that a host SERVES
- * that tokenizer. A proxy serving a different tokenizer would produce a confident wrong number, which
- * is worse than the declared fallback because the fallback is legible as an estimate. B-L6 settles it
- * by usage-differencing through an authorized route.
+ * ROUTED EXACT SINCE B-L6 (2026-09-19). `opencode/kimi-k3` selects this profile as `exact` on its
+ * hosted-parity evidence (see its registration in `model-registrations.ts`).
  *
- * Cost of registering without routing is package bytes, not runtime work: preparation is keyed per
- * dependency, so this engine and its table load only when something actually names this descriptor.
+ * B-L4 landed it registered but routed by nothing, for DeepSeek's and GLM's reason rather than
+ * Gemma's. `opencode/kimi-k3` is a proxy, and whether it served the open-weight tokenizer this table
+ * was packed from was then unestablished. Reproducing 210/210 offline matches the RULE; it never
+ * establishes that a host SERVES that tokenizer. A proxy serving a different tokenizer would produce
+ * a confident wrong number, which is worse than the declared fallback because the fallback is
+ * legible as an estimate. B-L6 settled it by usage-differencing through that route.
  *
- * Reversal: B-L6 evidence that the route's live counts match, or a user ruling.
+ * Preparation is keyed per dependency, so this engine and its table load only when a selected route
+ * names this descriptor.
  */
 const PROFILE_ID = "kimiK3Compact"
 const PROFILE = qualifiedVocabularyProfile(PROFILE_ID)

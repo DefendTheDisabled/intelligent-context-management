@@ -1,0 +1,138 @@
+# ICM on acf-opencode
+
+How ICM runs inside acf-opencode, how it replaces native compaction, and how to switch between
+them. [INSTALL.md](../INSTALL.md) covers installing, upgrading and uninstalling.
+
+## Host builds, Bun and platforms
+
+- **acf-opencode.** ICM 3.x runs only on acf-opencode, which adds a context subsystem to OpenCode 2.x.
+  These changes are not in upstream OpenCode. ICM requires the acf-opencode release
+  [`v2.2.5-acf.1`](https://github.com/DefendTheDisabled/acf-opencode/releases/tag/v2.2.5-acf.1)
+  ([all releases](https://github.com/DefendTheDisabled/acf-opencode/releases)). Later releases may
+  work if they keep the interfaces ICM relies on, but this ICM release is tested only against the
+  required one. On stock OpenCode 2.x, ICM reports itself inactive and installs no management tools
+  or hooks.
+- **Older acf-opencode builds.** ICM keeps its receipts, `/icm` output and warnings in chat as notes
+  the model does not see, which needs a build that understands them. On an older build without them,
+  ICM shows new reports as pop-ups instead, but notes already in a session reach the model as ordinary
+  messages when that session continues. Keep sessions that hold notes on the required release; to go
+  back to an older build, use fresh sessions or sessions without notes.
+- **Bun.** OpenCode runs ICM under Bun. The packet ([INSTALL.md](../INSTALL.md)) loads and passes its checks under Bun
+  1.3.14. Building it needs Bun 1.4.2 or later, because Bun 1.3.14's parser rejects TypeScript syntax
+  ICM's source uses; the build script stops with a message naming both versions.
+- **Node.js and npm**, to install dependencies and compile.
+- **Platforms.** ICM is developed and used daily on Windows. Its Linux coverage is bounded: tokenizer
+  conformance and earlier command-line and packaging checks, not end-to-end qualification of this
+  release. macOS has not been qualified.
+
+## How ICM runs inside acf-opencode
+
+ICM registers once per Location as the context-management owner, through acf-opencode's context
+subsystem. OpenCode then calls ICM's `owns` predicate and its five owner hooks, each within a time
+budget OpenCode sets:
+
+- **`owns`** decides whether ICM manages a session. It declines subagents named in
+  `contextAwareness.disabledAgents`, which then use native compaction.
+- **`preRender`** prepares the request's managed presentation before OpenCode renders it.
+- **`project`** estimates the request's size for capacity and overflow decisions.
+- **`floor`**, after every other producer, offers overflow withholding when the request would not fit.
+- **`prepared`** observes the final request.
+- **`lifecycle`** reacts to fork, revert, import and reconcile events.
+
+OpenCode stores ICM's management records and owner state, presents the managed view at every
+model-facing history loader, and keeps the raw history intact. ICM registers its four tools through
+OpenCode's tool registry and `/icm` as a native command.
+
+**Cache-aware placement.** A provider can reuse cached input only as far as the request is unchanged,
+so ICM keeps what changes rarely ahead of what changes often. This makes reuse possible; it does not
+guarantee a cache hit.
+- ICM's part of the system prompt stays the same while what it describes is unchanged, including the
+  mode, notice delivery, whether the conversation holds a stored notice yet, the available tools and
+  the protection settings. Between such changes it stays in the cacheable prefix; tool definitions
+  are fixed from the first turn.
+- Notices and status lines arrive at the newest end of the conversation.
+- Applying a queue, by `execute-management` or by overflow protection, breaks reuse of any cached
+  prefix that spans a change; an earlier cached prefix may still match, and if none does, the next
+  request reprocesses the whole conversation. Applying a whole queue in one application avoids paying
+  that cost repeatedly, as splitting it across closely spaced applications can.
+
+**Subagents.** While enabled, ICM manages primary and subagent sessions by default.
+`contextAwareness.disabledAgents` is a subagent-only exclusion list: a listed subagent gets no ICM
+management, `agentOverrides` cannot re-enable it, and it does not exclude a primary session with the
+same agent name.
+
+## ICM replaces native compaction
+
+For sessions ICM accepts, OpenCode's automatic, overflow and manual native compaction are disabled.
+ICM's management phases and overflow protection govern those sessions. ICM's own `compact` mode
+(see [modes.md](modes.md)) is a management mode, not native compaction.
+
+`/compact` stays listed and dispatchable, so typing it never becomes an accidental prompt to the
+model. In a managed session it answers:
+
+> /compact is disabled while a context-management plugin is active.
+
+A subagent excluded through `contextAwareness.disabledAgents` is the deliberate exception: it uses
+native compaction. Excluding an already-enrolled subagent hands it over; removing the exclusion
+returns it to ICM at its next use. A primary agent with an excluded name is still managed, and a
+missing agent name alone does not decline a session.
+
+## Switching to compaction, and back
+
+Choose the scope you intend:
+
+- **Everywhere:** remove every installation of ICM you have configured, or keep it installed and set
+  `"enabled": false` so that it is in effect in every project: a later settings layer, the
+  `$OPENCODE_CONFIG_DIR` file or a project's own `icm.jsonc`, can override the global file. A disabled ICM registers a minimal owner that declines every session,
+  with no labels, management tools, IPC (the local connection its command-line tool uses) or shell
+  environment.
+- **One project:** add a removal directive to that project's OpenCode configuration:
+
+  ```jsonc
+  { "plugins": ["-icm"] }
+  ```
+
+  `"-*"` removes all plugins in that project, not just ICM. Remove the directive to enable ICM there
+  again.
+- **Selected subagents:** list them in `contextAwareness.disabledAgents`.
+
+Restart OpenCode after any of these. The switch then takes effect **when each session is next used**,
+not as a rewrite of every saved session. A use that resumes an interrupted reply, or a handover that
+cannot finish, leaves the session managed for that turn, and the handover is tried again at a later
+use. OpenCode writes one copy of the session's presented context,
+with ICM's edits, at a handover boundary, and native compaction continues from it. The copy keeps the
+presented text; it does not promise identical provider bytes or that the model's earlier reasoning
+carries over.
+
+When ICM is enabled again, it takes the session back from the latest boundary with a fresh
+management state; an old staged queue or phase is not restored. A session that compacted natively
+before ICM was installed can also be taken on.
+
+**Removing is not failing.** An upgrade, reload, setup failure, incompatible API or a temporarily
+missing installation that your configuration still lists does not count as uninstalling: those sessions stay managed and the failure is
+reported. Deleting a listed local folder without removing its entry therefore leaves its sessions
+managed; repair the installation or remove its entry deliberately. For a source OpenCode cannot
+identify, such as a Git URL, removal cannot prove uninstall; use `"enabled": false` while ICM can still
+load. After a crash mid-reply, the first `/compact` can show the disabled line once while the resumed
+attempt finishes; a later step performs the handover.
+
+## If ICM reports itself inactive
+
+When OpenCode does not provide the context API this ICM was built for, as on stock OpenCode or an
+incompatible acf-opencode, ICM reports that it needs acf-opencode and is **inactive in this
+Location**; install the required release. An ownership conflict instead reports that another
+context-management plugin is already registered as the owner; that first owner stays in place. An inactive or failing ICM is not an
+uninstall signal and never silently switches a managed session to raw native history. Repair the
+installation, or deliberately disable or remove it to choose compaction.
+
+## Linux notes
+
+The `icm-cmd` launcher selects Bun mode for its own run, whether OpenCode runs from Bun source or as
+a compiled executable; no `BUN_BE_BUN` setting or manual launcher setup is needed. For a local
+installation on Linux or another POSIX system, keep `:` out of the install path so the command-line
+tool's directory stays one `PATH` entry. Logs stay under `$XDG_CONFIG_HOME/opencode/logs/icm` (by default
+`~/.config/opencode/logs/icm`).
+
+If the default `icm.jsonc` template cannot be created, ICM prints one `[ICM]` warning naming its path
+and the error code, then continues with built-in defaults and any other settings files. A read-only
+global config folder therefore does not need a pre-existing template.

@@ -172,7 +172,7 @@ test("epoch: with no prior preparation, a declined project still records the req
 })
 
 test("epoch: the stale refusal is v1's text plus the command that recovers", () => {
-    const v1 = execFileSync("git", ["-C", process.env.ICM_V1_PHASE_ORACLE!, "show", "7e205dda:lib/tools/execute.ts"], { encoding: "utf8" })
+    const v1 = execFileSync("git", ["show", "7e205dda:lib/tools/execute.ts"], { cwd: new URL("..", import.meta.url), encoding: "utf8" })
     assert.equal(v1.split(JSON.stringify(V1_STALE)).length - 1, 2, "canonical v1 refuses with exactly this text at both sites")
     assert.equal(STALE, `${V1_STALE} Run \`icm-cmd queue-clear\`, then stage again the operations you still want.`)
 })
@@ -350,7 +350,7 @@ test("epoch R-92: a fork child never trusts its parent's copied binding, as v1; 
     try {
         restarted.window(12000)
         await restarted.prepare("msg_fork_restart_first")
-        // The refused queue does not survive a restart (staged queues are transient, context-management:1971).
+        // The refused queue does not survive a restart (staged queues are transient).
         assert.equal(restarted.state().stagedOps.length, 0)
         const staged = await restarted.stage(SUMMARY, "msg0001", "_fork_restart")
         assert.equal(staged.operation.counterEpoch, decodeIcmV2State(childSnapshot.state).readingBinding!.epoch,

@@ -2,7 +2,7 @@
 // Edited by: Partner-Opus 2026-11-08T22:17-06:00 - T-IMPORT: refused provenance-without-import sessions stay healthy (control)
 // M3d (CP-ctx-074 §2.15): the v2 importer through C0's import fake, over v2 rows written by the
 // REAL host importer (a801 transformSession, tests/instruments/icm3-m3d-host-import.ts).
-// SAMS context-management:2605 items 1–8 are this file's acceptance list.
+// The M3 import requirements, items 1–8, are this file's acceptance list.
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 import { createFake } from "../.c0/packages/core/test/acf/context/fake"

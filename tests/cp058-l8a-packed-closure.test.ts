@@ -155,8 +155,8 @@ function demoProfile(assetId: string, profileId = "demoVocabulary") {
 /**
  * The manifest the copier will REQUIRE beside a vocabulary asset.
  *
- * ⚠ THIS IS HAND-WRITTEN PRODUCER OUTPUT, which is the shape SAMS `context-management:1048`
- * technique 11 warns about — so its risk is stated rather than hidden. It is tolerable here for one
+ * ⚠ THIS IS HAND-WRITTEN PRODUCER OUTPUT, which is the shape the
+ * drive-the-real-producers rule warns about — so its risk is stated rather than hidden. It is tolerable here for one
  * reason: the failure mode is fail-CLOSED. A manifest that does not match is refused by
  * `readAndValidateManifest`, so a wrong fixture makes the positive case FAIL loudly; it cannot make
  * a negative case pass quietly. The `manifest mismatch` case below then proves the comparison

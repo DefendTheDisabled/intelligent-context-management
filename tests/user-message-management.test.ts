@@ -2738,7 +2738,7 @@ describe("CP-037 C-6.1 — the protected-user-messages conditional", () => {
         // The mechanism differs per surface and a test asserting both passages vanish under
         // `false` would encode the wrong one. `compress.md` ships inside the compress TOOL
         // DESCRIPTION, a module-level constant evaluated before config exists, so no gate can
-        // reach it (SAMS :1002). Condition-scoped prose is true under both configurations.
+        // reach it. Condition-scoped prose is true under both configurations.
         //
         // CP-ctx-062 §3.2 C re-homed the sentence in the description's **Anchors** contract, still
         // condition-scoped ("a protected user-authored message"). Its promote-to-fold half moved to

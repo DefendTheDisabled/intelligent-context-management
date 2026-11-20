@@ -20,12 +20,10 @@ import { basename, join } from "node:path"
 import { after, before, describe, test } from "node:test"
 import { buildAll, PROBE_V1 } from "./fixtures/v1-import/probe/generate-probe"
 import {
-    BUN,
     checkV2,
     decodeStored,
     ENTRIES,
     FIXTURES,
-    HOST,
     HOST_PIN,
     hostTree,
     IMPORTER,
@@ -45,6 +43,10 @@ import {
     type V2File,
 } from "./instruments/icm3-m3d-host-import"
 
+// From the environment (tests/local-checkouts.ts). Unset, the live tests skip and say so.
+const BUN = process.env.ICM_HOST_BUN ?? ""
+const HOST = process.env.ICM_HOST_REPO ?? ""
+
 const PROBE_V2 = join(FIXTURES, "probe/v2")
 const C0 = join(ROOT, ".c0/packages/core/test/acf/context")
 const probeFiles = (dir: string, suffix: string) =>
@@ -55,8 +57,8 @@ const probeFiles = (dir: string, suffix: string) =>
 const noC0 =
     !existsSync(join(C0, "suite.ts")) &&
     "C0 export absent (npm run c0:export, then git checkout -- c0-pin.json)"
-const noBun = !existsSync(BUN) && `Bun runtime absent: ${BUN}`
-const noHost = (() => {
+const noBun = !BUN ? "ICM_HOST_BUN is not set" : !existsSync(BUN) && `Bun runtime absent: ${BUN}`
+const noHost = !HOST ? "ICM_HOST_REPO is not set" : (() => {
     try {
         return hostTree().size > 0 ? false : `pinned host tree is empty: ${HOST} ${HOST_PIN}`
     } catch {
