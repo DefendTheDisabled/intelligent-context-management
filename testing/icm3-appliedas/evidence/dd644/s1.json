@@ -1,0 +1,812 @@
+{
+ "gate": "s1",
+ "label": "dd644-s1",
+ "core": "4b0419e20180f708193f01b77ee6dd73eb69427b",
+ "packets": {
+  "candidate": {
+   "dir": "C:\\ai-work\\testing\\_test-runs\\icm3-appliedas\\packet-dd644c6c",
+   "commit": "dd644c6c740433ddee93aa36ffdf27cfd0a18e94"
+  },
+  "cp083": {
+   "dir": "C:\\ai-work\\testing\\_test-runs\\icm3-appliedas\\packet-41ff6da0",
+   "commit": "41ff6da0c7b50071f42420aefb98c9d77501abb2"
+  },
+  "candidateNoCounter": {
+   "dir": "C:\\ai-work\\testing\\_test-runs\\icm3-appliedas\\packet-dd644c6c-nodeepseek",
+   "commit": "dd644c6c740433ddee93aa36ffdf27cfd0a18e94",
+   "base": "C:\\ai-work\\testing\\_test-runs\\icm3-appliedas\\packet-dd644c6c"
+  },
+  "cp083NoCounter": {
+   "dir": "C:\\ai-work\\testing\\_test-runs\\icm3-appliedas\\packet-41ff6da0-nodeepseek",
+   "commit": "41ff6da0c7b50071f42420aefb98c9d77501abb2",
+   "base": "C:\\ai-work\\testing\\_test-runs\\icm3-appliedas\\packet-41ff6da0"
+  }
+ },
+ "started": "2026-11-20T14:46:12.910Z",
+ "data": {
+  "routes": {
+   "chat": {
+    "labels": [
+     "msg0001",
+     "msg0002",
+     "msg0003"
+    ],
+    "calls": {
+     "init": "call_fx_5",
+     "n": "call_fx_6",
+     "q": "call_fx_7",
+     "execute": "call_fx_8"
+    },
+    "block": "b2",
+    "expected": "{\"topic\":\"FX S1 literal range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\",\"note\":\"FX extra content key, kept verbatim\"},\"applied_as\":\"b2\"}",
+    "preparationsAfterExecute": 1,
+    "firstShapedWire": 9,
+    "snapshotsWithQ": 5,
+    "wireModes": [
+     {
+      "n": 8,
+      "mode": "full",
+      "q": "raw"
+     },
+     {
+      "n": 9,
+      "mode": "full",
+      "q": "expected"
+     },
+     {
+      "n": 10,
+      "mode": "full",
+      "q": "expected"
+     },
+     {
+      "n": 11,
+      "mode": "full",
+      "q": "expected"
+     },
+     {
+      "n": 12,
+      "mode": "full",
+      "q": "expected"
+     }
+    ]
+   },
+   "anthropic": {
+    "labels": [
+     "msg0001",
+     "msg0002",
+     "msg0003"
+    ],
+    "calls": {
+     "init": "toolu_fx_17",
+     "n": "toolu_fx_18",
+     "q": "toolu_fx_19",
+     "execute": "toolu_fx_20"
+    },
+    "block": "b2",
+    "expected": "{\"topic\":\"FX S1 literal range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\",\"note\":\"FX extra content key, kept verbatim\"},\"applied_as\":\"b2\"}",
+    "preparationsAfterExecute": 1,
+    "firstShapedWire": 21,
+    "snapshotsWithQ": 5,
+    "wireModes": [
+     {
+      "n": 20,
+      "mode": "full",
+      "q": "raw"
+     },
+     {
+      "n": 21,
+      "mode": "full",
+      "q": "expected"
+     },
+     {
+      "n": 22,
+      "mode": "full",
+      "q": "expected"
+     },
+     {
+      "n": 23,
+      "mode": "full",
+      "q": "expected"
+     },
+     {
+      "n": 24,
+      "mode": "full",
+      "q": "expected"
+     }
+    ]
+   },
+   "responses": {
+    "labels": [
+     "msg0001",
+     "msg0002",
+     "msg0003"
+    ],
+    "calls": {
+     "init": "call_fx_30",
+     "n": "call_fx_31",
+     "q": "call_fx_32",
+     "execute": "call_fx_33"
+    },
+    "block": "b2",
+    "expected": "{\"topic\":\"FX S1 literal range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\",\"note\":\"FX extra content key, kept verbatim\"},\"applied_as\":\"b2\"}",
+    "preparationsAfterExecute": 1,
+    "firstShapedWire": 34,
+    "snapshotsWithQ": 5,
+    "wireModes": [
+     {
+      "n": 33,
+      "mode": "incremental",
+      "q": "raw"
+     },
+     {
+      "n": 34,
+      "mode": "full",
+      "q": "expected"
+     },
+     {
+      "n": 35,
+      "mode": "incremental",
+      "q": "expected"
+     },
+     {
+      "n": 36,
+      "mode": "incremental",
+      "q": "expected"
+     },
+     {
+      "n": 37,
+      "mode": "incremental",
+      "q": "expected"
+     }
+    ]
+   },
+   "gemini": {
+    "labels": [
+     "msg0001",
+     "msg0002",
+     "msg0003"
+    ],
+    "calls": {
+     "init": "call_fx_42",
+     "n": "call_fx_43",
+     "q": "call_fx_44",
+     "execute": "call_fx_45"
+    },
+    "block": "b2",
+    "expected": "{\"topic\":\"FX S1 literal range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\",\"note\":\"FX extra content key, kept verbatim\"},\"applied_as\":\"b2\"}",
+    "preparationsAfterExecute": 1,
+    "firstShapedWire": 46,
+    "snapshotsWithQ": 5,
+    "wireModes": [
+     {
+      "n": 45,
+      "mode": "full",
+      "q": "raw"
+     },
+     {
+      "n": 46,
+      "mode": "full",
+      "q": "expected"
+     },
+     {
+      "n": 47,
+      "mode": "full",
+      "q": "expected"
+     },
+     {
+      "n": 48,
+      "mode": "full",
+      "q": "expected"
+     },
+     {
+      "n": 49,
+      "mode": "full",
+      "q": "expected"
+     }
+    ]
+   }
+  }
+ },
+ "providerState": {
+  "serial": 49,
+  "rejections": 0,
+  "unexpected": 0
+ },
+ "remainingProcesses": [],
+ "generations": [
+  {
+   "generation": "first",
+   "packet": "candidate",
+   "packetCommit": "dd644c6c740433ddee93aa36ffdf27cfd0a18e94",
+   "placeholders": true,
+   "pid": 40356,
+   "origin": "http://127.0.0.1:57885",
+   "at": "2026-11-20T14:46:14.512Z"
+  }
+ ],
+ "checks": [
+  {
+   "id": "s1.chat.executed",
+   "ok": true,
+   "detail": {
+    "init": "Management phase initiated.\n\n<icm-id>msg0007</icm-id>",
+    "q": "Queued compress for message range msg0001 to msg0001: 1 message(s) (1 tool call(s)) planned for summary replacement.\nPla",
+    "execute": "Executed: 2 ops, ~13.2K → ~252.\n<icm-id>msg0012</icm-id>"
+   }
+  },
+  {
+   "id": "s1.chat.shaped",
+   "ok": true,
+   "detail": {
+    "preparationsAfterExecute": 1
+   }
+  },
+  {
+   "id": "s1.chat.product-bound",
+   "ok": true,
+   "detail": {
+    "q": [
+     {
+      "blockId": 2,
+      "authored": {
+       "seq": 61,
+       "callId": "call_fx_7"
+      }
+     }
+    ],
+    "n": [
+     {
+      "blockId": 1
+     }
+    ]
+   }
+  },
+  {
+   "id": "s1.chat.record.literal",
+   "ok": true,
+   "detail": {
+    "live": 1,
+    "value": "{\"topic\":\"FX S1 literal range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\",\"note\":\"FX extra content key, kept verbatim\"},\"applied_as\":\"b2\"}",
+    "expected": "{\"topic\":\"FX S1 literal range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\",\"note\":\"FX extra content key, kept verbatim\"},\"applied_as\":\"b2\"}",
+    "field": "tool.input"
+   }
+  },
+  {
+   "id": "s1.chat.record.none-for-n",
+   "ok": true,
+   "detail": {
+    "n": 0
+   }
+  },
+  {
+   "id": "s1.chat.raw.db-untouched",
+   "ok": true,
+   "detail": {
+    "q": "{\"applied_as\":\"b99\",\"topic\":\"FX S1 literal range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\",\"summary\":\"FX qualified synthesis of the read range: mechanic",
+    "status": "completed"
+   }
+  },
+  {
+   "id": "s1.chat.raw.api-untouched",
+   "ok": true,
+   "detail": {
+    "found": 1,
+    "keys": [
+     "type",
+     "id",
+     "name",
+     "executed",
+     "state",
+     "time"
+    ]
+   }
+  },
+  {
+   "id": "s1.chat.host.literal",
+   "ok": true,
+   "detail": {
+    "snapshots": 5,
+    "firstShaped": 1,
+    "firstShapedRevision": 74,
+    "sample": "{\"topic\":\"FX S1 literal range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\",\"note\":\"FX extra content key, kept verbatim\"},\"applied_as\":\"b2\"}"
+   }
+  },
+  {
+   "id": "s1.chat.wire.literal",
+   "ok": true,
+   "detail": {
+    "requests": 5,
+    "firstShaped": 9,
+    "wire": "{\"topic\":\"FX S1 literal range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\",\"note\":\"FX extra content key, kept verbatim\"},\"applied_as\":\"b2\"}",
+    "expected": "{\"topic\":\"FX S1 literal range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\",\"note\":\"FX extra content key, kept verbatim\"},\"applied_as\":\"b2\"}"
+   }
+  },
+  {
+   "id": "s1.chat.wire.content-object-preserved",
+   "ok": true,
+   "detail": {
+    "keys": [
+     "topic",
+     "content",
+     "applied_as"
+    ],
+    "content": [
+     "startId",
+     "endId",
+     "note"
+    ]
+   }
+  },
+  {
+   "id": "s1.chat.wire.carrier-type",
+   "ok": true,
+   "detail": {
+    "carrier": "string"
+   }
+  },
+  {
+   "id": "s1.chat.wire.q-result-paired",
+   "ok": true,
+   "detail": {
+    "results": 1
+   }
+  },
+  {
+   "id": "s1.chat.wire.n-result-paired",
+   "ok": true,
+   "detail": {
+    "results": 1
+   }
+  },
+  {
+   "id": "s1.chat.calibration.negatives-rejected",
+   "ok": true,
+   "detail": {
+    "negatives": [
+     "{\"topic\":\"FX S1 literal range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\",\"note\":\"FX extra content key, kept verbatim\"},\"applied_as\":\"b1\"}",
+     "{\"topic\":\"FX S1 literal range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\"},\"applied_as\":\"b2\"}"
+    ]
+   }
+  },
+  {
+   "id": "s1.anthropic.executed",
+   "ok": true,
+   "detail": {
+    "init": "Management phase initiated.\n\n<icm-id>msg0007</icm-id>",
+    "q": "Queued compress for message range msg0001 to msg0001: 1 message(s) (1 tool call(s)) planned for summary replacement.\nPla",
+    "execute": "Executed: 2 ops, ~14.9K → ~427.\n<icm-id>msg0012</icm-id>"
+   }
+  },
+  {
+   "id": "s1.anthropic.shaped",
+   "ok": true,
+   "detail": {
+    "preparationsAfterExecute": 1
+   }
+  },
+  {
+   "id": "s1.anthropic.product-bound",
+   "ok": true,
+   "detail": {
+    "q": [
+     {
+      "blockId": 2,
+      "authored": {
+       "seq": 61,
+       "callId": "toolu_fx_19"
+      }
+     }
+    ],
+    "n": [
+     {
+      "blockId": 1
+     }
+    ]
+   }
+  },
+  {
+   "id": "s1.anthropic.record.literal",
+   "ok": true,
+   "detail": {
+    "live": 1,
+    "value": "{\"topic\":\"FX S1 literal range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\",\"note\":\"FX extra content key, kept verbatim\"},\"applied_as\":\"b2\"}",
+    "expected": "{\"topic\":\"FX S1 literal range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\",\"note\":\"FX extra content key, kept verbatim\"},\"applied_as\":\"b2\"}",
+    "field": "tool.input"
+   }
+  },
+  {
+   "id": "s1.anthropic.record.none-for-n",
+   "ok": true,
+   "detail": {
+    "n": 0
+   }
+  },
+  {
+   "id": "s1.anthropic.raw.db-untouched",
+   "ok": true,
+   "detail": {
+    "q": "{\"applied_as\":\"b99\",\"topic\":\"FX S1 literal range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\",\"summary\":\"FX qualified synthesis of the read range: mechanic",
+    "status": "completed"
+   }
+  },
+  {
+   "id": "s1.anthropic.raw.api-untouched",
+   "ok": true,
+   "detail": {
+    "found": 1,
+    "keys": [
+     "type",
+     "id",
+     "name",
+     "executed",
+     "state",
+     "time"
+    ]
+   }
+  },
+  {
+   "id": "s1.anthropic.host.literal",
+   "ok": true,
+   "detail": {
+    "snapshots": 5,
+    "firstShaped": 1,
+    "firstShapedRevision": 74,
+    "sample": "{\"topic\":\"FX S1 literal range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\",\"note\":\"FX extra content key, kept verbatim\"},\"applied_as\":\"b2\"}"
+   }
+  },
+  {
+   "id": "s1.anthropic.wire.literal",
+   "ok": true,
+   "detail": {
+    "requests": 5,
+    "firstShaped": 21,
+    "wire": "{\"topic\":\"FX S1 literal range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\",\"note\":\"FX extra content key, kept verbatim\"},\"applied_as\":\"b2\"}",
+    "expected": "{\"topic\":\"FX S1 literal range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\",\"note\":\"FX extra content key, kept verbatim\"},\"applied_as\":\"b2\"}"
+   }
+  },
+  {
+   "id": "s1.anthropic.wire.content-object-preserved",
+   "ok": true,
+   "detail": {
+    "keys": [
+     "topic",
+     "content",
+     "applied_as"
+    ],
+    "content": [
+     "startId",
+     "endId",
+     "note"
+    ]
+   }
+  },
+  {
+   "id": "s1.anthropic.wire.carrier-type",
+   "ok": true,
+   "detail": {
+    "carrier": "object"
+   }
+  },
+  {
+   "id": "s1.anthropic.wire.q-result-paired",
+   "ok": true,
+   "detail": {
+    "results": 1
+   }
+  },
+  {
+   "id": "s1.anthropic.wire.n-result-paired",
+   "ok": true,
+   "detail": {
+    "results": 1
+   }
+  },
+  {
+   "id": "s1.anthropic.calibration.negatives-rejected",
+   "ok": true,
+   "detail": {
+    "negatives": [
+     "{\"topic\":\"FX S1 literal range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\",\"note\":\"FX extra content key, kept verbatim\"},\"applied_as\":\"b1\"}",
+     "{\"topic\":\"FX S1 literal range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\"},\"applied_as\":\"b2\"}"
+    ]
+   }
+  },
+  {
+   "id": "s1.responses.executed",
+   "ok": true,
+   "detail": {
+    "init": "Management phase initiated.\n\n<icm-id>msg0007</icm-id>",
+    "q": "Queued compress for message range msg0001 to msg0001: 1 message(s) (1 tool call(s)) planned for summary replacement.\nPla",
+    "execute": "Executed: 2 ops, ~13.1K → ~250.\n<icm-id>msg0012</icm-id>"
+   }
+  },
+  {
+   "id": "s1.responses.shaped",
+   "ok": true,
+   "detail": {
+    "preparationsAfterExecute": 1
+   }
+  },
+  {
+   "id": "s1.responses.product-bound",
+   "ok": true,
+   "detail": {
+    "q": [
+     {
+      "blockId": 2,
+      "authored": {
+       "seq": 61,
+       "callId": "call_fx_32"
+      }
+     }
+    ],
+    "n": [
+     {
+      "blockId": 1
+     }
+    ]
+   }
+  },
+  {
+   "id": "s1.responses.record.literal",
+   "ok": true,
+   "detail": {
+    "live": 1,
+    "value": "{\"topic\":\"FX S1 literal range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\",\"note\":\"FX extra content key, kept verbatim\"},\"applied_as\":\"b2\"}",
+    "expected": "{\"topic\":\"FX S1 literal range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\",\"note\":\"FX extra content key, kept verbatim\"},\"applied_as\":\"b2\"}",
+    "field": "tool.input"
+   }
+  },
+  {
+   "id": "s1.responses.record.none-for-n",
+   "ok": true,
+   "detail": {
+    "n": 0
+   }
+  },
+  {
+   "id": "s1.responses.raw.db-untouched",
+   "ok": true,
+   "detail": {
+    "q": "{\"applied_as\":\"b99\",\"topic\":\"FX S1 literal range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\",\"summary\":\"FX qualified synthesis of the read range: mechanic",
+    "status": "completed"
+   }
+  },
+  {
+   "id": "s1.responses.raw.api-untouched",
+   "ok": true,
+   "detail": {
+    "found": 1,
+    "keys": [
+     "type",
+     "id",
+     "name",
+     "executed",
+     "native",
+     "state",
+     "time"
+    ]
+   }
+  },
+  {
+   "id": "s1.responses.host.literal",
+   "ok": true,
+   "detail": {
+    "snapshots": 5,
+    "firstShaped": 1,
+    "firstShapedRevision": 74,
+    "sample": "{\"topic\":\"FX S1 literal range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\",\"note\":\"FX extra content key, kept verbatim\"},\"applied_as\":\"b2\"}"
+   }
+  },
+  {
+   "id": "s1.responses.wire.literal",
+   "ok": true,
+   "detail": {
+    "requests": 5,
+    "firstShaped": 34,
+    "wire": "{\"topic\":\"FX S1 literal range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\",\"note\":\"FX extra content key, kept verbatim\"},\"applied_as\":\"b2\"}",
+    "expected": "{\"topic\":\"FX S1 literal range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\",\"note\":\"FX extra content key, kept verbatim\"},\"applied_as\":\"b2\"}"
+   }
+  },
+  {
+   "id": "s1.responses.wire.content-object-preserved",
+   "ok": true,
+   "detail": {
+    "keys": [
+     "topic",
+     "content",
+     "applied_as"
+    ],
+    "content": [
+     "startId",
+     "endId",
+     "note"
+    ]
+   }
+  },
+  {
+   "id": "s1.responses.wire.carrier-type",
+   "ok": true,
+   "detail": {
+    "carrier": "string"
+   }
+  },
+  {
+   "id": "s1.responses.wire.q-result-paired",
+   "ok": true,
+   "detail": {
+    "results": 1
+   }
+  },
+  {
+   "id": "s1.responses.wire.n-result-paired",
+   "ok": true,
+   "detail": {
+    "results": 1
+   }
+  },
+  {
+   "id": "s1.responses.wire.q-item-id",
+   "ok": true,
+   "detail": {
+    "itemId": "fc_fx_32",
+    "callId": "call_fx_32"
+   }
+  },
+  {
+   "id": "s1.responses.calibration.negatives-rejected",
+   "ok": true,
+   "detail": {
+    "negatives": [
+     "{\"topic\":\"FX S1 literal range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\",\"note\":\"FX extra content key, kept verbatim\"},\"applied_as\":\"b1\"}",
+     "{\"topic\":\"FX S1 literal range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\"},\"applied_as\":\"b2\"}"
+    ]
+   }
+  },
+  {
+   "id": "s1.gemini.executed",
+   "ok": true,
+   "detail": {
+    "init": "Management phase initiated.\n\n<icm-id>msg0007</icm-id>",
+    "q": "Queued compress for message range msg0001 to msg0001: 1 message(s) (1 tool call(s)) planned for summary replacement.\nPla",
+    "execute": "Executed: 2 ops, ~13.1K → ~262.\n<icm-id>msg0012</icm-id>"
+   }
+  },
+  {
+   "id": "s1.gemini.shaped",
+   "ok": true,
+   "detail": {
+    "preparationsAfterExecute": 1
+   }
+  },
+  {
+   "id": "s1.gemini.product-bound",
+   "ok": true,
+   "detail": {
+    "q": [
+     {
+      "blockId": 2,
+      "authored": {
+       "seq": 61,
+       "callId": "call_fx_44"
+      }
+     }
+    ],
+    "n": [
+     {
+      "blockId": 1
+     }
+    ]
+   }
+  },
+  {
+   "id": "s1.gemini.record.literal",
+   "ok": true,
+   "detail": {
+    "live": 1,
+    "value": "{\"topic\":\"FX S1 literal range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\",\"note\":\"FX extra content key, kept verbatim\"},\"applied_as\":\"b2\"}",
+    "expected": "{\"topic\":\"FX S1 literal range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\",\"note\":\"FX extra content key, kept verbatim\"},\"applied_as\":\"b2\"}",
+    "field": "tool.input"
+   }
+  },
+  {
+   "id": "s1.gemini.record.none-for-n",
+   "ok": true,
+   "detail": {
+    "n": 0
+   }
+  },
+  {
+   "id": "s1.gemini.raw.db-untouched",
+   "ok": true,
+   "detail": {
+    "q": "{\"applied_as\":\"b99\",\"topic\":\"FX S1 literal range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\",\"summary\":\"FX qualified synthesis of the read range: mechanic",
+    "status": "completed"
+   }
+  },
+  {
+   "id": "s1.gemini.raw.api-untouched",
+   "ok": true,
+   "detail": {
+    "found": 1,
+    "keys": [
+     "type",
+     "id",
+     "name",
+     "executed",
+     "state",
+     "time"
+    ]
+   }
+  },
+  {
+   "id": "s1.gemini.host.literal",
+   "ok": true,
+   "detail": {
+    "snapshots": 5,
+    "firstShaped": 1,
+    "firstShapedRevision": 74,
+    "sample": "{\"topic\":\"FX S1 literal range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\",\"note\":\"FX extra content key, kept verbatim\"},\"applied_as\":\"b2\"}"
+   }
+  },
+  {
+   "id": "s1.gemini.wire.literal",
+   "ok": true,
+   "detail": {
+    "requests": 5,
+    "firstShaped": 46,
+    "wire": "{\"topic\":\"FX S1 literal range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\",\"note\":\"FX extra content key, kept verbatim\"},\"applied_as\":\"b2\"}",
+    "expected": "{\"topic\":\"FX S1 literal range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\",\"note\":\"FX extra content key, kept verbatim\"},\"applied_as\":\"b2\"}"
+   }
+  },
+  {
+   "id": "s1.gemini.wire.content-object-preserved",
+   "ok": true,
+   "detail": {
+    "keys": [
+     "topic",
+     "content",
+     "applied_as"
+    ],
+    "content": [
+     "startId",
+     "endId",
+     "note"
+    ]
+   }
+  },
+  {
+   "id": "s1.gemini.wire.carrier-type",
+   "ok": true,
+   "detail": {
+    "carrier": "object"
+   }
+  },
+  {
+   "id": "s1.gemini.wire.q-result-paired",
+   "ok": true,
+   "detail": {
+    "results": 1
+   }
+  },
+  {
+   "id": "s1.gemini.wire.n-result-paired",
+   "ok": true,
+   "detail": {
+    "results": 1
+   }
+  },
+  {
+   "id": "s1.gemini.calibration.negatives-rejected",
+   "ok": true,
+   "detail": {
+    "negatives": [
+     "{\"topic\":\"FX S1 literal range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\",\"note\":\"FX extra content key, kept verbatim\"},\"applied_as\":\"b1\"}",
+     "{\"topic\":\"FX S1 literal range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\"},\"applied_as\":\"b2\"}"
+    ]
+   }
+  }
+ ],
+ "finished": "2026-11-20T14:46:21.641Z",
+ "verdict": "PASS"
+}

@@ -213,3 +213,186 @@ Under CP-083 it shows Q as the CP-083 stub, N raw, E raw (not eligible under CP-
 ## Incidental, unrelated to CP-088
 On the first ICM load in a fresh log root, ICM's log maintenance sometimes logs `sweep aborted: ENOENT … logs\icm\context`.
 It appeared with both packets and only in fresh venues.
+
+## Rerun on 056660b0 (Revision 9), with the interim dd644c6c runs
+Edited by: Associate-Opus (ses_e06e963ecffe95injinxJX8EAL) 2026-11-20T09:33-06:00
+
+**Bottom line.** Everything rerun on `056660b0` passes, and nothing differs from the `final-*` runs except the G5
+times, which are now taken under a machine claim. The new combined recovery sequence (review R2-M1) passes 82/82:
+- on the candidate, feature-off retires every applied-call record, masked predecessors included, and the first
+  prepared request is sendable;
+- the rollback to 41ff6da0 with feature-off still loaded is sendable at its first preparation and writes nothing;
+- re-enabling on 41ff6da0 shows the CP-083 form at preparation 2, without a refusal.
+
+The 8 rollback-time ERROR lines recur in G4's rollback leg (feature-on, rejecting fake), as before. They are absent
+from the new sequence. They come from pre-existing capture-path code that `056660b0` does not change.
+
+Results are in `evidence/r9/` (labels `r9-*`, 2026-11-20 15:27–15:32 UTC) and `evidence/dd644/` (labels `dd644-*`).
+
+### Builds
+Both packets were built by `prepare\build-candidate.ps1` in a clean clone and pass `verify-packet` 9/9.
+
+| Packet | Commit | Manifest sha256 | External seal | server.js |
+|---|---|---|---|---|
+| `packet-056660b0` | `056660b07d96595a06cfdf69f2ae2cd1a565d862` | `97b3e7ce2d1e8754d6ee3abbed1505a36ea8ba1608d831ede2efadc0bfe56c05` | `d092694e64cfd10381bc13e2019ee26085546cdd9c57154609487b9e566ead77` | `c9cceaa8…443f` |
+| `packet-dd644c6c` (interim) | `dd644c6c740433ddee93aa36ffdf27cfd0a18e94` | `2d181b2f1aa045b6e890a334a9ff688b155f384553400b02b85c4803bf575e15` | `f9ba123e339a2b0e89da83e6d001500de28f605c228afd17322ef430d2e3a9bd` | `faec62e4…2b2e` |
+
+### Interim on dd644c6c (superseded)
+- **Passed:** g1 173/173, s1 57/57, m1 4/4. The m1 rows were identical to `final-m1`.
+- **Not run:** G4 and G5. Revision 9 superseded dd644c6c before the machine claim was granted, because the claim was
+  queued behind a Kopia backup claim. The claim was released unstarted.
+
+### 056660b0 against final-* (4a96cf9a)
+| Gate | final-* | r9 | Difference |
+|---|---|---|---|
+| G1 | 173/173 | 173/173 PASS | none |
+| G1/T-1 (S1) | 57/57 | 57/57 PASS | none |
+| G4 | 100/100 | 100/100 PASS | none. The rollback leg is again 3 preparations with 2 refused on every route, and again 8 row-capture ERRORs (below). |
+| G4 recovery sequence (`g4r`) | — | 82/82 PASS | new |
+| T-8 floor | 20/20 | 20/20 PASS | none |
+| G5 | 179/179 | 179/179 PASS | see the next bullet |
+| M1 probe | 4/4 | 4/4 PASS | none; same rows |
+
+**G5 in detail.**
+- Preparations, no-ops, old-form heads and record growth are identical to `final-g5`.
+- Time to first shape from Core ready, ms: 1305 / 1345 / 1432 / 1479 / 1523, against 1318–1550 in `final-g5`. The
+  `r9` figures were taken under host-queue claim 3991 (granted 09:29:48 CST, released after the run); `final-g5` had no
+  claim.
+- G4, `g4r` and the floor ran inside the same claim.
+
+### The recovery sequence (`gates.ts` `g4r`; review R2-M1)
+**The starting history.** Four route sessions are built under 41ff6da0, then upgraded to the candidate. Q's C1 head
+masks its retained CP-083 predecessor (one masked record per session), and the rejecting fake refuses the history on
+every route.
+
+**1. Feature-off at the serving Location** (candidate packet). Each claim is reported separately:
+1. *Config published.* `icm.jsonc` was set to `false`. The next preparation, on the already-active Location, is still
+   shaped and refused, and the gated clause is still present.
+2. *Location picked it up.* `POST /api/location/reload` took 37 ms. Core logged `location services reloaded` at
+   15:30:46.048Z, ICM logged `Owner registered` at 15:30:46.163Z, and the clause is absent from the next prepared request.
+3. *Retirement done.* All 4 applied-call records in every session are retired, including the masked CP-083
+   predecessor.
+4. *Sendable.* The first preparation after the reload is accepted by the rejecting fake.
+
+Also checked: the display is raw (Q, N, E and D); products are unretired and their count is unchanged; the second
+preparation is stable.
+
+**2. Rollback to 41ff6da0 with feature-off still loaded.** This is a process restart; `icm.jsonc` stays `false`.
+1. *Config published.* `false` is read back from the file.
+2. *Location picked it up.* `Owner registered` appears after the restart, and the clause is absent from the first
+   prepared request.
+3. *Retirement done.* Every applied-call record is still retired, and the record count is unchanged: 41ff6da0 wrote
+   no record.
+4. *Sendable.* The first preparation is accepted by the rejecting fake.
+
+Also checked: the display is raw; products stay; the second preparation is stable; the guard is unchanged (the
+placeholder copy is refused and nothing is staged); 0 row-capture failures.
+
+**3. Optional re-enable on 41ff6da0, with healthy counting.** `icm.jsonc` was set to `true` and the Location reloaded
+in 53 ms. Preparation 1 shows the raw form with the clause back. Preparation 2 shows the CP-083 form (Q stub, E raw,
+D stub). Both are accepted, because the rejecting fake refuses only C1 shapes. No C1 form appeared, and there were 0
+row-capture failures.
+
+**4. Near-limit and fault cases.**
+- The T-8 floor gate passes on 056660b0 and on the 41ff6da0 control.
+- Shown again: the already-active Location, the second preparation, and Core's incremental-to-full retry on Responses
+  during the refusals.
+- Still not induced: a preRender timeout, CAS exhaustion, and the floor-window deferral.
+
+**Limits.**
+- The sequence covers the case where counting at the rollback packet's first reconciliation is unknown. Here counting
+  was healthy, and the count-time failure is not reproducible natively (M1 probe). So what is shown is that this
+  route's steps do not depend on counting: retirement under feature-off, and a rollback that writes nothing.
+- The packet switch is a process restart. "Feature-off still loaded" means the restarted process read `false` at
+  Location setup.
+
+### The reload route: how an active Location picked up the config
+**It is a fresh Location, built by an explicit reload call. No config watcher was involved.**
+1. The harness calls `POST /api/location/reload`.
+2. The handler is `packages/server/src/handlers/location.ts:22-30`, which calls `LocationServiceMap.reload()`.
+3. `packages/core/src/location-service-map.ts:20-36` invalidates every loaded Location (`locations.invalidate(ref)`,
+   :23), builds each replacement (`locations.contextEffect(ref)`, :28-32), and logs `location services reloaded` (:35).
+   In the Core log this appears as
+   `timestamp=2026-11-20T15:30:46.048Z level=INFO … message="location services reloaded" count=1 http.span=…`.
+4. The new Location runs ICM's setup again. ICM logs `Owner registered` and a new `ICM IPC server started`, and reads
+   `icm.jsonc` (SAMS context-management:2916).
+
+The same endpoint is behind:
+- the CLI's `opencode reload` ("Reload configuration": `packages/cli/src/commands/commands.ts:533-535`, handler
+  `packages/cli/src/commands/handlers/reload.ts:15`);
+- the TUI keybind `location.reload` ("Reload configuration", `packages/tui/src/config/keybind.ts:63`, unbound by default).
+
+The endpoint's own description (`packages/protocol/src/groups/location.ts:59`) says it shuts down and rebuilds every
+loaded location; pending permissions and forms are cancelled; and running sessions continue with fresh services at the
+next step boundary.
+
+**What the edit alone does.** Publishing `icm.jsonc` by itself did not change the active Location before the next
+preparation, which followed in under a second (g4, g4r). I did not test longer waits. Whether any Core watcher observes
+`icm.jsonc` is not established; Core's config watchers observe Core's config entries
+(`packages/core/src/config/plugin/location-watcher.ts`).
+
+**For the docs:** name `opencode reload` (or `POST /api/location/reload`), or a service restart, together with the
+cancellation cost above.
+
+### Classification of the rollback-time ERROR lines (41ff6da0 source; read-only, no fix)
+`ERROR ICM row capture failed; row consumed | error=Error: ICM applied-call view revision differs from the request afterFloor=false`
+
+**Path,** in 41ff6da0's source:
+1. `lib/host/v2/request-driver.ts:564`: the row `capture` runs, with `.catch(deferOrFail(...))` at :565.
+2. :299, `options.reconcile`.
+3. `lib/host/v2/driver-services.ts:942-945`, `reconcile`, which calls `captureFigure` (:653-660). That converts only a
+   readiness decline into a deferral.
+4. `lib/host/v2/accounting.ts:904-912`, `policyFigure`, which calls `kernel`.
+5. :549, `inputs(slot, prep, [reading], [counter], undefined, current)`, with no view.
+6. :281, `revision = view?.revision ?? facts.expectedRevision`.
+7. :283, `readAppliedCallAccounting`.
+8. `lib/host/v2/applied-call-restorations.ts:239-241`. Core's current view revision is not the accounting facts'
+   `expectedRevision`, so it throws `IcmV2Superseded`.
+9. Back in `request-driver.ts:444`, the error is not `IcmV2CaptureDeferred`, so `captureFailed` (:426-435) logs at :428.
+
+For contrast, the floor's quote path catches the same error and returns `null`: `accounting.ts:1129-1130`.
+
+**Trigger.**
+- *Established:* the session's Core revision advanced past the accounting facts' expected revision before the row's
+  figure read. In final-g4 the requests' revisions were 317, then 326, then 333 across the two failed rows.
+- *Where seen:* only on 41ff6da0's rollback preparations that re-render the candidate's C1 heads while the fake refuses
+  each request. That is 8 lines, 2 per session, in final-g4, g4-4 and r9-g4.
+- *Where not seen:*
+  - in G5's rollback (accepting fake);
+  - in `g4r`'s rollback with feature-off (no reconcile writes);
+  - in `g4r`'s re-enable on 41ff6da0, which made reconcile writes with accepted requests;
+  - in any candidate generation.
+- *Inferred, not established:* a refused request leaves no usage reading, so the accounting facts are not refreshed
+  before the next row.
+- *Shared code:* the capture-path files (`request-driver.ts`, `driver-services.ts`, `accounting.ts`,
+  `applied-call-restorations.ts`) are identical in 41ff6da0 and 056660b0. The candidate can take the same path under
+  the same conditions.
+
+**What is lost.** `captureFailed` returns `tail: []` with `storedAttempted` and `persistAttempted` set to `true`. For
+that one request:
+- no ICM row notice is stored or delivered. The failed rows have no `ICM notice stored | key=prep:<id>` line, while the
+  accepted rows do;
+- the row's policy step is consumed: no figure is published and no phase reconcile happens for that row. The comment
+  at :561-562 says "Reconcile may have spent a clock before failing… consume this row rather than double-spend on retry".
+
+The request is still sent, and the snapshot is still written (`Prepared observed … snapshot=`). Applied-call records,
+products and stored inputs are unaffected (G4's checks). The next preparations proceed, and preparation 3 was sendable.
+
+### The A6 walk-driver predicate: it ran
+`a6-predicate.ts` copies `cp077.later-wire-placeholder`'s predicate and its helpers verbatim from `dd644c6c`
+`testing/icm3-a6/walk-driver.ts` (:430-446 and :130-135). It ran against r9-g4's recorded chat bodies and DB, using
+Q's raw input and its `exact-compress` product. It also ran against final-g4.
+
+| Case | Result |
+|---|---|
+| Recorded shaped request (n71) | **true** |
+| Recorded CP-083 request (n70) | false |
+| n71 changed to another block (`b2`) | false |
+| n71 with `content` lacking its range | false |
+| n71 with `content` missing | false |
+
+Limits:
+- Q's block is b1 in this fixture. S1 covers a non-b1 block with its own comparator.
+- **Check before A6 runs on this Core:** in these Core 4b0419e201 runs `session_part` is empty for the whole DB (tool
+  parts sit in `session_message.data.content`). A6's `inputItem` reads `session_part`, so my adapter built `originalC`
+  from the message row. I did not establish how A6's own venue populates `session_part`.

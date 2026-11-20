@@ -1,7 +1,8 @@
 // Author: Associate-Opus (ses_e06e963ecffe95injinxJX8EAL) 2026-11-20T07:28-06:00
 // CP-ctx-088 native gates G6, G1, G4, G5 (CP section 9) on Core 4b0419e201 with loopback fakes.
 //   bun --no-env-file --preload=./network-guard.ts gates.ts <gate> <label>
-//   gate: smoke | g6 | g1 | s1 (G1/T-1 literal JSON) | g4 | g4floor (T-8 near-limit floor) | g5 | m1 (counter-outage probe)
+//   gate: smoke | g6 | g1 | s1 (G1/T-1 literal JSON) | g4 | g4r (R2-M1 recovery sequence) | g4floor (T-8 near-limit floor)
+//         | g5 | m1 (counter-outage probe)
 //   FX_CANDIDATE=<40-hex ICM commit> selects the candidate packet (built with prepare\build-candidate.ps1); default in harness.ts.
 // Evidence: runs\<label>\result.json in the run root (content-free summary copied to evidence\ by the caller).
 import assert from "node:assert/strict"
@@ -562,6 +563,119 @@ async function g4(run: Run) {
     return out
 }
 
+// ---- G4 recovery sequence, code review R2-M1 -------------------------------------------------------------------------
+// The recovery path when it is unknown whether counting will work at the rolled-back packet's first reconciliation:
+// from kept C1 history with a masked CP-083 predecessor, on the rejecting fake, load feature-off at the serving Location
+// and verify retirement of EVERY applied-call record (masked predecessors included) and sendability; then switch to the
+// rollback packet WITH FEATURE-OFF STILL LOADED and verify the same four claims; then, optionally, re-enable on the
+// rollback packet with healthy counting and record what it shows.
+const coreLogSince = (run: Run, generation: string, iso: string, pattern: RegExp) => {
+    const file = path.join(run.dir, "launch", `core-${generation}.stderr.log`)
+    if (!existsSync(file)) return []
+    return readFileSync(file, "utf8").split(/\r?\n/).filter((l) => pattern.test(l)).map((l) => /timestamp=(\S+)/.exec(l)?.[1] ?? "").filter((t) => t >= iso)
+}
+const rowCaptureFailures = (run: Run, iso: string) => logSince(run, iso, /ICM row capture failed; row consumed/)
+async function g4r(run: Run) {
+    const out: any = { phases: {} }
+    const routes = Object.values(ROUTES)
+    await run.startProvider()
+    await run.startCore("cp083-build", "cp083")
+    const sessions: Established[] = []
+    for (const route of routes) sessions.push(await establish(run, route, { t6: true, guardCopy: true, eligibleShort: true, distill: true, title: "g4r" }))
+    for (const e of sessions) check(`g4r.${e.route.key}.build.applied`, /^Executed: 4 ops/.test(e.results?.execute ?? ""), { execute: e.results?.execute?.slice(0, 60) })
+    const base = Object.fromEntries(sessions.map((e) => [e.route.key, storedInputs(run, e)]))
+    out.phases.cp083 = await walk(run, sessions, "cp083 history", (p) => p.forms.q === "cp083")
+    await run.stopCore()
+    // (1) Kept history in the candidate's C1 form, with a retained old head: the CP-083 predecessor masked by Q's C1 head.
+    await run.startCore("forward", "candidate")
+    out.phases.upgrade = await walk(run, sessions, "upgrade", (p) => p.forms.q === "c1" && p.forms.e === "c1")
+    const before: Record<string, any> = {}
+    for (const e of sessions) {
+        const last = out.phases.upgrade[e.route.key].at(-1), a = appliedLive(run, e), all = run.icmRecords(e.sid).applied
+        const maskedIds = all.filter((r) => r.retired === null && all.some((x) => x.retired === null && x.supersedes.includes(r.id))).map((r) => r.id)
+        before[e.route.key] = { ids: all.map((r) => r.id), maskedIds, products: productsLive(run, e) }
+        check(`g4r.${e.route.key}.start.c1-history-with-masked-predecessor`, last.forms.q === "c1" && last.forms.e === "c1" && last.forms.d === "cp083" && maskedIds.length >= 1 && a.onePerHead,
+            { forms: last.forms, applied: { total: a.total, live: a.live, heads: a.heads, masked: a.masked }, maskedIds })
+    }
+    await run.fx("POST", "reject", { enabled: true })
+    out.phases.forwardRejected = await walk(run, sessions, "forward rejected", () => true, 1)
+    for (const e of sessions) { const p = out.phases.forwardRejected[e.route.key][0]
+        check(`g4r.${e.route.key}.start.rejecting-fake-refuses`, !p.accepted && p.forms.q === "c1" && p.error?.type === "provider.invalid-request", brief(p)) }
+    // (2) Feature-off at the serving Location (the candidate packet).
+    const offIso = new Date().toISOString()
+    run.writeIcmConfig(false)
+    out.off = { published: { appliedCallPlaceholders: false, at: offIso } }
+    out.phases.offActive = await walk(run, sessions, "off, active location", () => true, 1)
+    for (const e of sessions) { const p = out.phases.offActive[e.route.key][0]
+        check(`g4r.${e.route.key}.off.config-published-active-location-unchanged`, !p.accepted && p.forms.q === "c1" && p.clause, brief(p)) }
+    const t0 = Date.now(), reloadIso = new Date(t0).toISOString()
+    await run.api("POST", "/api/location/reload")
+    out.off.reload = { at: reloadIso, ms: Date.now() - t0 }
+    out.phases.off = await walk(run, sessions, "off", (p) => p.accepted)
+    out.off.reload.coreReloaded = coreLogSince(run, "forward", reloadIso, /message="location services reloaded"/)
+    out.off.reload.ownerRegisteredAfter = logSince(run, reloadIso, /Owner registered/)
+    for (const e of sessions) {
+        const w: Prep[] = out.phases.off[e.route.key], ok = w.at(-1)!, all = run.icmRecords(e.sid).applied, b = before[e.route.key]
+        check(`g4r.${e.route.key}.off.location-picked-up`, out.off.reload.coreReloaded.length > 0 && out.off.reload.ownerRegisteredAfter.length > 0 && !w[0]!.clause,
+            { coreReloaded: out.off.reload.coreReloaded, owner: out.off.reload.ownerRegisteredAfter, clause: w[0]!.clause })
+        check(`g4r.${e.route.key}.off.retirement-every-record`, all.length > 0 && all.every((r) => r.retired !== null) && b.maskedIds.every((id: string) => all.find((r) => r.id === id)?.retired !== null),
+            { total: all.length, retired: all.filter((r) => r.retired !== null).length, masked: b.maskedIds.map((id: string) => ({ id: id.slice(-8), retired: all.find((r) => r.id === id)?.retired })) })
+        check(`g4r.${e.route.key}.off.sendable`, ok.accepted && w.findIndex((p) => p.accepted) === 0, { preparationsToSendable: w.findIndex((p) => p.accepted) + 1, walk: w.map(brief) })
+        check(`g4r.${e.route.key}.off.display-raw`, ok.forms.q === "raw" && ok.forms.n === "raw" && ok.forms.e === "raw" && ok.forms.d === "raw" && !ok.clause, ok.forms)
+        check(`g4r.${e.route.key}.off.products-stay`, productsLive(run, e).retired === 0 && productsLive(run, e).total === b.products.total, productsLive(run, e))
+    }
+    out.phases.offSecond = await walk(run, sessions, "off second", () => true, 1)
+    for (const e of sessions) { const p = out.phases.offSecond[e.route.key][0]; check(`g4r.${e.route.key}.off.second-preparation`, p.accepted && p.forms.q === "raw" && p.forms.e === "raw", brief(p)) }
+    out.off.rowCaptureFailures = rowCaptureFailures(run, offIso)
+    // (3) Rollback to 41ff6da0 with feature-off still loaded (a process restart, as a real packet switch is).
+    const recordsBefore = Object.fromEntries(sessions.map((e) => [e.route.key, run.icmRecords(e.sid).applied.length]))
+    await run.stopCore()
+    const rbIso = new Date().toISOString()
+    await run.startCore("rollback-off", "cp083", false)
+    const icmText = readFileSync(path.join(run.dir, "config", "opencode", "icm.jsonc"), "utf8")
+    out.rollback = { packet: PACKETS.cp083.commit, at: rbIso, published: JSON.parse(icmText).tools.settings.appliedCallPlaceholders }
+    out.phases.rollback = await walk(run, sessions, "rollback off", (p) => p.accepted)
+    out.rollback.ownerRegisteredAfter = logSince(run, rbIso, /Owner registered/)
+    for (const e of sessions) {
+        const w: Prep[] = out.phases.rollback[e.route.key], ok = w.at(-1)!, all = run.icmRecords(e.sid).applied
+        check(`g4r.${e.route.key}.rollback-off.config-published`, out.rollback.published === false)
+        check(`g4r.${e.route.key}.rollback-off.location-picked-up`, out.rollback.ownerRegisteredAfter.length > 0 && !w[0]!.clause, { owner: out.rollback.ownerRegisteredAfter, clause: w[0]!.clause })
+        check(`g4r.${e.route.key}.rollback-off.retirement-done`, all.every((r) => r.retired !== null) && all.length === recordsBefore[e.route.key], { total: all.length, before: recordsBefore[e.route.key], live: all.filter((r) => r.retired === null).length })
+        check(`g4r.${e.route.key}.rollback-off.sendable`, ok.accepted && w.findIndex((p) => p.accepted) === 0, { preparationsToSendable: w.findIndex((p) => p.accepted) + 1, walk: w.map(brief) })
+        check(`g4r.${e.route.key}.rollback-off.display-raw`, ok.forms.q === "raw" && ok.forms.n === "raw" && ok.forms.e === "raw" && ok.forms.d === "raw" && !ok.clause, ok.forms)
+        check(`g4r.${e.route.key}.rollback-off.products-stay`, productsLive(run, e).retired === 0 && productsLive(run, e).total === before[e.route.key].products.total, productsLive(run, e))
+    }
+    out.phases.rollbackSecond = await walk(run, sessions, "rollback off second", () => true, 1)
+    for (const e of sessions) { const p = out.phases.rollbackSecond[e.route.key][0]; check(`g4r.${e.route.key}.rollback-off.second-preparation`, p.accepted && p.forms.q === "raw", brief(p)) }
+    out.guardRollbackOff = {}
+    for (const e of sessions) { const g = await guardTest(run, e, "rollback-off"); out.guardRollbackOff[e.route.key] = g; check(`g4r.${e.route.key}.rollback-off.guard-unchanged`, g.accepted && g.refused && g.nothingStaged, g) }
+    out.rollback.rowCaptureFailures = rowCaptureFailures(run, rbIso)
+    // (4) Optional: re-enable on the rollback packet with healthy counting; record what it shows (the rejecting fake stays on).
+    const onIso = new Date().toISOString()
+    run.writeIcmConfig(true)
+    const t1 = Date.now()
+    await run.api("POST", "/api/location/reload")
+    out.reenable = { at: onIso, reloadMs: Date.now() - t1 }
+    out.phases.reenable = await walk(run, sessions, "re-enable on rollback", (p) => p.forms.q === "cp083", 4)
+    out.reenable.coreReloaded = coreLogSince(run, "rollback-off", onIso, /message="location services reloaded"/)
+    for (const e of sessions) {
+        const w: Prep[] = out.phases.reenable[e.route.key], ok = w.at(-1)!, a = appliedLive(run, e)
+        check(`g4r.${e.route.key}.reenable.cp083-shown-and-sendable`, w.every((p) => p.accepted) && ok.forms.q === "cp083" && ok.forms.e === "raw" && ok.forms.d === "cp083" && ok.clause &&
+            w.every((p) => p.forms.q !== "c1" && p.forms.e !== "c1"), { walk: w.map(brief), applied: { total: a.total, live: a.live, heads: a.heads, liveForms: a.liveForms } })
+    }
+    out.reenable.rowCaptureFailures = rowCaptureFailures(run, onIso)
+    for (const e of sessions) {
+        const now = JSON.parse(storedInputs(run, e)), was = JSON.parse(base[e.route.key]!)
+        check(`g4r.${e.route.key}.stored-inputs-and-outcomes-unchanged`, JSON.stringify(now.slice(0, was.length)) === JSON.stringify(was))
+    }
+    // Gated for the candidate's feature-off leg; reported for the rollback packet (41ff6da0's pre-existing capture race).
+    check("g4r.off.no-row-capture-failures", out.off.rowCaptureFailures.length === 0, { off: out.off.rowCaptureFailures.length })
+    check("g4r.rollback-packet.row-capture-failures-reported", true, { rollbackOff: out.rollback.rowCaptureFailures.length, reenable: out.reenable.rowCaptureFailures.length })
+    for (const [k, v] of Object.entries(out.phases)) for (const [r, list] of Object.entries(v as any)) (out.phases as any)[k][r] = (list as Prep[]).map(brief)
+    out.sessions = sessions.map((e) => ({ route: e.route.key, sid: e.sid, labels: e.labels, calls: e.calls }))
+    return out
+}
+
 // ---- G5 ------------------------------------------------------------------------------------------------------------
 /** The presented form an applied-call record installs: c1 (applied_as last, no summary), cp083 stub, or the distill stub. */
 const headForm = (value: any) => {
@@ -954,7 +1068,7 @@ async function m1(run: Run) {
     return out
 }
 
-const gates: Record<string, (run: Run) => Promise<unknown>> = { smoke, g6, g1, s1, g4, g4floor, g5, m1 }
+const gates: Record<string, (run: Run) => Promise<unknown>> = { smoke, g6, g1, s1, g4, g4r, g4floor, g5, m1 }
 async function main() {
     const run = new Run(label!)
     const result: any = { gate, label, core: "4b0419e20180f708193f01b77ee6dd73eb69427b", packets: PACKETS, started: new Date().toISOString() }
