@@ -612,14 +612,22 @@ async function g4r(run: Run) {
     await run.api("POST", "/api/location/reload")
     out.off.reload = { at: reloadIso, ms: Date.now() - t0 }
     out.phases.off = await walk(run, sessions, "off", (p) => p.accepted)
+    const offRetired: Record<string, Record<string, number | null>> = {}
     out.off.reload.coreReloaded = coreLogSince(run, "forward", reloadIso, /message="location services reloaded"/)
     out.off.reload.ownerRegisteredAfter = logSince(run, reloadIso, /Owner registered/)
     for (const e of sessions) {
         const w: Prep[] = out.phases.off[e.route.key], ok = w.at(-1)!, all = run.icmRecords(e.sid).applied, b = before[e.route.key]
         check(`g4r.${e.route.key}.off.location-picked-up`, out.off.reload.coreReloaded.length > 0 && out.off.reload.ownerRegisteredAfter.length > 0 && !w[0]!.clause,
             { coreReloaded: out.off.reload.coreReloaded, owner: out.off.reload.ownerRegisteredAfter, clause: w[0]!.clause })
-        check(`g4r.${e.route.key}.off.retirement-every-record`, all.length > 0 && all.every((r) => r.retired !== null) && b.maskedIds.every((id: string) => all.find((r) => r.id === id)?.retired !== null),
-            { total: all.length, retired: all.filter((r) => r.retired !== null).length, masked: b.maskedIds.map((id: string) => ({ id: id.slice(-8), retired: all.find((r) => r.id === id)?.retired })) })
+        // Code review R3-N1: every record captured before feature-off (masked predecessors included) must still exist and
+        // carry a real retirement revision; a missing record is a failure, not a retirement.
+        const retiredRev = (id: string) => { const r = all.find((x) => x.id === id); return r && typeof r.retired === "number" ? r.retired : null }
+        check(`g4r.${e.route.key}.off.retirement-every-record`, all.length > 0 && all.every((r) => typeof r.retired === "number") &&
+            b.ids.every((id: string) => retiredRev(id) !== null) && b.maskedIds.every((id: string) => retiredRev(id) !== null),
+            { total: all.length, before: b.ids.length, retired: all.filter((r) => typeof r.retired === "number").length,
+              missingBefore: b.ids.filter((id: string) => !all.some((x) => x.id === id)).length,
+              masked: b.maskedIds.map((id: string) => ({ id: id.slice(-8), retired: retiredRev(id) })) })
+        offRetired[e.route.key] = Object.fromEntries(all.map((r) => [r.id, r.retired]))
         check(`g4r.${e.route.key}.off.sendable`, ok.accepted && w.findIndex((p) => p.accepted) === 0, { preparationsToSendable: w.findIndex((p) => p.accepted) + 1, walk: w.map(brief) })
         check(`g4r.${e.route.key}.off.display-raw`, ok.forms.q === "raw" && ok.forms.n === "raw" && ok.forms.e === "raw" && ok.forms.d === "raw" && !ok.clause, ok.forms)
         check(`g4r.${e.route.key}.off.products-stay`, productsLive(run, e).retired === 0 && productsLive(run, e).total === b.products.total, productsLive(run, e))
@@ -640,7 +648,14 @@ async function g4r(run: Run) {
         const w: Prep[] = out.phases.rollback[e.route.key], ok = w.at(-1)!, all = run.icmRecords(e.sid).applied
         check(`g4r.${e.route.key}.rollback-off.config-published`, out.rollback.published === false)
         check(`g4r.${e.route.key}.rollback-off.location-picked-up`, out.rollback.ownerRegisteredAfter.length > 0 && !w[0]!.clause, { owner: out.rollback.ownerRegisteredAfter, clause: w[0]!.clause })
-        check(`g4r.${e.route.key}.rollback-off.retirement-done`, all.every((r) => r.retired !== null) && all.length === recordsBefore[e.route.key], { total: all.length, before: recordsBefore[e.route.key], live: all.filter((r) => r.retired === null).length })
+        // R3-N1: the rollback packet must leave the exact ID-to-retirement set feature-off produced: no record added,
+        // lost or un-retired, and each retirement revision unchanged.
+        const now = Object.fromEntries(all.map((r) => [r.id, r.retired])), was = offRetired[e.route.key] ?? {}
+        const sameSet = Object.keys(now).length === Object.keys(was).length && Object.entries(was).every(([id, rev]) => typeof rev === "number" && now[id] === rev)
+        check(`g4r.${e.route.key}.rollback-off.retirement-done`, sameSet && all.length === recordsBefore[e.route.key],
+            { total: all.length, before: recordsBefore[e.route.key], live: all.filter((r) => r.retired === null).length,
+              added: Object.keys(now).filter((id) => !(id in was)).length, lost: Object.keys(was).filter((id) => !(id in now)).length,
+              changed: Object.keys(was).filter((id) => id in now && now[id] !== was[id]).length })
         check(`g4r.${e.route.key}.rollback-off.sendable`, ok.accepted && w.findIndex((p) => p.accepted) === 0, { preparationsToSendable: w.findIndex((p) => p.accepted) + 1, walk: w.map(brief) })
         check(`g4r.${e.route.key}.rollback-off.display-raw`, ok.forms.q === "raw" && ok.forms.n === "raw" && ok.forms.e === "raw" && ok.forms.d === "raw" && !ok.clause, ok.forms)
         check(`g4r.${e.route.key}.rollback-off.products-stay`, productsLive(run, e).retired === 0 && productsLive(run, e).total === before[e.route.key].products.total, productsLive(run, e))
@@ -670,7 +685,8 @@ async function g4r(run: Run) {
     }
     // Gated for the candidate's feature-off leg; reported for the rollback packet (41ff6da0's pre-existing capture race).
     check("g4r.off.no-row-capture-failures", out.off.rowCaptureFailures.length === 0, { off: out.off.rowCaptureFailures.length })
-    check("g4r.rollback-packet.row-capture-failures-reported", true, { rollbackOff: out.rollback.rowCaptureFailures.length, reenable: out.reenable.rowCaptureFailures.length })
+    // REPORT-ONLY (always passes): the rollback packet's row-capture failures are counted, not gated.
+    check("g4r.rollback-packet.row-capture-failures-report-only", true, { rollbackOff: out.rollback.rowCaptureFailures.length, reenable: out.reenable.rowCaptureFailures.length })
     for (const [k, v] of Object.entries(out.phases)) for (const [r, list] of Object.entries(v as any)) (out.phases as any)[k][r] = (list as Prep[]).map(brief)
     out.sessions = sessions.map((e) => ({ route: e.route.key, sid: e.sid, labels: e.labels, calls: e.calls }))
     return out
