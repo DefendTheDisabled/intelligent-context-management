@@ -8,16 +8,24 @@ use them is in [modes.md](modes.md); the operator's commands are in [commands.md
 ICM gives the agent four tools, usable only during a management phase. The first three **stage**
 operations; `execute-management` applies everything staged as one transformation.
 
-- **`extract-distill`** replaces a tool output, or the returned content of an asynchronous Task
-  callback, with spans copied verbatim (extraction), a summary of what the work ahead needs
-  (distillation), or both. Best for research material, file reads and other content whose findings
-  should stay. Settings: `tools.distill`.
-- **`compress`** replaces a range of messages with the agent's own synthesis, as a compressed block
-  (`bN`). Best for completed task sequences, exploration and long exchanges. `preserve` keeps named
-  outputs or messages whole; `replace` rewrites earlier blocks inside the range.
-- **`prune`** removes tool outputs, or Task callback content, that no longer serve the work, leaving a
-  short stub; it also deletes compressed blocks (`bN`). Nothing is kept. Best for noise and content
-  already fully used.
+- **`extract-distill`** replaces the content of one tool output, or the returned content of an
+  asynchronous Task callback, with passages ICM copies verbatim between start and end strings the agent
+  names (extraction), a summary the agent writes of what the work ahead needs (distillation), or both.
+  The tool call, and a callback's task record, stay in place. Best for research material, file reads
+  and other content whose findings should stay. Settings: `tools.distill`.
+- **`compress`** replaces a contiguous range of messages (the agent's text and reasoning, its tool
+  calls and their results) with a synthesis the agent writes, which becomes a compressed block
+  (`bN`). In `preserve`, the agent designates which messages in the range, or which individual
+  synchronous tool outputs, the operation keeps verbatim and carries into the managed context; a
+  preserved tool output keeps its message's text and reasoning with it, and an asynchronous Task
+  callback is preserved by its message reference. Protected user-authored messages and outputs
+  protected from compression are kept the same way. Each earlier block inside the range is either
+  carried unchanged, by ending a line of the synthesis with `(bN)`, or rewritten, by naming it in
+  `replace`. Best for completed task sequences, exploration and long exchanges.
+- **`prune`** removes the content of tool outputs, or of Task callback regions, that no longer serve
+  the work, leaving a short stub in each one's place; it also removes the compressed blocks (`bN`) the
+  agent names, entirely. None of the removed content stays in the model's view. Best for noise and
+  content already fully used.
 - **`execute-management`** applies the staged queue as one transformation. Its optional `continuity`
   argument carries corrections or understanding the retained context does not state; its optional
   `refreshInstructions` argument lets the agent consolidate instruction updates that arrived during
