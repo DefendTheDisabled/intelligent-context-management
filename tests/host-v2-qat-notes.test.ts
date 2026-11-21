@@ -189,7 +189,9 @@ for (const covered of [true, false]) test(`Q-AT compress ${covered ? "spanning a
         assert.equal(notes.length, 1, "the stage receipt is a note")
         assert.match(notes[0].title, /^ICM · Queued compress \(/)
         assert.equal(notes[0].after, "msg_stage", "written mid-step, after the invoking row")
-        assert.match(notes[0].body, /^▣ ICM \| Queued compress/)
+        // The chat row shows the title above the body, so the body starts after the headline the title states.
+        assert.match(notes[0].body, /^▣ Queued compress \(~/)
+        assert.ok(!notes[0].body.includes("▣ ICM | Queued compress"), "the body does not repeat the title's headline")
 
         const results: any[] = [], domain = h.core.domain as { commit: typeof h.core.domain.commit }, commit = domain.commit
         domain.commit = async (...input: Parameters<typeof commit>) => { const result = await commit(...input); results.push(result); return result }
@@ -280,13 +282,19 @@ test("Q-AT stage and execute receipts: each producer writes one titled note with
         const spans = name === "execute" ? [...expected[0].matchAll(recovered)] : []
         if (name === "execute") assert.equal(spans.length, 1, "pinned v1's execute body states its total once")
         const body = name === "execute" ? expected[0].replace(recovered, "~$1 net removed;") : expected[0]
-        assert.equal(notes[0].body, body, `${name}: the body is v1's chat text${name === "execute" ? ", with the net phrase" : ""}`)
+        // ICM 3.0.1: a note titled by its receipt's headline leaves that line, and the blank lines after it,
+        // out of its body, since the chat row shows the title above the body. The execute note has its own
+        // title and keeps its whole body; the chat and toast channels keep v1's whole text.
+        const noteBody = name === "execute" ? body : body.replace(/^[^\n]*\n(?:[ \t]*\n)*/, "")
+        assert.notEqual(noteBody, "", `${name}: premise: the detailed receipt has a body under its headline`)
+        assert.equal(notes[0].body, noteBody, `${name}: the body is v1's chat text${name === "execute" ? ", with the net phrase" : ", after its headline"}`)
         const headline = expected[0].split("\n")[0]
         const title = name === "execute"
             ? `ICM · Executed management queue: ${applied.opCount} ops, ~${spans[0][1]} net removed`
             : `ICM · ${headline.replace(/^▣ ICM \| /, "")}`
         assert.equal(notes[0].title, title, `${name}: the title is the receipt's own headline`)
         assert.ok(!notes[0].title.includes("\n") && notes[0].title.trim() === notes[0].title, `${name}: one line`)
+        if (name !== "execute") assert.ok(!notes[0].body.includes(headline), `${name}: the body does not repeat the title's headline`)
         const fallback: string[] = []
         await ours[name](prompted(fallback))
         assert.deepEqual(fallback, [body], `${name}: without a note writer, v1's chat path and text`)

@@ -510,6 +510,8 @@ async function harness(plan: Plan, labels = true, placement?: Placement) {
         native,
         batches,
         observe,
+        /** The tools' client, so a test can stand in for Core's session.note receipt writer. */
+        client: ctx.client,
         async projectWithoutCoreWrite(index: number) {
             // Test-only interception AFTER retained execute validated/bound G′, BEFORE C-7.
             // It lets a physical C-7 mutant reach the packet assertion instead of failing
@@ -923,7 +925,15 @@ test("R73 remaking As after B consumes the old As unit and retains content chron
     const h = await harness([["A"], ["B"], ["remake"]])
     await h.batch(0)
     await h.batch(1)
+    // ICM 3.0.1 receipt counts: the remake's range is b1 alone. The checkpoint's empty frame stays presented under
+    // its own ID while its summary is omitted, so the receipt counts the block, not a message.
+    h.cfg.manageNotification = "detailed"
+    const notes: Array<{ title: string; body: string }> = []
+    ;(h.client.session as any).note = async (input: { title: string; body: string }) => { notes.push(input); return { id: "msg_note" } }
     const result = await h.batch(2)
+    const receipt = notes.find((note) => /Queued compress/.test(note.title))
+    assert.match(receipt?.title ?? "", /^ICM · Queued compress \(1 block, ~\S+ tokens planned\)$/, JSON.stringify(notes))
+    assert.ok(receipt!.body.split("\n").includes("→ Items: 1 earlier block consolidated"), receipt!.body)
     assert.deepEqual(result.v1, ["wrapper", "A", "B"])
     assert.deepEqual(result.tokens, ["A", "wrapper", "B"])
     assert.equal(h.writes[2].records.find((r) => r.kind === "carrier")!.anchor, mid("checkpoint"))
