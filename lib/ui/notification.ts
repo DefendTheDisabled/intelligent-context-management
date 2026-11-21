@@ -199,7 +199,6 @@ export async function sendCompressNotification(
     const itemLabel = `${messageIds.length} ${messageIds.length === 1 ? "message" : "messages"}`
     const blockLabel = `${consolidatedBlocks} ${consolidatedBlocks === 1 ? "block" : "blocks"}`
     // A zero part is left out, except the message count of a compress that consolidates no block.
-    const liveItems = messageIds.length > 0 || toolIds.length > 0 || consolidatedBlocks === 0
     const headline = [
         ...(messageIds.length > 0 || consolidatedBlocks === 0 ? [itemLabel] : []),
         ...(consolidatedBlocks > 0 ? [blockLabel] : []),
@@ -222,19 +221,22 @@ export async function sendCompressNotification(
                 : `~${formatTokenCount(removedTokens, false)} → ~${formatTokenCount(summaryTokens)}`
         message += `\n\n▣ Queued compress (${headerTokens} planned) ${progressBar}`
         message += `\n→ Topic: ${topic}`
-        const blocksClause = `${consolidatedBlocks} earlier ${consolidatedBlocks === 1 ? "block" : "blocks"} consolidated`
-        if (liveItems) {
+        if (consolidatedBlocks === 0) {
             message += `\n→ Items: ${messageIds.length} messages`
             if (toolIds.length > 0) {
                 message += ` and ${toolIds.length} tools queued`
             } else {
                 message += ` queued`
             }
-            if (consolidatedBlocks > 0) {
-                message += `; ${blocksClause}`
-            }
         } else {
-            message += `\n→ Items: ${blocksClause}`
+            // A consolidation names only its nonzero parts, each in its own number.
+            const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`
+            const live = [
+                ...(messageIds.length > 0 ? [count(messageIds.length, "message")] : []),
+                ...(toolIds.length > 0 ? [count(toolIds.length, "tool")] : []),
+            ]
+            const blocks = `${count(consolidatedBlocks, "earlier block")} consolidated`
+            message += `\n→ Items: ${live.length > 0 ? `${live.join(" and ")} queued; ${blocks}` : blocks}`
         }
         if (preservedCount > 0) {
             message += `; ${preservedCount} ${preservedCount === 1 ? "tool" : "tools"} preserved`

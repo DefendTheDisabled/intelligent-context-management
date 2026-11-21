@@ -1106,22 +1106,33 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             const staged = stageOperation(state, stagedInput)
             policyView.retainQueueBasis()
             // The user-only receipt counts what this operation takes out of the model's view, the
-            // basis its token figure already has (`computeLiveRemoved`). A message an earlier block
-            // already folded is out of view and is counted as that block; a tool counts when its
-            // message is in view. The blocks are `injected.consumedBlockIds`, carried and replaced:
-            // after `validateSummaryPlaceholders` that is exactly the range's in-range blocks. The
-            // agent-facing result below keeps counting the span until the next model-visible cut.
+            // basis its token figure already has (`computeLiveRemoved`). The view is this read's
+            // presentation (`policyView.messages`): a message counts when it is presented, a tool
+            // call when a presented message still holds its part, so a part an earlier compress
+            // dropped from a message it kept is not counted again; a stub stays countable. A message
+            // an earlier block folded is counted as that block. Without a presented view (a kernel
+            // fixture) the snapshot's omission set stands in, by message. The blocks are
+            // `injected.consumedBlockIds`, carried and replaced: after `validateSummaryPlaceholders`
+            // that is exactly the range's in-range blocks. The agent-facing result below keeps
+            // counting the span until the next model-visible cut.
+            const presented = policyView.messages
+            const presentedMessageIds = presented && new Set(presented.map((message) => message.info.id))
+            const presentedCallIds = presented && new Set(presented.flatMap((message) =>
+                (Array.isArray(message.parts) ? message.parts : []).flatMap((part) =>
+                    part.type === "tool" && part.callID ? [part.callID] : [])))
             const inView = (messageId: string): boolean => {
+                if (presentedMessageIds) return presentedMessageIds.has(messageId)
                 const message = indexedMessage(messageId)
                 return message === undefined || !isMessageOutsideModelView(state, message, compressionOmittedMessageIds)
             }
             const receiptMessageIds = manageableMessageIds.filter(inView)
             const toolInView = (callId: string): boolean => {
+                if (presentedCallIds) return presentedCallIds.has(callId)
                 const parent = rawIndexForStageGuards.toolsByCallId.get(callId)?.parentMessageId
                 return parent === undefined || inView(parent)
             }
             const receiptToolIds = manageableToolIds.filter(toolInView)
-            // A configured tool-name hold can match outputs an earlier block already folded.
+            // A configured tool-name hold can match outputs an earlier compress already removed.
             const receiptPreservedCount = [...protectedToolIds].filter(toolInView).length
             const consolidatedBlocks = new Set(injected.consumedBlockIds).size
             logger.debug("Operation staged", {

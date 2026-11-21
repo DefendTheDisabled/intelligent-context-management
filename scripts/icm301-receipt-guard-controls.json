@@ -22,6 +22,17 @@
     "expect": "killed"
   },
   {
+    "id": "RC-tool-counted-by-parent-only",
+    "file": "lib/tools/compress.ts",
+    "from": "                if (presentedCallIds) return presentedCallIds.has(callId)",
+    "to": "                if (presentedCallIds && false) return presentedCallIds.has(callId)",
+    "tests": [
+      "tests/host-v2-receipt-counts.test.ts"
+    ],
+    "pattern": "kept but whose other part",
+    "expect": "killed"
+  },
+  {
     "id": "RC-block-count-dropped",
     "file": "lib/tools/compress.ts",
     "from": "            const consolidatedBlocks = new Set(injected.consumedBlockIds).size",
@@ -35,8 +46,8 @@
   {
     "id": "RC-items-blocks-clause-dropped",
     "file": "lib/ui/notification.ts",
-    "from": "            if (consolidatedBlocks > 0) {",
-    "to": "            if (false) {",
+    "from": "        if (consolidatedBlocks === 0) {",
+    "to": "        if (true) {",
     "tests": [
       "tests/host-v2-receipt-counts.test.ts"
     ],
