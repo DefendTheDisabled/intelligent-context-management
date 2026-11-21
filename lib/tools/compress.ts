@@ -1105,6 +1105,25 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             }
             const staged = stageOperation(state, stagedInput)
             policyView.retainQueueBasis()
+            // The user-only receipt counts what this operation takes out of the model's view, the
+            // basis its token figure already has (`computeLiveRemoved`). A message an earlier block
+            // already folded is out of view and is counted as that block; a tool counts when its
+            // message is in view. The blocks are `injected.consumedBlockIds`, carried and replaced:
+            // after `validateSummaryPlaceholders` that is exactly the range's in-range blocks. The
+            // agent-facing result below keeps counting the span until the next model-visible cut.
+            const inView = (messageId: string): boolean => {
+                const message = indexedMessage(messageId)
+                return message === undefined || !isMessageOutsideModelView(state, message, compressionOmittedMessageIds)
+            }
+            const receiptMessageIds = manageableMessageIds.filter(inView)
+            const toolInView = (callId: string): boolean => {
+                const parent = rawIndexForStageGuards.toolsByCallId.get(callId)?.parentMessageId
+                return parent === undefined || inView(parent)
+            }
+            const receiptToolIds = manageableToolIds.filter(toolInView)
+            // A configured tool-name hold can match outputs an earlier block already folded.
+            const receiptPreservedCount = [...protectedToolIds].filter(toolInView).length
+            const consolidatedBlocks = new Set(injected.consumedBlockIds).size
             logger.debug("Operation staged", {
                 tool: "compress",
                 seq: staged.operation.seq,
@@ -1112,6 +1131,9 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 tools: manageableToolIds.length,
                 plannedTokens: plannedDelta,
                 siblingEstimate: stagedInput.siblingEstimate,
+                inViewMessages: receiptMessageIds.length,
+                inViewTools: receiptToolIds.length,
+                consolidatedBlocks,
             })
 
             // §5.3 row 1 — staging revises the plan. Compiled against `rawMessages`, the same
@@ -1140,17 +1162,18 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 ctx.config,
                 state,
                 sessionId,
-                manageableToolIds,
-                manageableMessageIds,
+                receiptToolIds,
+                receiptMessageIds,
                 compressArgs.topic,
                 injected.expandedSummary,
                 rawStartResult,
                 rawEndResult,
                 rawMessages.length,
                 newSummaryTokens,
-                protectedToolIds.size,
+                receiptPreservedCount,
                 liveRemoved,
                 currentParams,
+                consolidatedBlocks,
             )
 
             state.contextAwareness.lastManagementTimestamp = Date.now()
