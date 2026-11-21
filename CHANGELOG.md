@@ -26,7 +26,7 @@ shell's PATH no longer repeats ICM's command folder.
   inherited ICM's command folder in its PATH, and each new shell added it again. ICM now removes its own
   folder from the inherited PATH before putting it first. Every other entry keeps its place, empty entries
   included. An entry counts as ICM's folder only when it is spelled the same apart from trailing slashes
-  and, on Windows, surrounding quotes, slash direction and ASCII letter case.
+  and, on Windows, surrounding quotes, slash direction and the drive letter's case.
 
 ## [3.0.0] — not yet released
 

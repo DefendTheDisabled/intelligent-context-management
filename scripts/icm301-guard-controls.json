@@ -143,28 +143,6 @@
     "expect": "killed"
   },
   {
-    "id": "ICM301-SHIM-windows-case-sensitive",
-    "file": "lib/host/v2/shell.ts",
-    "from": "            value = value.replace(/\\//g, \"\\\\\").replace(/[A-Z]/g, (letter) => letter.toLowerCase())",
-    "to": "            value = value.replace(/\\//g, \"\\\\\")",
-    "tests": [
-      "tests/icm301-maintenance.test.ts"
-    ],
-    "pattern": "shell: an inherited",
-    "expect": "killed"
-  },
-  {
-    "id": "ICM301-SHIM-unicode-fold",
-    "file": "lib/host/v2/shell.ts",
-    "from": "            value = value.replace(/\\//g, \"\\\\\").replace(/[A-Z]/g, (letter) => letter.toLowerCase())",
-    "to": "            value = value.replace(/\\//g, \"\\\\\").toLowerCase()",
-    "tests": [
-      "tests/icm301-maintenance.test.ts"
-    ],
-    "pattern": "Windows keeps distinct",
-    "expect": "killed"
-  },
-  {
     "id": "ICM301-SHIM-windows-trimmed",
     "file": "lib/host/v2/shell.ts",
     "from": "        if (windows) {",
@@ -184,6 +162,39 @@
       "tests/icm301-maintenance.test.ts"
     ],
     "pattern": "real backoff wait",
+    "expect": "killed"
+  },
+  {
+    "id": "ICM301-SHIM-drive-case-sensitive",
+    "file": "lib/host/v2/shell.ts",
+    "from": "            value = value.replace(/\\//g, \"\\\\\").replace(/^[A-Z](?=:)/, (drive) => drive.toLowerCase())",
+    "to": "            value = value.replace(/\\//g, \"\\\\\")",
+    "tests": [
+      "tests/icm301-maintenance.test.ts"
+    ],
+    "pattern": "shell: an inherited",
+    "expect": "killed"
+  },
+  {
+    "id": "ICM301-SHIM-unicode-fold",
+    "file": "lib/host/v2/shell.ts",
+    "from": "            value = value.replace(/\\//g, \"\\\\\").replace(/^[A-Z](?=:)/, (drive) => drive.toLowerCase())",
+    "to": "            value = value.replace(/\\//g, \"\\\\\").toLowerCase()",
+    "tests": [
+      "tests/icm301-maintenance.test.ts"
+    ],
+    "pattern": "Windows keeps distinct",
+    "expect": "killed"
+  },
+  {
+    "id": "ICM301-SHIM-ascii-fold",
+    "file": "lib/host/v2/shell.ts",
+    "from": "            value = value.replace(/\\//g, \"\\\\\").replace(/^[A-Z](?=:)/, (drive) => drive.toLowerCase())",
+    "to": "            value = value.replace(/\\//g, \"\\\\\").replace(/[A-Z]/g, (letter) => letter.toLowerCase())",
+    "tests": [
+      "tests/icm301-maintenance.test.ts"
+    ],
+    "pattern": "Windows keeps distinct",
     "expect": "killed"
   }
 ]

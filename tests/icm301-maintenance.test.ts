@@ -303,8 +303,8 @@ const hooked = (path: string | undefined, shim: string, platform: NodeJS.Platfor
 }
 
 test("3.0.1 shell: an inherited ICM command folder is removed before ICM's is put first; other entries keep their places", () => {
-    assert.deepEqual(entriesWithoutShim("C:\\pkt\\bin;C:\\Windows;c:/PKT/BIN/;\"C:\\pkt\\bin\";C:\\other\\bin", "C:\\pkt\\bin\\", "win32"),
-        ["C:\\Windows", "C:\\other\\bin"])
+    assert.deepEqual(entriesWithoutShim("C:\\pkt\\bin;C:\\Windows;c:/pkt/bin/;\"C:\\pkt\\bin\";C:\\other\\bin", "C:\\pkt\\bin\\", "win32"),
+        ["C:\\Windows", "C:\\other\\bin"], "quotes, either slash, trailing slashes and the drive letter's case")
     assert.deepEqual(entriesWithoutShim("C:\\pkt\\bin2;C:\\pkt\\bin\\sub;D:\\pkt\\bin;;C:\\Windows", "C:\\pkt\\bin\\", "win32"),
         ["C:\\pkt\\bin2", "C:\\pkt\\bin\\sub", "D:\\pkt\\bin", "", "C:\\Windows"], "CONTROL: look-alike folders and empty entries stay")
     assert.deepEqual(entriesWithoutShim("/pkt/bin:/usr/bin:/pkt/bin/:/PKT/bin:/pkt/bin2", "/pkt/bin/", "linux"),
@@ -321,7 +321,7 @@ test("3.0.1 shell: an inherited ICM command folder is removed before ICM's is pu
     assert.equal(hooked("::", "/pkt/bin", "linux"), "/pkt/bin:::", "CONTROL: empty entries stay, as before (3.0.0: shim + ':' + '::')")
 })
 
-test("3.0.1 shell: Windows keeps distinct folders that only whitespace or Unicode case folding would equate with the shim", () => {
+test("3.0.1 shell: Windows keeps distinct folders that only whitespace or folder-name case folding would equate with the shim", () => {
     // No copy of the shim is inherited, so each PATH must be exactly 3.0.0's: the shim, then the original.
     for (const original of [
         "C:\\pkt\\bin\u00a0;C:\\Windows", // a trailing no-break space: a different folder
@@ -329,6 +329,8 @@ test("3.0.1 shell: Windows keeps distinct folders that only whitespace or Unicod
         "C:\\p\u212at\\bin;C:\\Windows", // KELVIN SIGN, which full Unicode lowercasing turns into an ASCII k
         "C:\\pkt\\b\u0130n;C:\\Windows", // LATIN CAPITAL LETTER I WITH DOT ABOVE
         "C:\\pkt\\bin\t;C:\\Windows",
+        "C:\\PKT\\bin;C:\\Windows", // folder-name case: distinct in a case-sensitive NTFS folder
+        "C:\\pkt\\BIN;C:\\Windows",
     ])
         assert.equal(hooked(original, "C:\\pkt\\bin", "win32"), `C:\\pkt\\bin;${original}`, JSON.stringify(original))
 })
