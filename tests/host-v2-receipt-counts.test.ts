@@ -246,6 +246,8 @@ test("note body: only a headline its title states in full is left out", () => {
     assert.equal(receiptTitle(twoSentences), "ICM · compress is a CLI command for agents.", "premise: the title is the first sentence")
     assert.equal(receiptNoteBody(twoSentences), twoSentences, "a headline holding more than the title keeps its whole text")
     assert.equal(receiptNoteBody("▣ ICM | Queued prune (1 output, ~2.1K planned)\n\n\n▣ Queued prune (1 output)\n→ read"), "▣ Queued prune (1 output)\n→ read")
-    assert.equal(receiptNoteBody("ICM is not managing this session now; no runtime state is available."), "")
+    const ownTitle = "ICM is not managing this session now; no runtime state is available."
+    assert.equal(receiptTitle(ownTitle), ownTitle, "premise: a sentence naming ICM is its own title")
+    assert.equal(receiptNoteBody(ownTitle), ownTitle, "a text that is its own title keeps its text (one row, nothing to expand)")
     assert.equal(receiptNoteBody("\n▣ ICM | X"), "\n▣ ICM | X", "a text that does not open on its headline keeps its whole text")
 })

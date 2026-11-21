@@ -420,11 +420,12 @@ export function receiptTitle(text: string): string {
 
 /** A note's body under a title `receiptTitle` drew from it. The chat row shows the title above the
  * body, so a first line the title states in full is left out with the blank lines after it. A
- * frame-led report, or a headline holding more than the title's one sentence, keeps its whole text.
- * The chat and toast channels are unchanged: there the text is the whole receipt. */
+ * frame-led report, a headline holding more than the title's one sentence, and a text that is its
+ * own title (one row, nothing to expand) keep their whole text. The chat and toast channels are
+ * unchanged: there the text is the whole receipt. */
 export function receiptNoteBody(text: string): string {
     const lines = text.split("\n")
-    if (/[\u2500-\u257F]/.test(lines[0])) return text
+    if (/[\u2500-\u257F]/.test(lines[0]) || receiptTitle(text) === text.trim()) return text
     const headline = lines[0].replace(/^\s*▣\s*/, "").trim()
     const tagged = /^(?:ICM \||\[ICM\]) /.exec(headline)
     const sentence = tagged ? headline.slice(tagged[0].length) : headline
