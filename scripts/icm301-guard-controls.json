@@ -99,17 +99,6 @@
     "expect": "killed"
   },
   {
-    "id": "ICM301-SHIM-windows-case-sensitive",
-    "file": "lib/host/v2/shell.ts",
-    "from": "            value = value.replace(/\\//g, \"\\\\\").toLowerCase()",
-    "to": "            value = value.replace(/\\//g, \"\\\\\")",
-    "tests": [
-      "tests/icm301-maintenance.test.ts"
-    ],
-    "pattern": "shell: an inherited",
-    "expect": "killed"
-  },
-  {
     "id": "ICM301-SHIM-prefix-match",
     "file": "lib/host/v2/shell.ts",
     "from": "    return own ? entries.filter((entry) => canonical(entry) !== own) : entries",
@@ -151,6 +140,50 @@
       "tests/icm301-maintenance.test.ts"
     ],
     "pattern": "shell: an inherited",
+    "expect": "killed"
+  },
+  {
+    "id": "ICM301-SHIM-windows-case-sensitive",
+    "file": "lib/host/v2/shell.ts",
+    "from": "            value = value.replace(/\\//g, \"\\\\\").replace(/[A-Z]/g, (letter) => letter.toLowerCase())",
+    "to": "            value = value.replace(/\\//g, \"\\\\\")",
+    "tests": [
+      "tests/icm301-maintenance.test.ts"
+    ],
+    "pattern": "shell: an inherited",
+    "expect": "killed"
+  },
+  {
+    "id": "ICM301-SHIM-unicode-fold",
+    "file": "lib/host/v2/shell.ts",
+    "from": "            value = value.replace(/\\//g, \"\\\\\").replace(/[A-Z]/g, (letter) => letter.toLowerCase())",
+    "to": "            value = value.replace(/\\//g, \"\\\\\").toLowerCase()",
+    "tests": [
+      "tests/icm301-maintenance.test.ts"
+    ],
+    "pattern": "Windows keeps distinct",
+    "expect": "killed"
+  },
+  {
+    "id": "ICM301-SHIM-windows-trimmed",
+    "file": "lib/host/v2/shell.ts",
+    "from": "        if (windows) {",
+    "to": "        if (windows) { value = value.trimEnd()",
+    "tests": [
+      "tests/icm301-maintenance.test.ts"
+    ],
+    "pattern": "Windows keeps distinct",
+    "expect": "killed"
+  },
+  {
+    "id": "ICM301-TUI-delay-timer-not-cleared",
+    "file": "lib/host/tui-events.ts",
+    "from": "            clearTimeout(timer)",
+    "to": "            void timer",
+    "tests": [
+      "tests/icm301-maintenance.test.ts"
+    ],
+    "pattern": "real backoff wait",
     "expect": "killed"
   }
 ]

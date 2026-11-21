@@ -242,16 +242,31 @@ test("3.0.1 TUI: resubscription backoff is 1 s doubling to 15 s, back to 1 s onc
     assert.equal(one.calls.subscribe, 2, "six refused attempts, then two subscriptions")
 })
 
-test("3.0.1 TUI: the real backoff wait ends at once on dispose; without dispose it ends only at its time", async (t) => {
+test("3.0.1 TUI: the real backoff wait ends at once on dispose, clearing its timer; without dispose it ends only at its time", async (t) => {
     mockTime(t)
+    // Record the (mocked) timer each wait sets and the timers cleared.
+    const set = globalThis.setTimeout, clear = globalThis.clearTimeout
+    const timers: unknown[] = [], cleared: unknown[] = []
+    globalThis.setTimeout = ((...args: Parameters<typeof setTimeout>) => {
+        const timer = set(...args)
+        timers.push(timer)
+        return timer
+    }) as typeof setTimeout
+    globalThis.clearTimeout = ((timer: Parameters<typeof clearTimeout>[0]) => {
+        cleared.push(timer)
+        return clear(timer)
+    }) as typeof clearTimeout
+    t.after(() => { globalThis.setTimeout = set; globalThis.clearTimeout = clear })
     const stop = new AbortController()
     let ended = false
     void resubscribeDelay(RESUBSCRIBE_MAX_MS, stop.signal).then(() => { ended = true })
     await flush()
     assert.equal(ended, false)
+    assert.equal(timers.length, 1, "PREMISE: the wait set one timer")
     stop.abort()
     await flush()
     assert.equal(ended, true, "dispose ends the wait without its timer")
+    assert.equal(cleared.length === 1 && cleared[0] === timers[0], true, "dispose clears the wait's timer")
     const control = new AbortController()
     let timed = false
     void resubscribeDelay(RESUBSCRIBE_INITIAL_MS, control.signal).then(() => { timed = true })
@@ -288,7 +303,7 @@ const hooked = (path: string | undefined, shim: string, platform: NodeJS.Platfor
 }
 
 test("3.0.1 shell: an inherited ICM command folder is removed before ICM's is put first; other entries keep their places", () => {
-    assert.deepEqual(entriesWithoutShim("C:\\pkt\\bin;C:\\Windows;c:/PKT/BIN/;\"C:\\pkt\\bin\";C:\\pkt\\bin  ;C:\\other\\bin", "C:\\pkt\\bin\\", "win32"),
+    assert.deepEqual(entriesWithoutShim("C:\\pkt\\bin;C:\\Windows;c:/PKT/BIN/;\"C:\\pkt\\bin\";C:\\other\\bin", "C:\\pkt\\bin\\", "win32"),
         ["C:\\Windows", "C:\\other\\bin"])
     assert.deepEqual(entriesWithoutShim("C:\\pkt\\bin2;C:\\pkt\\bin\\sub;D:\\pkt\\bin;;C:\\Windows", "C:\\pkt\\bin\\", "win32"),
         ["C:\\pkt\\bin2", "C:\\pkt\\bin\\sub", "D:\\pkt\\bin", "", "C:\\Windows"], "CONTROL: look-alike folders and empty entries stay")
@@ -304,6 +319,18 @@ test("3.0.1 shell: an inherited ICM command folder is removed before ICM's is pu
     assert.equal(hooked(undefined, "/pkt/bin", "linux"), "/pkt/bin", "CONTROL: an unset PATH gets the shim alone, as before")
     assert.equal(hooked("", "/pkt/bin", "linux"), "/pkt/bin", "CONTROL: an empty PATH gets the shim alone, as before")
     assert.equal(hooked("::", "/pkt/bin", "linux"), "/pkt/bin:::", "CONTROL: empty entries stay, as before (3.0.0: shim + ':' + '::')")
+})
+
+test("3.0.1 shell: Windows keeps distinct folders that only whitespace or Unicode case folding would equate with the shim", () => {
+    // No copy of the shim is inherited, so each PATH must be exactly 3.0.0's: the shim, then the original.
+    for (const original of [
+        "C:\\pkt\\bin\u00a0;C:\\Windows", // a trailing no-break space: a different folder
+        "C:\\pkt\\bin  ;C:\\Windows", // trailing ASCII spaces: kept, a missed alias rather than a guess
+        "C:\\p\u212at\\bin;C:\\Windows", // KELVIN SIGN, which full Unicode lowercasing turns into an ASCII k
+        "C:\\pkt\\b\u0130n;C:\\Windows", // LATIN CAPITAL LETTER I WITH DOT ABOVE
+        "C:\\pkt\\bin\t;C:\\Windows",
+    ])
+        assert.equal(hooked(original, "C:\\pkt\\bin", "win32"), `C:\\pkt\\bin;${original}`, JSON.stringify(original))
 })
 
 test("3.0.1 shell: POSIX keeps a distinct name ending in a space and a sole remaining empty (current-directory) entry", () => {

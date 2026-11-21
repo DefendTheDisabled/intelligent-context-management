@@ -12,7 +12,8 @@ development session.
 
 A maintenance release that changes nothing ICM puts in model requests: its request handling is 3.0.0's, and
 its prompts, tool descriptions and schemas, notices, injected text and refusal texts are byte-identical to
-3.0.0's. The one difference an agent can see is the output of `icm-cmd version`, which reports 3.0.1.
+3.0.0's. An agent can see two differences outside model requests: `icm-cmd version` reports 3.0.1, and a
+shell's PATH no longer repeats ICM's command folder.
 
 - **Toasts and command reports follow a reconnected window.** After acf-opencode reconnects a window to a
   restarted or moved service, ICM's toasts and `/icm` report dialogs kept listening to the old service and
@@ -24,7 +25,8 @@ its prompts, tool descriptions and schemas, notices, injected text and refusal t
 - **ICM's command folder is added to a shell's PATH once.** A service started from one of ICM's own shells
   inherited ICM's command folder in its PATH, and each new shell added it again. ICM now removes its own
   folder from the inherited PATH before putting it first. Every other entry keeps its place, empty entries
-  included.
+  included. An entry counts as ICM's folder only when it is spelled the same apart from trailing slashes
+  and, on Windows, surrounding quotes, slash direction and ASCII letter case.
 
 ## [3.0.0] — not yet released
 

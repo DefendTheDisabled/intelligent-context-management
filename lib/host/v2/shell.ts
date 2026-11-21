@@ -123,17 +123,17 @@ export function createShellEnvironment(
 
 /** The entries of `path` other than those naming `shim` itself, in their order; none for an unset or empty `path`.
  * Every other entry is kept exactly, empty ones included (on POSIX an empty entry is the current directory). An entry
- * names the shim when it is equal after removing trailing slashes; on Windows also after removing surrounding quotes
- * and trailing whitespace, comparing case-insensitively with either slash. POSIX names are compared as written. */
+ * names the shim when it is equal after removing trailing slashes; on Windows also after removing surrounding quotes,
+ * with either slash and ASCII letters in either case. Nothing else is folded: whitespace and non-ASCII characters are
+ * compared as written, so a differently spelled copy may stay, but no other folder is removed. */
 export function entriesWithoutShim(path: string | undefined, shim: string, platform: NodeJS.Platform = process.platform): string[] {
     if (!path) return []
     const windows = platform === "win32"
     const canonical = (entry: string) => {
         let value = entry
         if (windows) {
-            value = value.trimEnd()
             if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) value = value.slice(1, -1)
-            value = value.replace(/\//g, "\\").toLowerCase()
+            value = value.replace(/\//g, "\\").replace(/[A-Z]/g, (letter) => letter.toLowerCase())
         }
         return value.replace(windows ? /\\+$/ : /\/+$/, "") || value
     }
