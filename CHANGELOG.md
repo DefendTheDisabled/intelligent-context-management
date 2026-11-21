@@ -27,6 +27,9 @@ shell's PATH no longer repeats ICM's command folder.
   folder from the inherited PATH before putting it first. Every other entry keeps its place, empty entries
   included. An entry counts as ICM's folder only when it is spelled the same apart from trailing slashes
   and, on Windows, surrounding quotes, slash direction and the drive letter's case.
+- **For maintainers: the packet seal tool pins Bun 1.4.4** (`scripts/v2/external-manifest.ts`), the version
+  acf-opencode v2.2.5-acf.1 is built with. Sealing a packet and running its shipped verifier both need that
+  executable; a packet sealed by an earlier build names Bun 1.4.2 and verifies with that one.
 
 ## [3.0.0] — not yet released
 

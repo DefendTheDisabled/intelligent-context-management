@@ -28,7 +28,7 @@ function packet(overrides: Record<string, unknown> = {}, extra: Record<string, s
         const bytes = readFileSync(join(root, path))
         return { path, size: bytes.byteLength, sha256: sha(bytes), gitBlobId: blob(bytes) }
     })
-    const manifest = { schema: "icm-v2-packet-v2", sourceCommit: COMMIT, sourceDirty: false, hostPin: "b".repeat(40), bun: "1.4.2", manifestSelfExcluded: true, files: entries, ...overrides }
+    const manifest = { schema: "icm-v2-packet-v2", sourceCommit: COMMIT, sourceDirty: false, hostPin: "b".repeat(40), bun: "1.4.4", manifestSelfExcluded: true, files: entries, ...overrides }
     writeFileSync(join(root, "MANIFEST.json"), JSON.stringify(manifest, null, 2) + "\n")
     return root
 }
@@ -47,7 +47,7 @@ describe("external manifest (seal and verify)", () => {
             const result = verifyPacket(root, manifest)
             assert.equal(result.files, 4)
             assert.equal(result.hostPin, "b".repeat(40))
-            assert.equal(manifest.runtime.version, "1.4.2")
+            assert.equal(manifest.runtime.version, "1.4.4")
             assert.match(manifest.notes.coTenancy, /No owner-assertion manifest is supplied/)
         } finally { rmSync(root, { recursive: true, force: true }) }
     })
