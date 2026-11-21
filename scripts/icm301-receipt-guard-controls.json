@@ -24,12 +24,23 @@
   {
     "id": "RC-tool-counted-by-parent-only",
     "file": "lib/tools/compress.ts",
-    "from": "                if (presentedCallIds) return presentedCallIds.has(callId)",
-    "to": "                if (presentedCallIds && false) return presentedCallIds.has(callId)",
+    "from": "                if (!presentedById) return parent === undefined || inView(parent)",
+    "to": "                if (true) return parent === undefined || inView(parent)",
     "tests": [
       "tests/host-v2-receipt-counts.test.ts"
     ],
     "pattern": "kept but whose other part",
+    "expect": "killed"
+  },
+  {
+    "id": "RC-presented-frame-counted",
+    "file": "lib/tools/compress.ts",
+    "from": "                return message === undefined || !isMessageOutsideModelView(state, message, compressionOmittedMessageIds)",
+    "to": "                return true",
+    "tests": [
+      "tests/host-v2-m1f-summary.test.ts"
+    ],
+    "pattern": "R73 remaking As",
     "expect": "killed"
   },
   {

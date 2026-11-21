@@ -31,9 +31,9 @@ shell's PATH no longer repeats ICM's command folder.
   receipt counted every message and tool call in its range, including those the blocks had already removed,
   beside a token figure that counts only what is in context. It now counts the messages and tool calls it
   removes from context and names the blocks it consolidates separately, as in `Queued compress (3 messages,
-  1 block, ~1.8K tokens planned)`; a compress whose range holds nothing an earlier compress removed reads as
-  before. An expanded receipt no longer repeats its title as its first line. Agents see nothing different:
-  the compress tool's own result is unchanged.
+  1 block, ~1.8K tokens planned)`. A compress whose range is still wholly in context, consolidating no block,
+  reads as before. An expanded receipt no longer repeats its title as its first line. Agents see nothing
+  different: the compress tool's own result is unchanged.
 - **For maintainers: the packet seal tool pins Bun 1.4.4** (`scripts/v2/external-manifest.ts`), the version
   acf-opencode v2.2.5-acf.1 is built with. Sealing a packet and running its shipped verifier both need that
   executable; a packet sealed by an earlier build names Bun 1.4.2 and verifies with that one.
