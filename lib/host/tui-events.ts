@@ -13,7 +13,8 @@ export interface IcmTuiEvents {
 export const RESUBSCRIBE_INITIAL_MS = 1_000
 export const RESUBSCRIBE_MAX_MS = 15_000
 
-const delay = (ms: number, signal: AbortSignal) =>
+/** The default wait between attempts: resolves after `ms`, or at once when `signal` aborts, clearing its timer. */
+export const resubscribeDelay = (ms: number, signal: AbortSignal) =>
     new Promise<void>((resolve) => {
         if (signal.aborted) return resolve()
         const done = () => {
@@ -37,12 +38,13 @@ export const followsReconnect = (context: object) => {
 }
 
 /** One live subscription to `name` at a time. Each attempt reads `events()` again, so after a managed reconnect it
- * subscribes on the window's new client; an ended or refused subscription retries after the bounded backoff. */
+ * subscribes on the window's new client; an ended or refused subscription retries after the bounded backoff. Events
+ * published while no subscription is live are not replayed: a toast or report sent in that gap is missed. */
 export function followIcmEvent(
     events: () => IcmTuiEvents,
     name: IcmEventName,
     handler: (event: IcmEvent) => void,
-    wait: (ms: number, signal: AbortSignal) => Promise<void> = delay,
+    wait: (ms: number, signal: AbortSignal) => Promise<void> = resubscribeDelay,
 ): () => void {
     const stop = new AbortController()
     void (async () => {

@@ -115,27 +115,29 @@ export function createShellEnvironment(
         const key = paths[0] ?? "PATH"
         const separator = platform === "win32" ? ";" : ":"
         // A service started from one of ICM's own shells inherits this shim already: prepend it once, not again.
-        const prior = withoutShim(event.env[key] ?? "", coordinates.shim, platform)
+        const prior = entriesWithoutShim(event.env[key], coordinates.shim, platform)
         for (const duplicate of paths.slice(1)) delete event.env[duplicate]
-        event.env[key] = coordinates.shim + (prior ? separator + prior : "")
+        event.env[key] = [coordinates.shim, ...prior].join(separator)
     }
 }
 
-/** `path` without the entries naming `shim` itself: compared after removing surrounding quotes and trailing
- * separators, and on Windows case-insensitively with either slash. Every other entry keeps its place. */
-export function withoutShim(path: string, shim: string, platform: NodeJS.Platform = process.platform): string {
+/** The entries of `path` other than those naming `shim` itself, in their order; none for an unset or empty `path`.
+ * Every other entry is kept exactly, empty ones included (on POSIX an empty entry is the current directory). An entry
+ * names the shim when it is equal after removing trailing slashes; on Windows also after removing surrounding quotes
+ * and trailing whitespace, comparing case-insensitively with either slash. POSIX names are compared as written. */
+export function entriesWithoutShim(path: string | undefined, shim: string, platform: NodeJS.Platform = process.platform): string[] {
+    if (!path) return []
     const windows = platform === "win32"
-    const separator = windows ? ";" : ":"
     const canonical = (entry: string) => {
-        let value = entry.trim()
-        if (windows && value.length >= 2 && value.startsWith('"') && value.endsWith('"')) value = value.slice(1, -1)
-        if (windows) value = value.replace(/\//g, "\\").toLowerCase()
-        return value.replace(windows ? /\\+$/ : /\/+$/, "")
+        let value = entry
+        if (windows) {
+            value = value.trimEnd()
+            if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) value = value.slice(1, -1)
+            value = value.replace(/\//g, "\\").toLowerCase()
+        }
+        return value.replace(windows ? /\\+$/ : /\/+$/, "") || value
     }
+    const entries = path.split(windows ? ";" : ":")
     const own = canonical(shim)
-    if (!own || !path) return path
-    return path
-        .split(separator)
-        .filter((entry) => canonical(entry) !== own)
-        .join(separator)
+    return own ? entries.filter((entry) => canonical(entry) !== own) : entries
 }

@@ -265,8 +265,6 @@ export async function createA3Fixture(options: {
         promote?: boolean; reading?: Reading | null; finish?: boolean
         mutate?: (request: Omit<LLMRequest, "messages"> & { messages: Message[] }, sources: Map<Message, any>) => void
         preparedIdentity?: { row?: string; attempt?: number }
-        /** Runs after Core rendered the request and before ICM's context hook (its row capture). */
-        beforeContext?: () => Promise<unknown> | unknown
     } = {}) => {
         if (extra.promote ?? previous !== id) promote()
         previous = id
@@ -285,7 +283,6 @@ export async function createA3Fixture(options: {
                 .map((name) => [name, { description: name, input: { type: "object" as const } }])),
             messages: converted.messages, system: [peer], tail: [] }
         const identities = [...event.messages], before = JSON.stringify(event.messages)
-        await extra.beforeContext?.()
         await hooks.get("context")!(event)
         assert.equal(JSON.stringify(event.messages), before, "ICM does not mutate/re-convert the peer's canonical objects")
         event.messages.forEach((message, index) => assert.equal(message, identities[index]))

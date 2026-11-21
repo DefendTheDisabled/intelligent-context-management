@@ -54,7 +54,6 @@ class RestoreConsumerMiss extends Error { constructor() { super("ICM lifecycle r
 import { storedWithholdingRegion, type WithholdingPublicationFence } from "./withholding"
 import { applyPolicyHistory, enrollColdPolicy, restoreSavedCurrency } from "./lifecycle"
 import { handoverBoundaryOf, readHandoverBoundary, scopeToHandover, scopeHandoverBodies } from "./handover"
-import { IcmV2Superseded } from "./superseded"
 
 export { IcmV2RestoreSelectionRefusal } from "./cold-selection"
 
@@ -650,20 +649,13 @@ export function createIcmV2DriverServices(options: {
     })
 
     /** A row capture's figure precedes every decision it spends: declined behind ICM's own application, the
-     * capture is deferred, not consumed (F4). A figure whose request or presentation moved while it was read
-     * (the session revision passed its accounting facts) is no figure, as a superseded floor quote is no quote:
-     * the row keeps its notice and policy step on the figure-unknown path an unestablished preparation takes. */
+     * capture is deferred, not consumed (F4). */
     const captureFigure = async (event: IcmV2ContextEvent) => {
         try {
             return await kernel.policyFigure(event.sessionID, { messages: event.messages, system: event.system,
                 tools: event.tools } as unknown as LLMRequest)
         } catch (error) {
             if (error instanceof IcmV2ReadinessDeclined && !(error instanceof IcmV2CaptureDeferred)) throw new IcmV2CaptureDeferred(error.message)
-            if (error instanceof IcmV2Superseded) {
-                logger.forSession(event.sessionID).debug("ICM row capture figure superseded; the row proceeds without a figure",
-                    { assistantMessageID: event.assistantMessageID, error: String(error) })
-                return null
-            }
             throw error
         }
     }

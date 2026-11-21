@@ -66,47 +66,91 @@
     "expect": "killed"
   },
   {
-    "id": "ICM301-ROWCAP-superseded-consumes",
-    "file": "lib/host/v2/driver-services.ts",
-    "from": "            if (error instanceof IcmV2Superseded) {",
-    "to": "            if (false) {",
+    "id": "ICM301-TUI-no-subscribe-check",
+    "file": "lib/host/tui-events.ts",
+    "from": "        followsReconnect(context) && typeof first.subscribe === \"function\"",
+    "to": "        followsReconnect(context)",
     "tests": [
       "tests/icm301-maintenance.test.ts"
     ],
-    "pattern": "row capture",
+    "pattern": "lack subscribe",
+    "expect": "killed"
+  },
+  {
+    "id": "ICM301-TUI-delay-ignores-abort",
+    "file": "lib/host/tui-events.ts",
+    "from": "        signal.addEventListener(\"abort\", done, { once: true })",
+    "to": "        void 0",
+    "tests": [
+      "tests/icm301-maintenance.test.ts"
+    ],
+    "pattern": "real backoff wait",
     "expect": "killed"
   },
   {
     "id": "ICM301-SHIM-not-removed",
     "file": "lib/host/v2/shell.ts",
-    "from": "        const prior = withoutShim(event.env[key] ?? \"\", coordinates.shim, platform)",
-    "to": "        const prior = event.env[key] ?? \"\"",
+    "from": "        const prior = entriesWithoutShim(event.env[key], coordinates.shim, platform)",
+    "to": "        const prior = event.env[key] ? event.env[key]!.split(separator) : []",
     "tests": [
       "tests/icm301-maintenance.test.ts"
     ],
-    "pattern": "shell",
+    "pattern": "shell: an inherited",
     "expect": "killed"
   },
   {
     "id": "ICM301-SHIM-windows-case-sensitive",
     "file": "lib/host/v2/shell.ts",
-    "from": "        if (windows) value = value.replace(/\\//g, \"\\\\\").toLowerCase()",
-    "to": "        if (windows) value = value.replace(/\\//g, \"\\\\\")",
+    "from": "            value = value.replace(/\\//g, \"\\\\\").toLowerCase()",
+    "to": "            value = value.replace(/\\//g, \"\\\\\")",
     "tests": [
       "tests/icm301-maintenance.test.ts"
     ],
-    "pattern": "shell",
+    "pattern": "shell: an inherited",
     "expect": "killed"
   },
   {
     "id": "ICM301-SHIM-prefix-match",
     "file": "lib/host/v2/shell.ts",
-    "from": "        .filter((entry) => canonical(entry) !== own)",
-    "to": "        .filter((entry) => !canonical(entry).startsWith(own))",
+    "from": "    return own ? entries.filter((entry) => canonical(entry) !== own) : entries",
+    "to": "    return own ? entries.filter((entry) => !canonical(entry).startsWith(own)) : entries",
     "tests": [
       "tests/icm301-maintenance.test.ts"
     ],
-    "pattern": "shell",
+    "pattern": "shell: an inherited",
+    "expect": "killed"
+  },
+  {
+    "id": "ICM301-SHIM-posix-trimmed",
+    "file": "lib/host/v2/shell.ts",
+    "from": "        let value = entry",
+    "to": "        let value = entry.trim()",
+    "tests": [
+      "tests/icm301-maintenance.test.ts"
+    ],
+    "pattern": "POSIX keeps",
+    "expect": "killed"
+  },
+  {
+    "id": "ICM301-SHIM-empty-dropped",
+    "file": "lib/host/v2/shell.ts",
+    "from": "    return own ? entries.filter((entry) => canonical(entry) !== own) : entries",
+    "to": "    return own ? entries.filter((entry) => entry !== \"\" && canonical(entry) !== own) : entries",
+    "tests": [
+      "tests/icm301-maintenance.test.ts"
+    ],
+    "pattern": "POSIX keeps",
+    "expect": "killed"
+  },
+  {
+    "id": "ICM301-SHIM-unset-gets-separator",
+    "file": "lib/host/v2/shell.ts",
+    "from": "    if (!path) return []",
+    "to": "    if (!path) return [\"\"]",
+    "tests": [
+      "tests/icm301-maintenance.test.ts"
+    ],
+    "pattern": "shell: an inherited",
     "expect": "killed"
   }
 ]
