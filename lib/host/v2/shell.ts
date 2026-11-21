@@ -113,9 +113,29 @@ export function createShellEnvironment(
                 ? Object.keys(event.env).filter((key) => key.toLowerCase() === "path")
                 : Object.keys(event.env).filter((key) => key === "PATH")
         const key = paths[0] ?? "PATH"
-        const prior = event.env[key] ?? ""
-        for (const duplicate of paths.slice(1)) delete event.env[duplicate]
         const separator = platform === "win32" ? ";" : ":"
+        // A service started from one of ICM's own shells inherits this shim already: prepend it once, not again.
+        const prior = withoutShim(event.env[key] ?? "", coordinates.shim, platform)
+        for (const duplicate of paths.slice(1)) delete event.env[duplicate]
         event.env[key] = coordinates.shim + (prior ? separator + prior : "")
     }
+}
+
+/** `path` without the entries naming `shim` itself: compared after removing surrounding quotes and trailing
+ * separators, and on Windows case-insensitively with either slash. Every other entry keeps its place. */
+export function withoutShim(path: string, shim: string, platform: NodeJS.Platform = process.platform): string {
+    const windows = platform === "win32"
+    const separator = windows ? ";" : ":"
+    const canonical = (entry: string) => {
+        let value = entry.trim()
+        if (windows && value.length >= 2 && value.startsWith('"') && value.endsWith('"')) value = value.slice(1, -1)
+        if (windows) value = value.replace(/\//g, "\\").toLowerCase()
+        return value.replace(windows ? /\\+$/ : /\/+$/, "")
+    }
+    const own = canonical(shim)
+    if (!own || !path) return path
+    return path
+        .split(separator)
+        .filter((entry) => canonical(entry) !== own)
+        .join(separator)
 }

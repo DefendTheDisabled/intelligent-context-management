@@ -8,7 +8,27 @@ development session.
 
 ---
 
-## [3.0.0] — not yet released
+## [3.0.1] - not yet released
+
+A maintenance release. Nothing the model sees changes: prompts, tool descriptions and schemas, notices,
+injected text and refusal texts are byte-identical to 3.0.0.
+
+- **Toasts and command reports follow a reconnected window.** After acf-opencode reconnects a window to a
+  restarted or moved service, ICM's toasts and `/icm` report dialogs kept listening to the old service and
+  stopped appearing in that window until it was reopened. ICM now subscribes again on the window's current
+  client when its subscription ends, retrying after 1 second and doubling to at most 15 seconds. This needs
+  an acf-opencode build whose TUI plugin context gives the window's current client (V2-85); on an earlier
+  build ICM subscribes once, as 3.0.0 did.
+- **A row capture whose figure was overtaken keeps its row.** When the session revision moved past the
+  request's accounting facts before ICM priced the request (seen when a provider rejects requests while
+  ICM's records change), ICM logged `ICM row capture failed; row consumed` and that request lost its ICM
+  notice and policy step. It now proceeds without a figure, as when a preparation is not yet established,
+  matching how the floor treats an overtaken quote.
+- **ICM's command folder is added to a shell's PATH once.** A service started from one of ICM's own shells
+  inherited ICM's command folder in its PATH, and each new shell added it again. ICM now removes its own
+  folder from the inherited PATH before putting it first. Other entries keep their places.
+
+## [3.0.0] - not yet released
 
 The first public release: ICM 3.x for OpenCode 2.x, running on
 [acf-opencode](https://github.com/DefendTheDisabled/acf-opencode).
