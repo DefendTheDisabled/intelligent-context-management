@@ -8,6 +8,26 @@ development session.
 
 ---
 
+## [3.0.1] — not yet released
+
+A maintenance release that changes nothing ICM puts in model requests: its request handling is 3.0.0's, and
+its prompts, tool descriptions and schemas, notices, injected text and refusal texts are byte-identical to
+3.0.0's. An agent can see two differences outside model requests: `icm-cmd version` reports 3.0.1, and a
+shell's PATH no longer repeats ICM's command folder.
+
+- **Toasts and command reports follow a reconnected window.** After acf-opencode reconnects a window to a
+  restarted or moved service, ICM's toasts and `/icm` report dialogs kept listening to the old service and
+  stopped appearing in that window until it was reopened. ICM now subscribes again on the window's current
+  client when its subscription ends, retrying after 1 second and doubling to at most 15 seconds. A toast or
+  report sent while the window is between subscriptions is not shown. This needs an acf-opencode build whose
+  TUI plugin context gives the window's current client (V2-85); on an earlier build ICM subscribes once, as
+  3.0.0 did.
+- **ICM's command folder is added to a shell's PATH once.** A service started from one of ICM's own shells
+  inherited ICM's command folder in its PATH, and each new shell added it again. ICM now removes its own
+  folder from the inherited PATH before putting it first. Every other entry keeps its place, empty entries
+  included. An entry counts as ICM's folder only when it is spelled the same apart from trailing slashes
+  and, on Windows, surrounding quotes, slash direction and the drive letter's case.
+
 ## [3.0.0] — not yet released
 
 The first public release: ICM 3.x for OpenCode 2.x, running on
