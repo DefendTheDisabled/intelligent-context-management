@@ -11,9 +11,9 @@ import { execFileSync } from "node:child_process"
 import { existsSync, lstatSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { isAbsolute, join, relative, resolve } from "node:path"
 
-/** The pinned Bun runtime for sealing: version 1.4.2, identified by the SHA-256 of its Windows x64 executable. */
-export const PACKET_BUN_VERSION = "1.4.2"
-export const PACKET_BUN_SHA256 = "15277C59CCD6C6C20F8DC9716C2B59C1776320D606B6A8658F70BE8799519CA4"
+/** The pinned Bun runtime for sealing: version 1.4.4, identified by the SHA-256 of its Windows x64 executable. */
+export const PACKET_BUN_VERSION = "1.4.4"
+export const PACKET_BUN_SHA256 = "CB1D8E6564E655E49D30CEAD359750A1CBBD12F42651CAA4B62244D7BD93C244"
 /** How the external manifest names that runtime: by version and digest, not by where one machine keeps it. */
 export const PACKET_BUN_EXECUTABLE = `the Bun ${PACKET_BUN_VERSION} executable with SHA-256 ${PACKET_BUN_SHA256}`
 export const EXTERNAL_SCHEMA = "icm-v2-external-manifest-1"
