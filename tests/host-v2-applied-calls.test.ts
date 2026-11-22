@@ -44,6 +44,7 @@ import type { AppliedCallSelectionContext } from "../lib/host/v2/applied-call-po
 import { beginIcmApplication } from "../lib/host/v2/state-commit"
 import { ICM_RECORD_META_VERSION } from "../lib/host/v2/records/meta"
 
+import { v1PresenterOracle, v1PresenterOracleSkip } from "./v1-phase-oracle"
 const logger: any = { info() {}, debug() {}, error() {}, warn() {}, forSession: () => logger }
 // Tests use the current request; production passes Core's pinned project/floor facts.
 const readAppliedCallAccounting = async (
@@ -286,16 +287,13 @@ async function fixture(same = false, unsettled = false, install = true, custom?:
 }
 
 /**
- * The v1 checkout whose presenter T-077 compares against. Canonical v1 by default. Set
- * ICM_V1_PRESENTER_ORACLE to another v1 checkout's root to compare against a presentation change
- * that canonical does not carry yet (CP-ctx-083: agent/icm2-cp083), so this line can merge first.
- * Deliberately not ICM_V1_PHASE_ORACLE: other suites require that one to name the untouched,
- * pinned canonical checkout and fail on any other root.
+ * The v1 checkout whose presenter T-077 compares against: ICM_V1_PRESENTER_ORACLE, a v1 checkout
+ * carrying CP-ctx-083's applied-call presentation (tests/v1-phase-oracle.ts, tests/README.md). There is
+ * no default; unset, T-077 is skipped. Deliberately not ICM_V1_PHASE_ORACLE: that one must name the
+ * untouched pinned checkout, which predates CP-ctx-083.
  */
-const V1_PRESENTER_ORACLE =
-    process.env.ICM_V1_PRESENTER_ORACLE ?? "C:/ai-work/DTD/context-management/intelligent-context-management"
 
-test("T-077 quiescent records equal canonical v1 and unchanged generations write nothing", async () => {
+test("T-077 quiescent records equal canonical v1", { skip: v1PresenterOracleSkip() }, async () => {
     const f = await fixture()
     await f.quiesce()
     assert.equal((await f.shownInput()).targets[0].distillation, APPLIED_DISTILLATION_PLACEHOLDER)
@@ -304,7 +302,7 @@ test("T-077 quiescent records equal canonical v1 and unchanged generations write
     const mapped = mapRows(SESSION, bodies as unknown as StoredRow[], view.rows)
     const history = readRecordGraph(view, mapped)
     const oracle = await import(
-        pathToFileURL(`${V1_PRESENTER_ORACLE}/lib/messages/active-representation.ts`).href
+        pathToFileURL(`${v1PresenterOracle()}/lib/messages/active-representation.ts`).href
     )
     const raw = structuredClone(mapped.messages)
     oracle.applyAppliedCallPlaceholders(
@@ -319,6 +317,14 @@ test("T-077 quiescent records equal canonical v1 and unchanged generations write
             .parts.find((p: any) => p.callID === "call_STAGE123") as any
     ).state.input
     assert.deepEqual(await f.shownInput(), expected)
+})
+
+// The v2-only half of T-077 needs no v1 checkout, so it runs whether or not the oracle is set.
+test("T-077 unchanged generations write nothing", async () => {
+    const f = await fixture()
+    await f.quiesce()
+    assert.equal((await f.shownInput()).targets[0].distillation, APPLIED_DISTILLATION_PLACEHOLDER)
+    const view = await f.view()
     const revision = view.revision
     f.restart()
     await f.quiesce()

@@ -13,6 +13,7 @@ import * as runtime from "@opencode/plugin/promise/acf-context"
 import pin from "../c0-pin.json"
 import { retirementSubcases, type RetirementEvidence } from "./host-v2-retirement-differential"
 
+import { v1OracleSkip } from "./v1-phase-oracle"
 // Core's runtime functions own the rule. Keep ICM's selection and masked-history
 // layer honest against Core's applicable set at every re-pin.
 test("permanent lineage differential: every C0 fixture state matches Core's exported lineage/applies", async (t) => {
@@ -384,7 +385,7 @@ test("marked handover scope rejects a pre-H unlinked record; native checkpoints 
 // compares what is PRESENTED: Core's presentation, the actual readRecordGraph/readPolicyView, and the
 // pinned v1 renderer fed an independently built FLOOR + legacy-unanchored state.
 // Raw owner retirement is NOT a v1 tool operation, and nothing here is a converter or kept-cut claim.
-test("permanent retirement semantic differential: owner-retired units keep applying by stored anchor in ICM, retained v1 and Core", async (t) => {
+test("permanent retirement semantic differential: owner-retired units keep applying by stored anchor in ICM, retained v1 and Core", { skip: v1OracleSkip() }, async (t) => {
     const done: RetirementEvidence[] = []
     for (const subcase of retirementSubcases)
         await t.test(subcase.name, async (subtest) => {

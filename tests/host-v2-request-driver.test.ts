@@ -727,7 +727,9 @@ test("M2b first sight: a ghost source, copied ID or different prepared request c
     await h.driver.hooks.prepared({ ...step.prepared, request: copied })
     assert.equal(h.state.noticeDelivery.checkpoint?.firstResponseID, null)
     await h.driver.hooks.project(step.project)
-    await h.driver.hooks.prepared({ ...step.prepared, request: { ...step.request } })
+    // A different request: its own message list. (A request object over the SAME list is Core's max-tokens refit of
+    // this one, which does credit: see "first sight survives Core's max-tokens refit".)
+    await h.driver.hooks.prepared({ ...step.prepared, request: { ...step.request, messages: [...step.request.messages] } })
     assert.equal(h.state.noticeDelivery.checkpoint?.firstResponseID, null)
     await h.driver.hooks.prepared({ ...step.prepared, attempt: 1 })
     assert.equal(h.state.noticeDelivery.checkpoint?.firstResponseID, null)
@@ -777,6 +779,74 @@ test("M2b prepared snapshot is the final canonical request, never a context-hook
     assert.equal(h.snapshots[0], step.request)
     assert.ok(JSON.stringify(h.snapshots[0]).includes("final definition"))
     assert.ok(JSON.stringify(h.snapshots[0]).includes("later plugin's final contribution"))
+})
+
+/** Core's max-tokens refit (`prepare.ts` `fitted`): a NEW request object over the same messages, handed to `prepared`
+ * when the figure lowers the output limit. ICM 88218dd0 keyed the snapshot capture and the first-sight probe by the
+ * request object, so a refit lost both (the v2 lead's retries: snapshot header figure none, model/limits null). */
+const refit = (request: any) => Object.assign(Object.create(Object.getPrototypeOf(request)), request,
+    { generation: { ...(request.generation ?? {}), maxTokens: 1024 } })
+
+test("anchorfix C: the prepared snapshot keeps project's figure, model, limits and sources across Core's max-tokens refit", async () => {
+    const h = await harness()
+    h.config.snapshots = "all"
+    const step = await h.run("msg_refit", { deferPrepared: true })
+    await h.driver.hooks.project(step.project)
+    const fitted = refit(step.request)
+    assert.notEqual(fitted, step.request)
+    assert.equal(fitted.messages, step.request.messages, "PREMISE: Core's refit shares the message list")
+    await h.driver.hooks.prepared({ ...step.prepared, request: fitted })
+    assert.equal(h.snapshots.length, 1)
+    assert.equal(h.snapshots[0], fitted, "the snapshot is the request Core sends")
+    const capture = h.snapshotCaptures[0]
+    assert.deepEqual(capture.header.figure, { state: "done", projected: 1000, overTrigger: false })
+    assert.equal(capture.facts?.ref.id, h.f.model.id)
+    assert.equal(capture.facts?.ref.providerID, h.f.model.providerID)
+    assert.equal(capture.facts?.apiModelID, h.f.apiModelID)
+    assert.equal(capture.facts?.limits.input, h.f.capacity.input)
+    assert.equal(capture.sources, step.project.sources)
+})
+
+test("anchorfix C: a different preparation over the same message list never takes the capture", async () => {
+    const h = await harness()
+    h.config.snapshots = "all"
+    const step = await h.run("msg_refit", { deferPrepared: true })
+    await h.driver.hooks.project(step.project)
+    await h.driver.hooks.prepared({ ...step.prepared, attempt: 1, request: refit(step.request) })
+    assert.equal(h.snapshots.length, 1)
+    assert.deepEqual(h.snapshotCaptures[0].header.figure, { state: "none" })
+    assert.equal(h.snapshotCaptures[0].facts, null)
+})
+
+test("anchorfix C: notice first sight survives Core's max-tokens refit", async () => {
+    const h = await harness({ checkpoint: true })
+    await h.run("msg_open")
+    const step = await h.run("msg_seen", { deferPrepared: true })
+    assert.equal(h.state.noticeDelivery.checkpoint?.firstResponseID, null)
+    await h.driver.hooks.project(step.project)
+    await h.driver.hooks.prepared({ ...step.prepared, request: refit(step.request) })
+    assert.equal(h.state.noticeDelivery.checkpoint?.firstResponseID, "msg_seen")
+})
+
+test("anchorfix C: a preparation differing only in revision credits no first sight; the matching one still takes its record once", async () => {
+    const h = await harness({ checkpoint: true })
+    h.config.snapshots = "all"
+    await h.run("msg_open")
+    const step = await h.run("msg_seen", { deferPrepared: true })
+    await h.driver.hooks.project(step.project)
+    // Same row, attempt and message list, another revision: not this preparation.
+    await h.driver.hooks.prepared({ ...step.prepared, revision: step.prepared.revision + 1, request: refit(step.request) })
+    assert.equal(h.state.noticeDelivery.checkpoint?.firstResponseID, null, "a revision-only mismatch credits nothing")
+    assert.deepEqual(h.snapshotCaptures.at(-1)!.header.figure, { state: "none" })
+    // Another attempt over the same list, then the matching preparation: the mismatch did not consume the records.
+    await h.driver.hooks.prepared({ ...step.prepared, attempt: 1, request: refit(step.request) })
+    assert.equal(h.state.noticeDelivery.checkpoint?.firstResponseID, null)
+    await h.driver.hooks.prepared({ ...step.prepared, request: refit(step.request) })
+    assert.equal(h.state.noticeDelivery.checkpoint?.firstResponseID, "msg_seen")
+    assert.deepEqual(h.snapshotCaptures.at(-1)!.header.figure, { state: "done", projected: 1000, overTrigger: false })
+    // Taken once: a repeat of the matching prepared finds nothing left.
+    await h.driver.hooks.prepared({ ...step.prepared, request: refit(step.request) })
+    assert.deepEqual(h.snapshotCaptures.at(-1)!.header.figure, { state: "none" })
 })
 
 test("M2b C9: ordinary unchanged rows do not write K8", async () => {

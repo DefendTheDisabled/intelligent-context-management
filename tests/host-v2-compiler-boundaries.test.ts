@@ -1,4 +1,4 @@
-// Owner: Partner-GPT ses_e6e34f7a8ffeOEXm47JkuIUb3u; purpose: M1b compiler QA.
+// Owner: Partner-GPT; purpose: M1b compiler QA.
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { createFake } from "../.c0/packages/core/test/acf/context/fake"

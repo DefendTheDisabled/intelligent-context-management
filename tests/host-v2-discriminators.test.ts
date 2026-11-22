@@ -2,7 +2,7 @@
  * M1b guard QA discriminators. SCRATCH asset, not source. Run from the icm3-m1b worktree:
  *   node --import tsx --import ./tests/xdg-isolate.mjs --test <this file>
  *
- * Owner: Partner-GPT ses_e6e34f7a8ffeOEXm47JkuIUb3u / M1b guard QA.
+ * Owner: Partner-GPT / M1b guard QA.
  * Author: Assistant-Sonnet 2026-10-31T12:33-05:00 (clock-sourced), delegated test follow-on.
  * Edited by: Assistant-Sonnet 2026-10-31T13:01-05:00 - added B2/B4/C2, A6b/A6c/A4(iii,iv), ambiguity/parent/witness/state/order
  *   assertions after an in-memory mutation pass; import specifiers made extensionless so only the prefix needs rewriting.

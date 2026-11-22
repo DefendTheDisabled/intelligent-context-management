@@ -780,7 +780,7 @@ describe("toolbox display helpers", () => {
         const short = "lib/ui/utils.ts"
         assert.equal(truncateMiddle(short, 60), short)
 
-        const longPath = "C:/ai-work/DTD/context-management/intelligent-context-management/lib/ui/notification.ts"
+        const longPath = "C:/projects/opencode-plugins/intelligent-context-management/lib/ui/notification.ts"
         const truncated = truncateMiddle(longPath, 60)
         assert.equal(truncated.length, 60)
         assert.ok(truncated.includes("…"), "middle truncation marker present")

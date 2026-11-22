@@ -183,6 +183,11 @@ export async function sendCompressNotification(
     preservedCount: number,
     removedTokens: number | null,
     params: any,
+    /**
+     * Earlier blocks this compress consolidates. `messageIds` and `toolIds` are then what it takes out
+     * of the model's view, not its raw span: the messages those blocks folded are counted as blocks.
+     */
+    consolidatedBlocks: number = 0,
 ): Promise<boolean> {
     if (config.manageNotification === "off") {
         return false
@@ -192,11 +197,17 @@ export async function sendCompressNotification(
     const plannedTokens =
         removedTokens === null ? summaryTokens : Math.max(0, removedTokens - summaryTokens)
     const itemLabel = `${messageIds.length} ${messageIds.length === 1 ? "message" : "messages"}`
+    const blockLabel = `${consolidatedBlocks} ${consolidatedBlocks === 1 ? "block" : "blocks"}`
+    // A zero part is left out, except the message count of a compress that consolidates no block.
+    const headline = [
+        ...(messageIds.length > 0 || consolidatedBlocks === 0 ? [itemLabel] : []),
+        ...(consolidatedBlocks > 0 ? [blockLabel] : []),
+    ].join(", ")
 
     if (config.manageNotification === "minimal") {
-        message = `▣ ICM | Queued compress (${itemLabel}, ~${formatTokenCount(plannedTokens)} planned)`
+        message = `▣ ICM | Queued compress (${headline}, ~${formatTokenCount(plannedTokens)} planned)`
     } else {
-        message = `▣ ICM | Queued compress (${itemLabel}, ~${formatTokenCount(plannedTokens)} planned)`
+        message = `▣ ICM | Queued compress (${headline}, ~${formatTokenCount(plannedTokens)} planned)`
 
         const progressBar = formatProgressBar(
             totalMessages,
@@ -210,11 +221,22 @@ export async function sendCompressNotification(
                 : `~${formatTokenCount(removedTokens, false)} → ~${formatTokenCount(summaryTokens)}`
         message += `\n\n▣ Queued compress (${headerTokens} planned) ${progressBar}`
         message += `\n→ Topic: ${topic}`
-        message += `\n→ Items: ${messageIds.length} messages`
-        if (toolIds.length > 0) {
-            message += ` and ${toolIds.length} tools queued`
+        if (consolidatedBlocks === 0) {
+            message += `\n→ Items: ${messageIds.length} messages`
+            if (toolIds.length > 0) {
+                message += ` and ${toolIds.length} tools queued`
+            } else {
+                message += ` queued`
+            }
         } else {
-            message += ` queued`
+            // A consolidation names only its nonzero parts, each in its own number.
+            const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`
+            const live = [
+                ...(messageIds.length > 0 ? [count(messageIds.length, "message")] : []),
+                ...(toolIds.length > 0 ? [count(toolIds.length, "tool")] : []),
+            ]
+            const blocks = `${count(consolidatedBlocks, "earlier block")} consolidated`
+            message += `\n→ Items: ${live.length > 0 ? `${live.join(" and ")} queued; ${blocks}` : blocks}`
         }
         if (preservedCount > 0) {
             message += `; ${preservedCount} ${preservedCount === 1 ? "tool" : "tools"} preserved`
@@ -381,7 +403,7 @@ export async function sendExecuteNotification(
     return true
 }
 
-/** A receipt's one-line chat title (Q-AT, SAMS context-management:2719): the first sentence of its
+/** A receipt's one-line chat title (Q-AT): the first sentence of its
  * own headline, about what it holds. Frame lines are skipped; `▣ ICM | X` and `[ICM] X` read
  * `ICM · X`; a sentence that already names ICM stands as written. The body keeps the full text. */
 export function receiptTitle(text: string): string {
@@ -394,6 +416,23 @@ export function receiptTitle(text: string): string {
         return /^ICM\b/.test(line) ? first(line) : `ICM · ${first(line)}`
     }
     return "ICM receipt"
+}
+
+/** A note's body under a title `receiptTitle` drew from it. The chat row shows the title above the
+ * body, so a first line the title states in full is left out with the blank lines after it. A
+ * frame-led report, a headline holding more than the title's one sentence, and a text that is its
+ * own title (one row, nothing to expand) keep their whole text. The chat and toast channels are
+ * unchanged: there the text is the whole receipt. */
+export function receiptNoteBody(text: string): string {
+    const lines = text.split("\n")
+    if (/[\u2500-\u257F]/.test(lines[0]) || receiptTitle(text) === text.trim()) return text
+    const headline = lines[0].replace(/^\s*▣\s*/, "").trim()
+    const tagged = /^(?:ICM \||\[ICM\]) /.exec(headline)
+    const sentence = tagged ? headline.slice(tagged[0].length) : headline
+    if (!/\p{L}/u.test(sentence) || (/^.*?[.!?](?=\s|$)/.exec(sentence)?.[0] ?? sentence) !== sentence) return text
+    let next = 1
+    while (next < lines.length && lines[next].trim() === "") next++
+    return lines.slice(next).join("\n")
 }
 
 export async function sendIgnoredMessage(
@@ -409,7 +448,9 @@ export async function sendIgnoredMessage(
     // titled note: in chat for the operator, never model input. The v1 host has no `note`.
     if (typeof client.session?.note === "function") {
         try {
-            await client.session.note({ sessionID, title: title ?? receiptTitle(text), body: text })
+            await client.session.note(title === undefined
+                ? { sessionID, title: receiptTitle(text), body: receiptNoteBody(text) }
+                : { sessionID, title, body: text })
         } catch (error: any) {
             logger.error("Failed to send notification", { error: error?.message ?? String(error) })
         }

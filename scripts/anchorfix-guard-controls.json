@@ -1,0 +1,321 @@
+[
+  {
+    "id": "AF-anchor-absent-reading-base-plus-whole-view",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "        if (view.anchorIndex < 0) return completeView(change?.state ?? state, view,",
+    "to": "        if (false) return completeView(change?.state ?? state, view,",
+    "tests": [
+      "tests/host-v2-anchor-absent.test.ts"
+    ],
+    "pattern": "content-filter retry is counted whole",
+    "expect": "killed"
+  },
+  {
+    "id": "AF-a3-retry-on-core-conversion-double-counted",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "        if (view.anchorIndex < 0) return completeView(change?.state ?? state, view,",
+    "to": "        if (false) return completeView(change?.state ?? state, view,",
+    "tests": [
+      "tests/host-v2-anchor-absent.test.ts"
+    ],
+    "pattern": "A3, Core's conversion",
+    "expect": "killed"
+  },
+  {
+    "id": "AF-fallback-first-request-double-counted",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "        if (view.anchorIndex < 0) return completeView(change?.state ?? state, view,",
+    "to": "        if (false) return completeView(change?.state ?? state, view,",
+    "tests": [
+      "tests/host-v2-anchor-absent.test.ts"
+    ],
+    "pattern": "fallback model after a refusal",
+    "expect": "killed"
+  },
+  {
+    "id": "AF-anchored-control-counted-whole",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "        if (view.anchorIndex < 0) return completeView(change?.state ?? state, view,",
+    "to": "        if (view.anchorIndex < 0 || true) return completeView(change?.state ?? state, view,",
+    "tests": [
+      "tests/host-v2-anchor-absent.test.ts"
+    ],
+    "pattern": "control: the anchored request",
+    "expect": "killed"
+  },
+  {
+    "id": "AF-anchor-absent-queue-qualified",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "        data.queueQualified = !whole && !absent && !!prep.selected && !!prep.facts.reading",
+    "to": "        data.queueQualified = !whole && !!prep.selected && !!prep.facts.reading",
+    "tests": [
+      "tests/host-v2-anchor-absent.test.ts"
+    ],
+    "pattern": "content-filter retry is counted whole",
+    "expect": "killed"
+  },
+  {
+    "id": "AF-anchor-absent-estimate-takes-live-transaction",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "        const transaction = whole || absent ? undefined : state.overflowBoundEffects.transaction",
+    "to": "        const transaction = whole ? undefined : state.overflowBoundEffects.transaction",
+    "tests": [
+      "tests/host-v2-anchor-absent.test.ts"
+    ],
+    "pattern": "legacy HOLD",
+    "expect": "killed"
+  },
+  {
+    "id": "AF-snapshot-capture-keyed-by-request-object",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "            const captured = captures.get(input.request.messages)",
+    "to": "            const captured = captures.get(input.request)",
+    "tests": [
+      "tests/host-v2-request-driver.test.ts"
+    ],
+    "pattern": "snapshot keeps project's figure",
+    "expect": "killed"
+  },
+  {
+    "id": "AF-first-sight-probe-keyed-by-request-object",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "            const kept = probes.get(input.request.messages)",
+    "to": "            const kept = probes.get(input.request)",
+    "tests": [
+      "tests/host-v2-request-driver.test.ts"
+    ],
+    "pattern": "first sight survives Core's max-tokens refit",
+    "expect": "killed"
+  },
+  {
+    "id": "AF-capture-borrowed-by-another-preparation",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "        kept?.row === input.assistantMessageID && kept.attempt === input.attempt && kept.revision === input.revision",
+    "to": "        !!kept",
+    "tests": [
+      "tests/host-v2-request-driver.test.ts"
+    ],
+    "pattern": "different preparation over the same message list",
+    "expect": "killed"
+  },
+  {
+    "id": "AF-floor-after-figure-whole-recount-against-anchored-before",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "                    if (floor && frame?.counter?.kind === counter.kind && beforeView.anchorIndex >= 0 && afterView.anchorIndex < 0) {",
+    "to": "                    if (false) {",
+    "tests": [
+      "tests/host-v2-floor.test.ts"
+    ],
+    "pattern": "removed R by a change that grows the request",
+    "expect": "killed"
+  },
+  {
+    "id": "AF-floor-removed-R-after-figure-basis",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "                    if (floor && frame?.counter?.kind === counter.kind && beforeView.anchorIndex >= 0 && afterView.anchorIndex < 0) {",
+    "to": "                    if (false) {",
+    "tests": [
+      "tests/host-v2-floor.test.ts"
+    ],
+    "pattern": "removed R: the after-figure stays on the before figure's basis",
+    "expect": "killed"
+  },
+  {
+    "id": "AF-early-figure-reads-tool-map",
+    "file": "lib/host/v2/driver-services.ts",
+    "from": "                tools } as unknown as LLMRequest)",
+    "to": "                tools: event.tools } as unknown as LLMRequest)",
+    "tests": [
+      "tests/host-v2-anchor-absent.test.ts"
+    ],
+    "pattern": "early policy figure",
+    "expect": "killed"
+  },
+  {
+    "id": "AF-anchor-absent-request-counter-stays-bound-P",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "                if (prep.selected && prep.facts.reading && counted.anchorIndex < 0 && !wholeRequests.has(data.counter!))",
+    "to": "                if (false)",
+    "tests": [
+      "tests/host-v2-anchor-absent.test.ts"
+    ],
+    "pattern": "late token quote",
+    "expect": "killed"
+  },
+  {
+    "id": "AF-first-sight-credited-on-revision-mismatch",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "                const sourced = !!probe && !!lifetime?.key && probe.keys.has(lifetime.key)",
+    "to": "                const sourced = !!kept && !!lifetime?.key && kept.keys.has(lifetime.key)",
+    "tests": [
+      "tests/host-v2-request-driver.test.ts"
+    ],
+    "pattern": "differing only in revision",
+    "expect": "killed"
+  },
+  {
+    "id": "AF-mismatched-prepared-consumes-capture",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "            if (record) captures.delete(input.request.messages)",
+    "to": "            captures.delete(input.request.messages)",
+    "tests": [
+      "tests/host-v2-request-driver.test.ts"
+    ],
+    "pattern": "differing only in revision",
+    "expect": "killed"
+  },
+  {
+    "id": "AF-mismatched-prepared-consumes-probe",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "            if (probe) probes.delete(input.request.messages)",
+    "to": "            probes.delete(input.request.messages)",
+    "tests": [
+      "tests/host-v2-request-driver.test.ts"
+    ],
+    "pattern": "differing only in revision",
+    "expect": "killed"
+  },
+  {
+    "id": "AF-floor-after-figure-spends-counts-only-relief",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "                        figure = frame.figure - (admittedPre + guard.postDelta)",
+    "to": "                        figure = frame.figure - priced.relief",
+    "tests": [
+      "tests/host-v2-floor.test.ts"
+    ],
+    "pattern": "admitted relief: contradicted debit",
+    "expect": "killed"
+  },
+  {
+    "id": "AF-floor-unbound-reading-spends-pre-debit",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "                        const admittedPre = cut?.revision === undefined ? Math.min(0, guard.preDelta) : guard.preDelta",
+    "to": "                        const admittedPre = guard.preDelta",
+    "tests": [
+      "tests/host-v2-floor.test.ts"
+    ],
+    "pattern": "admitted relief: unbound reading",
+    "expect": "killed"
+  },
+  {
+    "id": "AF-floor-degraded-before-figure-spent",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "                        if (typeof frame.figure !== \"number\" || !Number.isFinite(frame.figure) || frame.degradation)",
+    "to": "                        if (typeof frame.figure !== \"number\" || !Number.isFinite(frame.figure))",
+    "tests": [
+      "tests/host-v2-floor.test.ts"
+    ],
+    "pattern": "admitted relief: degraded before figure",
+    "expect": "killed"
+  },
+  {
+    "id": "AF-floor-valuation-deferral-settles-as-failure",
+    "file": "lib/host/v2/floor.ts",
+    "from": "            if (!(error instanceof FloorQueueDeferred || error instanceof FloorValuationDeferred)) failure = { error: String(error), scope }",
+    "to": "            if (!(error instanceof FloorQueueDeferred)) failure = { error: String(error), scope }",
+    "tests": [
+      "tests/host-v2-floor.test.ts"
+    ],
+    "pattern": "admitted relief: degraded before figure",
+    "expect": "killed"
+  },
+  {
+    "id": "AF-B-render-view-not-pending-labels",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "            reasoning: slot.accounting?.reasoning, model, pendingLabels: !transport && template?.emit === true,",
+    "to": "            reasoning: slot.accounting?.reasoning, model, pendingLabels: false,",
+    "tests": [
+      "tests/host-v2-reasoning-anchor.test.ts"
+    ],
+    "pattern": "^B: labels on",
+    "expect": "killed"
+  },
+  {
+    "id": "AF-B-transport-view-assumes-pending-labels",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "            reasoning: slot.accounting?.reasoning, model, pendingLabels: !transport && template?.emit === true,",
+    "to": "            reasoning: slot.accounting?.reasoning, model, pendingLabels: template?.emit === true,",
+    "tests": [
+      "tests/host-v2-reasoning-anchor.test.ts"
+    ],
+    "pattern": "anchors only on what it carries",
+    "expect": "killed"
+  },
+  {
+    "id": "AF-B-pending-labels-ignore-emit",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "            reasoning: slot.accounting?.reasoning, model, pendingLabels: !transport && template?.emit === true,",
+    "to": "            reasoning: slot.accounting?.reasoning, model, pendingLabels: !transport,",
+    "tests": [
+      "tests/host-v2-reasoning-anchor.test.ts"
+    ],
+    "pattern": "^labels off: a reasoning-only reading",
+    "expect": "killed"
+  },
+  {
+    "id": "AF-B-labelled-reading-not-anchored",
+    "file": "lib/host/v2/canonical-counting.ts",
+    "from": "    const anchor = canonicalAnchor >= 0 && readingUnit && (labelled || readingUnit.parts.some((part) =>",
+    "to": "    const anchor = canonicalAnchor >= 0 && readingUnit && (false || readingUnit.parts.some((part) =>",
+    "tests": [
+      "tests/host-v2-reasoning-anchor.test.ts"
+    ],
+    "pattern": "^B \\(A3\\)",
+    "expect": "killed"
+  },
+  {
+    "id": "AF-B-terminal-placeholder-anchors",
+    "file": "lib/host/v2/canonical-counting.ts",
+    "from": "        (original?.content.length !== 0 ||",
+    "to": "        (true ||",
+    "tests": [
+      "tests/host-v2-reasoning-anchor.test.ts"
+    ],
+    "pattern": "placeholder with nothing after it",
+    "expect": "killed"
+  },
+  {
+    "id": "AF-B-placeholder-never-labelled",
+    "file": "lib/host/v2/canonical-counting.ts",
+    "from": "        request.messages.slice(readingIndex + 1).some((message) => message.role !== \"assistant\" || message.content.length > 0))",
+    "to": "        false)",
+    "tests": [
+      "tests/host-v2-reasoning-anchor.test.ts"
+    ],
+    "pattern": "converted to Core's empty placeholder",
+    "expect": "killed"
+  },
+  {
+    "id": "AF-B-early-figure-omits-icm-system",
+    "file": "lib/host/v2/driver-services.ts",
+    "from": "            const system = icmSystem === undefined ? event.system : [...event.system, { type: \"text\", text: icmSystem }]",
+    "to": "            const system = event.system",
+    "tests": [
+      "tests/host-v2-reasoning-anchor.test.ts"
+    ],
+    "pattern": "^labels off \\(A3\\)",
+    "expect": "killed"
+  },
+  {
+    "id": "AF-B-reconcile-drops-icm-system",
+    "file": "lib/host/v2/assembly.ts",
+    "from": "            row ? (row.observed ??= await observation.observe(event, entry, row)) : await observation.observe(event, entry), icmSystem(entry)),",
+    "to": "            row ? (row.observed ??= await observation.observe(event, entry, row)) : await observation.observe(event, entry)),",
+    "tests": [
+      "tests/host-v2-reasoning-anchor.test.ts"
+    ],
+    "pattern": "^labels off \\(A3\\)",
+    "expect": "killed"
+  },
+  {
+    "id": "AF-B-recovery-notice-recipient-ignored",
+    "file": "lib/host/v2/canonical-counting.ts",
+    "from": "    const labelled = !!options.pendingLabels && !!readingUnit && !(following?.role === \"user\" && following.id === undefined) &&",
+    "to": "    const labelled = !!options.pendingLabels && !!readingUnit &&",
+    "tests": [
+      "tests/host-v2-reasoning-anchor.test.ts"
+    ],
+    "pattern": "recovery notice from the same reply",
+    "expect": "killed"
+  }
+]

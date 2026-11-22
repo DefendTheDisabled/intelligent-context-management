@@ -1,6 +1,7 @@
 // Geometry of a post-setup DB: shown/omitted rows, omitted bytes, omitted intervals, replaced outputs.
 import { Database } from "bun:sqlite"
 const db = new Database(process.argv[2], { readonly: true })
+process.on("exit", () => db.close(true))
 const sessions = db.query("SELECT session_id FROM _acf_context_session").all().map((r: any) => r.session_id)
 const out: any[] = []
 for (const sid of sessions) {

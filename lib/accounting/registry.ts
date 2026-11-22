@@ -195,11 +195,12 @@ export const DEFAULT_PROFILE_REGISTRATIONS: readonly OrdinaryCounterProfileRegis
             loadSync: loadO200kBodyCounterSync,
         }),
         // CP-ctx-058 B-L1 — Gemma-4 on the compact WASM core: a THIRD engine kind, on its own
-        // dependency. Registered but routed by nothing, exactly as `selectedCtokV5Opus` is: the
-        // profile is packaged and conformant, while `google/antigravity-gemini-3.8-flash-high`
-        // stays on the declared fallback until B-L6 establishes hosted parity. The only mapping
-        // evidence covers gemini-3.1, not the 3.8 route in use, and offline conformance
-        // establishes the RULE rather than what a host serves.
+        // dependency. It landed registered but routed by nothing, because its only mapping evidence
+        // covered gemini-3.1, not the 3.8 route in use, and offline conformance establishes the
+        // RULE rather than what a host serves. Since B-L6 (2026-09-19)
+        // `google/antigravity-gemini-3.8-flash-high` selects it as `exact` on hosted-parity
+        // evidence. First-party Gemini routes and Gemini 4 have no registration and stay on the
+        // declared fallback.
         //
         // It also completes the failure-isolation matrix for real: three engine kinds now sit on
         // three dependencies, so a corrupt packed table can disable this profile alone while both
@@ -215,10 +216,12 @@ export const DEFAULT_PROFILE_REGISTRATIONS: readonly OrdinaryCounterProfileRegis
         // header. Two vocabularies on one engine is also what makes the sharing claim testable —
         // one compiled module, two bound instances.
         //
-        // Routed by nothing, and for a DIFFERENT reason than Gemma's. Gemma has mapping evidence
-        // that covers the wrong version (gemini-3.1, not the 3.8 route in use); DeepSeek has none at
-        // all — whether the `opencode-go` proxy serves the open-weight tokenizer is unestablished.
-        // Offline conformance matches the RULE, never what a host serves. B-L6 settles both.
+        // It landed routed by nothing, for a DIFFERENT reason than Gemma's: Gemma had mapping
+        // evidence for the wrong version, while DeepSeek had none at all, so whether the
+        // `opencode-go` proxy serves the open-weight tokenizer was unestablished. Offline
+        // conformance matches the RULE, never what a host serves. Since B-L6 (2026-09-19)
+        // `opencode-go/deepseek-v4-pro` and `opencode-go/deepseek-v4.1-flash` select it as `exact`,
+        // each on its own hosted-parity evidence.
         Object.freeze({
             descriptor: DEEPSEEK_V4_PRO_COMPACT_DESCRIPTOR,
             load: loadDeepseekV4ProCompactCounter,
@@ -229,11 +232,13 @@ export const DEFAULT_PROFILE_REGISTRATIONS: readonly OrdinaryCounterProfileRegis
         // bit and an appended table section rather than a second binary or a format version bump.
         // Three vocabularies on one compiled module is now the sharing claim's strongest form.
         //
-        // Routed by nothing, for DeepSeek's reason rather than Gemma's: `opencode-go/glm-5.3` is a
-        // proxy with no evidence either way that it serves the open-weight tokenizer this table was
-        // packed from. Offline conformance establishes the RULE, never what a host serves; B-L6
-        // settles it. Its table was the FIRST to carry upstream surface forms — 893 of them, the
-        // count-equivalent reduction of 154,820 — which `licenses/NOTICES.md` §3 records.
+        // It landed routed by nothing, for DeepSeek's reason rather than Gemma's:
+        // `opencode-go/glm-5.3` is a proxy, with no evidence then either way that it serves the
+        // open-weight tokenizer this table was packed from. Since B-L6 (2026-09-19)
+        // `opencode-go/glm-5.3` and `opencode-go/glm-5.3-flash` select it as `exact`, each on its
+        // own evidence; the flash route's is a frame-consistency rule, because its gateway overhead
+        // drifts. Its table was the FIRST to carry multi-character upstream surface forms — 893 of
+        // them, the count-equivalent reduction of 154,820 — which `licenses/NOTICES.md` §3 records.
         Object.freeze({
             descriptor: GLM_5_3_COMPACT_DESCRIPTOR,
             load: loadGlm53CompactCounter,
@@ -245,8 +250,9 @@ export const DEFAULT_PROFILE_REGISTRATIONS: readonly OrdinaryCounterProfileRegis
         // over byte offsets while sharing the engine's heap, and reproduces the pinned wrapper's
         // chunking because that decides where pre-tokens can form.
         //
-        // Routed by nothing, for GLM's reason: `opencode/kimi-k3` is a proxy, and offline conformance
-        // establishes the RULE, never what a host serves. B-L6 settles it.
+        // It landed routed by nothing, for GLM's reason: `opencode/kimi-k3` is a proxy, and offline
+        // conformance establishes the RULE, never what a host serves. Since B-L6 (2026-09-19)
+        // `opencode/kimi-k3` selects it as `exact` on its hosted-parity evidence.
         //
         // Its table carries the WHOLE vocabulary — 163,584 surfaces, 1,105,983 bytes — because the
         // merge loop looks up arbitrary slices of the body and no reduction is available. That is the

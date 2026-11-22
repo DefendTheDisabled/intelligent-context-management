@@ -4,7 +4,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { loadA3V1, A3_V1_PIN } from "./host-v2-a3-v1"
-import { v1PhaseOracle } from "./v1-phase-oracle"
+import { v1PhaseOracle, v1OracleSkip } from "./v1-phase-oracle"
 import { createA3Fixture, initialInputs, v1Input, usage, tool } from "./host-v2-a3-phaseb-fixture"
 import { nativeTerminalFloorScene } from "./native-autonomous-phase-fixture"
 import { exitManagementPhase } from "../lib/state/phase-lifecycle"
@@ -151,7 +151,7 @@ async function pinnedFloor(initialTotal: number, carrier: "allow" | "refuse", op
     return { pin: A3_V1_PIN, state, logs, writes, notifications, output, entered: undefined, closeText: undefined }
 }
 
-test("post-floor pinned v1: actual full transform/usage/prune; R47/R70 carrier boundary is explicit", async (t) => {
+test("post-floor pinned v1: actual full transform/usage/prune; R47/R70 carrier boundary is explicit", { skip: v1OracleSkip() }, async (t) => {
     for (const carrier of ["allow", "refuse"] as const) for (const initial of [18200, 19800] as const) {
         const h = await pinnedFloor(initial, carrier)
         t.diagnostic(JSON.stringify({ pin: h.pin, carrier, initial, d: h.state.contextAwareness.lastTokenCount,
@@ -248,7 +248,7 @@ test("post-floor native retry: withholding does not erase a real failed action's
     }
 })
 
-test("post-floor captured retry: a completed final contribution cannot erase consumed retry evidence", async (t) => {
+test("post-floor captured retry: a completed final contribution cannot erase consumed retry evidence", { skip: v1OracleSkip() }, async (t) => {
     const oracle = await loadA3V1(v1PhaseOracle())
     const config = oracle.configuration.deepCloneConfig(oracle.configuration.defaultConfig)
     config.contextAwareness.mode = "optimize"
@@ -330,7 +330,7 @@ test("post-floor captured retry: a completed final contribution cannot erase con
     } finally { await h.close() }
 })
 
-test("M2fix R91 terminal close: pinned v1 applies the staged queue before the overflowing row can close", async () => {
+test("M2fix R91 terminal close: pinned v1 applies the staged queue before the overflowing row can close", { skip: v1OracleSkip() }, async () => {
     const oracle = await pinnedFloor(18200, "allow", { safetyMargin: 5000, stagingTotal: 5000, recoverySpare: true })
     assert.equal(oracle.state.stagedOps.length, 0)
     const applied = oracle.logs.findLast((line) => line.message === "Overflow queue-execution applied")!.data
@@ -355,7 +355,7 @@ test("M2fix R91 terminal close: pinned v1 applies the staged queue before the ov
 })
 
 for (const carrier of ["allow", "refuse"] as const)
-test(`M2fix R91 fresh overflow ${carrier}: production-shaped entry and the real overflow close notice match pinned v1`, async () => {
+test(`M2fix R91 fresh overflow ${carrier}: production-shaped entry and the real overflow close notice match pinned v1`, { skip: v1OracleSkip() }, async () => {
     const oracle = await pinnedFloor(70000, carrier, { fresh: true, safetyMargin: 4000 })
     const h = await createA3Fixture({ carrier, initialTotal: 70000,
         model: { providerID: "openai", id: "gpt-6.1-sol" } as any,
@@ -390,7 +390,7 @@ test(`M2fix R91 fresh overflow ${carrier}: production-shaped entry and the real 
     } finally { await h.close() }
 })
 
-test("M2fix R91 no floor: a co-tenant shrink defers late capacity entry to the next genuine reading", async () => {
+test("M2fix R91 no floor: a co-tenant shrink defers late capacity entry to the next genuine reading", { skip: v1OracleSkip() }, async () => {
     const oracle = await pinnedFloor(70000, "allow", { fresh: true, noFloor: true, safetyMargin: 4000 })
     const h = await createA3Fixture({ carrier: "allow", initialTotal: 70000,
         model: { providerID: "openai", id: "gpt-6.1-sol" } as any,
@@ -416,7 +416,7 @@ test("M2fix R91 no floor: a co-tenant shrink defers late capacity entry to the n
     } finally { await h.close() }
 })
 
-test("M2fix S2 failed tier zero: pinned catch settlement precedes the suffix and preserves the real staged decisions", async () => {
+test("M2fix S2 failed tier zero: pinned catch settlement precedes the suffix and preserves the real staged decisions", { skip: v1OracleSkip() }, async () => {
     const { h, state, before } = await nativeTerminalFloorScene({ initialTotal: 18200,
         terminal: { total: 16000, reasoning: 3000 }, withholding: true })
     try {
@@ -471,7 +471,7 @@ test("M2fix S2 budget admission: unavailable read cost retains Q without inventi
     } finally { await h.close() }
 })
 
-test("M2fix M4 queue-only event keeps pinned v1's ordinary critical severity", async () => {
+test("M2fix M4 queue-only event keeps pinned v1's ordinary critical severity", { skip: v1OracleSkip() }, async () => {
     const oracle = await pinnedFloor(18200, "allow", { critical: 85 })
     assert.equal(oracle.state.contextAwareness.criticalActive, false, "the actual v1 queue-only branch does not refresh from N")
     const { h, state, before } = await nativeTerminalFloorScene({ initialTotal: 18200,
@@ -489,7 +489,7 @@ test("M2fix M4 queue-only event keeps pinned v1's ordinary critical severity", a
     } finally { await h.close() }
 })
 
-test("M2fix M4 new withholding refreshes from projectedAfter and can clear ordinary critical severity", async () => {
+test("M2fix M4 new withholding refreshes from projectedAfter and can clear ordinary critical severity", { skip: v1OracleSkip() }, async () => {
     const oracle = await pinnedFloor(97000, "refuse", { fresh: true, outcome: true, safetyMargin: 4000,
         growthRepeats: 0, critical: 96 })
     assert.equal(oracle.state.contextAwareness.criticalActive, false)
@@ -517,7 +517,7 @@ for (const scenario of [
     { name: "partial without candidates", total: 97000, growth: 0, excluded: ["read"], tool: "read", outcome: "partial-success", warnings: 0 },
     { name: "failed without candidates", total: 105000, growth: 0, excluded: ["read"], tool: "read", outcome: "prevention-failed", warnings: 1 },
     { name: "failed after withholding", total: 105000, growth: 2000, excluded: ["read"], tool: "bash", outcome: "prevention-failed", warnings: 1 },
-]) test(`M2fix S5 ${scenario.name}: actual boundary outcome and once-per-event operator warning match pinned v1`, async () => {
+]) test(`M2fix S5 ${scenario.name}: actual boundary outcome and once-per-event operator warning match pinned v1`, { skip: v1OracleSkip() }, async () => {
     const oracle = await pinnedFloor(scenario.total, "refuse", { fresh: true, outcome: true, safetyMargin: 4000,
         growthRepeats: scenario.growth, growthTool: scenario.tool, excluded: scenario.excluded })
     const warning = (text: unknown): text is string => typeof text === "string" && text.startsWith("[ICM] Overflow protection still projects")
@@ -551,7 +551,7 @@ for (const scenario of [
 // N-3. v1's floor fires strictly ABOVE its trigger (V `lib/hooks.ts:430`; `overflow-protection.ts`
 // `projectedBefore <= triggerThreshold` is not triggered). Each side's own projection N is read first and
 // the trigger is then placed exactly AT N and one token below it: the equality row must decide like v1's.
-for (const below of [false, true]) test(`N-3 trigger ${below ? "one token below N (CONTROL)" : "exactly at N"}: the overflow-pending decision matches pinned v1's`, async () => {
+for (const below of [false, true]) test(`N-3 trigger ${below ? "one token below N (CONTROL)" : "exactly at N"}: the overflow-pending decision matches pinned v1's`, { skip: v1OracleSkip() }, async () => {
     const repeats = 6000, v1 = async (margin: number) => pinnedFloor(70000, "allow",
         { fresh: true, outcome: true, safetyMargin: margin, growthRepeats: repeats })
     const measured = (await v1(4000)).logs.findLast((line) => line.message === "Overflow projection")!.data
@@ -592,7 +592,7 @@ for (const below of [false, true]) test(`N-3 trigger ${below ? "one token below 
 for (const scenario of [
     { name: "image alone crosses the trigger", total: 90000, warnings: 0 },
     { name: "CONTROL: the remainder crosses it too", total: 97000, warnings: 1 },
-]) test(`N-4 ${scenario.name}: the no-candidate floor warns exactly as pinned v1`, async () => {
+]) test(`N-4 ${scenario.name}: the no-candidate floor warns exactly as pinned v1`, { skip: v1OracleSkip() }, async () => {
     const image = { type: "file", mime: "image/png", filename: "shot.png", url: "data:image/png;base64,AAAA" }
     const oracle = await pinnedFloor(scenario.total, "refuse", { fresh: true, outcome: true, safetyMargin: 4000,
         growthRepeats: 1, excluded: ["read"], growthAttachments: [image] })
@@ -627,7 +627,7 @@ for (const scenario of [
     } finally { await h.close() }
 })
 
-for (const above of [false, true]) test(`M2fix F2 accepted floor: actual final request ${above ? "above" : "below"} boundary settles one operator warning`, async () => {
+for (const above of [false, true]) test(`M2fix F2 accepted floor: actual final request ${above ? "above" : "below"} boundary settles one operator warning`, { skip: v1OracleSkip() }, async () => {
     // The full pinned transform supplies the warning text and the safe limited-candidate contrast.
     // The later co-tenant input has no v1 transform position analogue: price it with pinned v1's
     // declared byte counter instead of deriving an expected answer from the port's final figure.
@@ -704,7 +704,7 @@ for (const above of [false, true]) test(`M2fix F2 accepted floor: actual final r
     } finally { await h.close() }
 })
 
-for (const above of [false, true]) test(`M2fix F2b terminal floor: final ${above ? "above" : "below"} boundary after actual close cannot lend warning authority to the next row`, async () => {
+for (const above of [false, true]) test(`M2fix F2b terminal floor: final ${above ? "above" : "below"} boundary after actual close cannot lend warning authority to the next row`, { skip: v1OracleSkip() }, async () => {
     const closed = await pinnedFloor(18200, "allow")
     assert.equal(closed.state.contextAwareness.managementPhaseActive, false)
     assert.equal(closed.state.contextAwareness.managementCycleCount, 1)
@@ -825,7 +825,7 @@ for (const [label, v1Options, scene] of [
     ["compact, nothing offered", { stage: false, mode: "compact" }, { stage: "none", mode: "compact" }],
     ["optimize, Core refuses the queue batch", { beforeFloor: staleQueue, terminal: { total: 16000, reasoning: 3000 } }, { floorFault: "both" }],
 ] as const)
-test(`N-2 PATH A holds at the final projection (${label}): settled on that request, as pinned v1`, async () => {
+test(`N-2 PATH A holds at the final projection (${label}): settled on that request, as pinned v1`, { skip: v1OracleSkip() }, async () => {
     const oracle = await pinnedFloor(18200, "refuse", { ...v1Options, usable: 20000 } as any)
     assert.equal(oracle.logs.filter((line) => line.message === PATH_A).length, 1)
     const { h, state, atRow, notice } = await n2Native({ initialTotal: 18200, terminal: { total: 16000, reasoning: 3000 }, ...scene } as any, "prepare")
@@ -843,7 +843,7 @@ test(`N-2 PATH A holds at the final projection (${label}): settled on that reque
 
 for (const mode of ["optimize", "compact"] as const)
 for (const queue of ["none", "stale", "refused"] as const)
-test(`N-2 PATH A fails at the final projection (${mode}, queue ${queue}): the close is not lost; the next row makes v1's close`, async () => {
+test(`N-2 PATH A fails at the final projection (${mode}, queue ${queue}): the close is not lost; the next row makes v1's close`, { skip: v1OracleSkip() }, async () => {
     const shared = { managementPhase: 95, mode, terminal: { total: 15200, reasoning: 3000 } }
     // v1 has no Core refusal: its counterpart of a refused tier-zero batch is a queue left unapplied.
     const oracle = await pinnedFloor(19200, "refuse", { ...shared, usable: 20000,
@@ -868,7 +868,7 @@ test(`N-2 PATH A fails at the final projection (${mode}, queue ${queue}): the cl
     } finally { await h.close() }
 })
 
-test("N-2 final request needs no floor: Core runs none, and prepared decides at the final projection as v1 does", async () => {
+test("N-2 final request needs no floor: Core runs none, and prepared decides at the final projection as v1 does", { skip: v1OracleSkip() }, async () => {
     // Component interleaving: Core decides from its own final projection whether a floor runs. This
     // fixture's figure is reading-based, so a co-tenant edit of reading-covered history cannot take
     // that projection under the trigger; the test instead omits the floor call and exercises the
@@ -888,7 +888,7 @@ test("N-2 final request needs no floor: Core runs none, and prepared decides at 
         assert.deepEqual(closeLines(notice), expected)
     } finally { await h.close() }
 })
-test("N-2 late-floor acceptance: an exit PATH A settled stays open; the new row gets an ordinary clock/carrier", async () => {
+test("N-2 late-floor acceptance: an exit PATH A settled stays open; the new row gets an ordinary clock/carrier", { skip: v1OracleSkip() }, async () => {
     const oracle = await pinnedFloor(18200, "refuse", { beforeFloor: staleQueue, terminal: { total: 15000, reasoning: 3500 }, usable: 20000 })
     assert.equal(oracle.state.contextAwareness.managementPhaseActive, true)
     const { h, state, atRow } = await n2Native({ initialTotal: 18200, terminal: { total: 15000, reasoning: 3500 } }, "late")
@@ -903,7 +903,7 @@ test("N-2 late-floor acceptance: an exit PATH A settled stays open; the new row 
     } finally { await h.close() }
 })
 
-test("N-2 late-floor acceptance: a carried exit closes on the new row after its receipt, as pinned v1 closes after tier zero", async () => {
+test("N-2 late-floor acceptance: a carried exit closes on the new row after its receipt, as pinned v1 closes after tier zero", { skip: v1OracleSkip() }, async () => {
     const shared = { managementPhase: 95, terminal: { total: 15200, reasoning: 3000 } }
     const oracle = await pinnedFloor(19200, "refuse", { ...shared, usable: 20000 })
     assert.ok(oracle.logs.some((line) => line.message === "Overflow queue-execution applied"))
@@ -919,7 +919,7 @@ test("N-2 late-floor acceptance: a carried exit closes on the new row after its 
     } finally { await h.close() }
 })
 for (const mode of ["optimize", "compact"] as const)
-test(`N-2 failed tier zero with no accepted batch (${mode}): v1's failure settlement consumes the exit; the queue stays staged`, async () => {
+test(`N-2 failed tier zero with no accepted batch (${mode}): v1's failure settlement consumes the exit; the queue stays staged`, { skip: v1OracleSkip() }, async () => {
     // Review G-1 (2026-11-06T01-55). Expected values come from pinned v1's own settlement and resolver:
     // settleFailedManagementAttempt keeps the phase open (stayOpenManagementPhase) and sets retry, so
     // the post-overflow disposition finds no cooldown left to close.
@@ -988,7 +988,7 @@ test("post-floor native stale phase: actual exit cleanup before receipt adoption
 
 // Q-AT: v1 put the prevention-failed warning in chat (V `lib/hooks.ts:3108`, `:972-990`). Through the real
 // assembly on a note-aware Core it is one titled note to its session with v1's text, and no toast.
-test("Q-AT overflow warning: on a note-aware Core the prevention-failed warning is one chat note with pinned v1's text", async () => {
+test("Q-AT overflow warning: on a note-aware Core the prevention-failed warning is one chat note with pinned v1's text", { skip: v1OracleSkip() }, async () => {
     const oracle = await pinnedFloor(105000, "refuse", { fresh: true, outcome: true, safetyMargin: 4000,
         growthRepeats: 0, growthTool: "read", excluded: ["read"] })
     const warning = (text: unknown): text is string => typeof text === "string" && text.startsWith("[ICM] Overflow protection still projects")

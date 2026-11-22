@@ -7,7 +7,7 @@
  * billed at about 2.5 times its summary text (2.50 +/- 0.013), so F1 - the builder's first proposal, which
  * values reasoning from turns before the last user message at 0 in counts - would under-count exactly there.
  *
- * The fixture is modelled on the field case the CP names (ses_e42603918ffe 22:06:52.993): earlier
+ * The fixture is modelled on the field case the CP names (a request at 22:06:52.993): earlier
  * valid-labelled reasoning 9,868, invalid 539, unknown 20,242 (30,649 together), counted 583,846 against an
  * estimated input of 582,314, and 553,197 with the earlier reasoning zeroed. Scaled to fixture size it keeps
  * the field's two shares: earlier reasoning is 5.25% of the count, split about 33:2:65, and the F1 figure is
@@ -30,7 +30,7 @@
  * Mutants: scripts/cp084-preview-guard-controls.json, CP084-T7-F1 (the CP's F1 in the counted body) and
  * CP084-T7-zero-all-reasoning.
  *
- * Author: Associate-Opus (ses_e286bdf4bffeFCgmHtSk9u7x7E) 2026-11-13T19:33-06:00, for Partner-Opus ses_e42603918ffe
+ * Author: Associate-Opus 2026-11-13T19:33-06:00, for Partner-Opus
  */
 import assert from "node:assert/strict"
 import { test } from "node:test"

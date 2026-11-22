@@ -26,7 +26,7 @@
  *
  * Mutants: scripts/cp084-preview-guard-controls.json (CP084-T11-*).
  *
- * Author: Associate-Opus (ses_e286bdf4bffeFCgmHtSk9u7x7E) 2026-11-13T19:33-06:00, for Partner-Opus ses_e42603918ffe
+ * Author: Associate-Opus 2026-11-13T19:33-06:00, for Partner-Opus
  */
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"

@@ -10,7 +10,8 @@ import { DatabaseSync } from "node:sqlite"
 import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { join, relative, resolve } from "node:path"
 
-const VENUE = "C:\\ai-work\\testing\\_test-runs\\icm3-converter-trial"
+const VENUE = process.env.ICM_CONVERTER_TRIAL_VENUE
+if (!VENUE) throw new Error("Set ICM_CONVERTER_TRIAL_VENUE to the trial's run folder")
 const args = new Map()
 for (let i = 2; i < process.argv.length; i += 2) args.set(process.argv[i], process.argv[i + 1])
 const sourceDb = args.get("--source-db"), sidecars = args.get("--sidecars"), out = args.get("--out")
@@ -18,6 +19,10 @@ const days = Number(args.get("--days") ?? 28)
 const under = (root, p) => { const r = relative(resolve(root).toLowerCase(), resolve(p).toLowerCase()); return r !== "" && !r.startsWith("..") && !r.includes(":") }
 if (!sourceDb || !sidecars || !out) throw new Error("usage: --source-db --sidecars --days --out")
 if (!under(VENUE, out)) throw new Error("--out must lie under the trial venue")
+// The venue must be one the trial's `init` created and marked (icm3-converter-trial.ts); never adopt a folder.
+let marked = false
+try { marked = JSON.parse(readFileSync(join(VENUE, "icm3-converter-trial-venue.json"), "utf8"))?.schema === "icm3-converter-trial-venue-v1" } catch { marked = false }
+if (!marked) throw new Error("the trial venue carries no marker: create it with the trial's `init` command")
 for (const s of [sourceDb, sidecars]) if (under(VENUE, s)) throw new Error("a source must not lie in the venue")
 
 const since = Date.now() - days * 86_400_000

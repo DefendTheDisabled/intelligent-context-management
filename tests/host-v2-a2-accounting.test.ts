@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { execFileSync } from "node:child_process"
+import { hostRepo } from "./local-checkouts"
 import { runInNewContext } from "node:vm"
 import ts from "typescript"
 import { SESSION, decodeRow } from "../.c0/packages/core/test/acf/context/suite"
@@ -93,7 +94,7 @@ test("A2 R55 inverted timestamps retain stored-position ordinary HOLD growth", a
 })
 
 const CORE = "9e0d19783d"
-const CORE_REPO = "C:/ai-work/DTD/opencode-pr/opencode_main"
+const CORE_REPO = () => hostRepo()
 const CORE_PATH = "packages/core/src/session/model-request.ts"
 function sourceOutputLimit(source: string): (limit: { context: number; output: number }, input?: { measured: number; estimated: number }, headroom?: number) => number {
     const names = ["OUTPUT_TOKEN_FALLBACK", "OUTPUT_TOKEN_MAX", "ESTIMATE_ERROR", "WINDOW_HEADROOM", "OUTPUT_TOKEN_MIN", "outputLimit"]
@@ -113,7 +114,7 @@ function sourceOutputLimit(source: string): (limit: { context: number; output: n
 
 test("A2 late recovery near the window conforms to actual Core 1% output fitting", (t) => {
     // Read-only source extraction, not an OpenCode host/provider launch.
-    const source = execFileSync("git", ["show", `${CORE}:${CORE_PATH}`], { cwd: CORE_REPO, encoding: "utf8", maxBuffer: 4 * 1024 * 1024 })
+    const source = execFileSync("git", ["show", `${CORE}:${CORE_PATH}`], { cwd: CORE_REPO(), encoding: "utf8", maxBuffer: 4 * 1024 * 1024 })
     const fit = sourceOutputLimit(source)
     assert.match(source, /outputLimit\(model\.limit, input\.inputTokens, kind === "primary" \? WINDOW_HEADROOM : 0\)/,
         "the source's primary call, not only the pure function, selects the 1% reserve")

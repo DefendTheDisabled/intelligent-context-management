@@ -1,0 +1,101 @@
+[
+  {
+    "id": "RC-omitted-messages-counted-again",
+    "file": "lib/tools/compress.ts",
+    "from": "            const receiptMessageIds = manageableMessageIds.filter(inView)",
+    "to": "            const receiptMessageIds = manageableMessageIds",
+    "tests": [
+      "tests/host-v2-receipt-counts.test.ts"
+    ],
+    "pattern": "Sean's case",
+    "expect": "killed"
+  },
+  {
+    "id": "RC-omitted-tools-counted-again",
+    "file": "lib/tools/compress.ts",
+    "from": "            const receiptToolIds = manageableToolIds.filter(toolInView)",
+    "to": "            const receiptToolIds = manageableToolIds",
+    "tests": [
+      "tests/host-v2-receipt-counts.test.ts"
+    ],
+    "pattern": "Sean's case",
+    "expect": "killed"
+  },
+  {
+    "id": "RC-tool-counted-by-parent-only",
+    "file": "lib/tools/compress.ts",
+    "from": "                if (!presentedById) return parent === undefined || inView(parent)",
+    "to": "                if (true) return parent === undefined || inView(parent)",
+    "tests": [
+      "tests/host-v2-receipt-counts.test.ts"
+    ],
+    "pattern": "kept but whose other part",
+    "expect": "killed"
+  },
+  {
+    "id": "RC-presented-frame-counted",
+    "file": "lib/tools/compress.ts",
+    "from": "                return message === undefined || !isMessageOutsideModelView(state, message, compressionOmittedMessageIds)",
+    "to": "                return true",
+    "tests": [
+      "tests/host-v2-m1f-summary.test.ts"
+    ],
+    "pattern": "R73 remaking As",
+    "expect": "killed"
+  },
+  {
+    "id": "RC-block-count-dropped",
+    "file": "lib/tools/compress.ts",
+    "from": "            const consolidatedBlocks = new Set(injected.consumedBlockIds).size",
+    "to": "            const consolidatedBlocks = 0",
+    "tests": [
+      "tests/host-v2-receipt-counts.test.ts"
+    ],
+    "pattern": "Sean's case",
+    "expect": "killed"
+  },
+  {
+    "id": "RC-items-blocks-clause-dropped",
+    "file": "lib/ui/notification.ts",
+    "from": "        if (consolidatedBlocks === 0) {",
+    "to": "        if (true) {",
+    "tests": [
+      "tests/host-v2-receipt-counts.test.ts"
+    ],
+    "pattern": "Sean's case|receipt wording",
+    "expect": "killed"
+  },
+  {
+    "id": "RC-plain-case-gains-a-block-part",
+    "file": "lib/ui/notification.ts",
+    "from": "        ...(consolidatedBlocks > 0 ? [blockLabel] : []),",
+    "to": "        ...[blockLabel],",
+    "tests": [
+      "tests/host-v2-receipt-counts.test.ts"
+    ],
+    "pattern": "control",
+    "expect": "killed"
+  },
+  {
+    "id": "RC-agent-result-counts-the-view",
+    "file": "lib/tools/compress.ts",
+    "from": "            const messagesCompressed = manageableMessageIds.length",
+    "to": "            const messagesCompressed = receiptMessageIds.length",
+    "tests": [
+      "tests/host-v2-receipt-counts.test.ts"
+    ],
+    "pattern": "Sean's case",
+    "expect": "killed"
+  },
+  {
+    "id": "RC-note-repeats-headline",
+    "file": "lib/ui/notification.ts",
+    "from": "                ? { sessionID, title: receiptTitle(text), body: receiptNoteBody(text) }",
+    "to": "                ? { sessionID, title: receiptTitle(text), body: text }",
+    "tests": [
+      "tests/host-v2-receipt-counts.test.ts"
+    ],
+    "pattern": "Sean's case|receipt wording",
+    "expect": "killed"
+  }
+]

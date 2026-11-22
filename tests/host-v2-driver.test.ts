@@ -11,7 +11,7 @@ import { pathToFileURL } from "node:url"
 import { resolve } from "node:path"
 import { defaultConfig, deepCloneConfig } from "../lib/config"
 import { loadA3V1 } from "./host-v2-a3-v1"
-import { v1PhaseOracle } from "./v1-phase-oracle"
+import { v1PhaseOracle, v1OracleSkip } from "./v1-phase-oracle"
 import { loadContextRuntime } from "../lib/host/v2/capability"
 import { createFake } from "../.c0/packages/core/test/acf/context/fake"
 import { sessionRows, eligibleFloorTail } from "./host-v2-c0-sessions"
@@ -482,7 +482,7 @@ function modelEditor(models: Array<any>) {
         },
     }
 }
-test("M2b defaults: exact provider/model precedence matches v1; explicit policy and existing default are untouched", async () => {
+test("M2b defaults: exact provider/model precedence matches v1; explicit policy and existing default are untouched", { skip: v1OracleSkip() }, async () => {
     const config = deepCloneConfig(defaultConfig)
     config.contextAwareness.modelModes = {
         claude: "compact",

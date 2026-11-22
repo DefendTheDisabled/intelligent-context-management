@@ -1,0 +1,200 @@
+[
+  {
+    "id": "ICM301-TUI-no-resubscribe",
+    "file": "lib/host/tui-events.ts",
+    "from": "            await wait(ms, stop.signal)",
+    "to": "            return",
+    "tests": [
+      "tests/icm301-maintenance.test.ts"
+    ],
+    "pattern": "managed reconnect",
+    "expect": "killed"
+  },
+  {
+    "id": "ICM301-TUI-setup-client-reused",
+    "file": "lib/host/tui-events.ts",
+    "from": "            ? names.map((name) => followIcmEvent(events, name, handlers[name]))",
+    "to": "            ? names.map((name) => followIcmEvent(() => first, name, handlers[name]))",
+    "tests": [
+      "tests/icm301-maintenance.test.ts"
+    ],
+    "pattern": "managed reconnect",
+    "expect": "killed"
+  },
+  {
+    "id": "ICM301-TUI-getter-ignored",
+    "file": "lib/host/tui-events.ts",
+    "from": "        followsReconnect(context) && typeof first.subscribe === \"function\"",
+    "to": "        typeof first.subscribe === \"function\"",
+    "tests": [
+      "tests/icm301-maintenance.test.ts"
+    ],
+    "pattern": "TUI CONTROL",
+    "expect": "killed"
+  },
+  {
+    "id": "ICM301-TUI-backoff-not-reset",
+    "file": "lib/host/tui-events.ts",
+    "from": "                    backoff = RESUBSCRIBE_INITIAL_MS",
+    "to": "                    void 0",
+    "tests": [
+      "tests/icm301-maintenance.test.ts"
+    ],
+    "pattern": "backoff",
+    "expect": "killed"
+  },
+  {
+    "id": "ICM301-TUI-backoff-unbounded",
+    "file": "lib/host/tui-events.ts",
+    "from": "            backoff = Math.min(backoff * 2, RESUBSCRIBE_MAX_MS)",
+    "to": "            backoff = backoff * 2",
+    "tests": [
+      "tests/icm301-maintenance.test.ts"
+    ],
+    "pattern": "backoff",
+    "expect": "killed"
+  },
+  {
+    "id": "ICM301-TUI-dispose-ignored",
+    "file": "lib/host/tui-events.ts",
+    "from": "    return () => stop.abort()",
+    "to": "    return () => {}",
+    "tests": [
+      "tests/icm301-maintenance.test.ts"
+    ],
+    "pattern": "managed reconnect",
+    "expect": "killed"
+  },
+  {
+    "id": "ICM301-TUI-no-subscribe-check",
+    "file": "lib/host/tui-events.ts",
+    "from": "        followsReconnect(context) && typeof first.subscribe === \"function\"",
+    "to": "        followsReconnect(context)",
+    "tests": [
+      "tests/icm301-maintenance.test.ts"
+    ],
+    "pattern": "lack subscribe",
+    "expect": "killed"
+  },
+  {
+    "id": "ICM301-TUI-delay-ignores-abort",
+    "file": "lib/host/tui-events.ts",
+    "from": "        signal.addEventListener(\"abort\", done, { once: true })",
+    "to": "        void 0",
+    "tests": [
+      "tests/icm301-maintenance.test.ts"
+    ],
+    "pattern": "real backoff wait",
+    "expect": "killed"
+  },
+  {
+    "id": "ICM301-SHIM-not-removed",
+    "file": "lib/host/v2/shell.ts",
+    "from": "        const prior = entriesWithoutShim(event.env[key], coordinates.shim, platform)",
+    "to": "        const prior = event.env[key] ? event.env[key]!.split(separator) : []",
+    "tests": [
+      "tests/icm301-maintenance.test.ts"
+    ],
+    "pattern": "shell: an inherited",
+    "expect": "killed"
+  },
+  {
+    "id": "ICM301-SHIM-prefix-match",
+    "file": "lib/host/v2/shell.ts",
+    "from": "    return own ? entries.filter((entry) => canonical(entry) !== own) : entries",
+    "to": "    return own ? entries.filter((entry) => !canonical(entry).startsWith(own)) : entries",
+    "tests": [
+      "tests/icm301-maintenance.test.ts"
+    ],
+    "pattern": "shell: an inherited",
+    "expect": "killed"
+  },
+  {
+    "id": "ICM301-SHIM-posix-trimmed",
+    "file": "lib/host/v2/shell.ts",
+    "from": "        let value = entry",
+    "to": "        let value = entry.trim()",
+    "tests": [
+      "tests/icm301-maintenance.test.ts"
+    ],
+    "pattern": "POSIX keeps",
+    "expect": "killed"
+  },
+  {
+    "id": "ICM301-SHIM-empty-dropped",
+    "file": "lib/host/v2/shell.ts",
+    "from": "    return own ? entries.filter((entry) => canonical(entry) !== own) : entries",
+    "to": "    return own ? entries.filter((entry) => entry !== \"\" && canonical(entry) !== own) : entries",
+    "tests": [
+      "tests/icm301-maintenance.test.ts"
+    ],
+    "pattern": "POSIX keeps",
+    "expect": "killed"
+  },
+  {
+    "id": "ICM301-SHIM-unset-gets-separator",
+    "file": "lib/host/v2/shell.ts",
+    "from": "    if (!path) return []",
+    "to": "    if (!path) return [\"\"]",
+    "tests": [
+      "tests/icm301-maintenance.test.ts"
+    ],
+    "pattern": "shell: an inherited",
+    "expect": "killed"
+  },
+  {
+    "id": "ICM301-SHIM-windows-trimmed",
+    "file": "lib/host/v2/shell.ts",
+    "from": "        if (windows) {",
+    "to": "        if (windows) { value = value.trimEnd()",
+    "tests": [
+      "tests/icm301-maintenance.test.ts"
+    ],
+    "pattern": "Windows keeps distinct",
+    "expect": "killed"
+  },
+  {
+    "id": "ICM301-TUI-delay-timer-not-cleared",
+    "file": "lib/host/tui-events.ts",
+    "from": "            clearTimeout(timer)",
+    "to": "            void timer",
+    "tests": [
+      "tests/icm301-maintenance.test.ts"
+    ],
+    "pattern": "real backoff wait",
+    "expect": "killed"
+  },
+  {
+    "id": "ICM301-SHIM-drive-case-sensitive",
+    "file": "lib/host/v2/shell.ts",
+    "from": "            value = value.replace(/\\//g, \"\\\\\").replace(/^[A-Z](?=:)/, (drive) => drive.toLowerCase())",
+    "to": "            value = value.replace(/\\//g, \"\\\\\")",
+    "tests": [
+      "tests/icm301-maintenance.test.ts"
+    ],
+    "pattern": "shell: an inherited",
+    "expect": "killed"
+  },
+  {
+    "id": "ICM301-SHIM-unicode-fold",
+    "file": "lib/host/v2/shell.ts",
+    "from": "            value = value.replace(/\\//g, \"\\\\\").replace(/^[A-Z](?=:)/, (drive) => drive.toLowerCase())",
+    "to": "            value = value.replace(/\\//g, \"\\\\\").toLowerCase()",
+    "tests": [
+      "tests/icm301-maintenance.test.ts"
+    ],
+    "pattern": "Windows keeps distinct",
+    "expect": "killed"
+  },
+  {
+    "id": "ICM301-SHIM-ascii-fold",
+    "file": "lib/host/v2/shell.ts",
+    "from": "            value = value.replace(/\\//g, \"\\\\\").replace(/^[A-Z](?=:)/, (drive) => drive.toLowerCase())",
+    "to": "            value = value.replace(/\\//g, \"\\\\\").replace(/[A-Z]/g, (letter) => letter.toLowerCase())",
+    "tests": [
+      "tests/icm301-maintenance.test.ts"
+    ],
+    "pattern": "Windows keeps distinct",
+    "expect": "killed"
+  }
+]

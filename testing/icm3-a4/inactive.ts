@@ -2,6 +2,7 @@
 import { Database } from "bun:sqlite"
 for (const file of process.argv.slice(2)) {
   const db = new Database(file, { readonly: true })
+  process.on("exit", () => db.close(true))
   const sid = (db.query(`select session_id from _acf_context_session`).get() as any).session_id
   const rows = db.query(`select seq, type, data from session_message where session_id = ? and data like '%Context management is inactive%' order by seq`).all(sid) as any[]
   const total = db.query(`select count(*) n from session_message where session_id = ? and data like '%Context management is inactive%'`).get(sid) as any

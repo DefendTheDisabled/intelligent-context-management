@@ -109,7 +109,7 @@ test("C13 T1 (F1): the growth walk prices an errored tool's label exactly as a c
     assert.equal(erroredDelta, r.labelled.labelTokens, "priced at exactly the label's count")
 })
 
-test("C13 accepted residual (Director, 2458): an included pre-upgrade reading does not price errored labels before its anchor", async () => {
+test("C13 accepted residual: an included pre-upgrade reading does not price errored labels before its anchor", async () => {
     // Detection is by minimum Core with no template flag (CP-ocp-097 v0.87), so a reading taken by the old
     // Core still includes the template. On the first request after the update, the walk leaves each errored
     // label before that reading's anchor unpriced: an under-count of exactly its count, cleared by the next

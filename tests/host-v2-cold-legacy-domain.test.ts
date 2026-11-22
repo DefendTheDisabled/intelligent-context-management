@@ -6,7 +6,7 @@ import { isAbsolute, relative, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import { test } from "node:test"
 import { loadA3V1, A3_V1_PIN, A3_HOST_PIN } from "./host-v2-a3-v1"
-import { v1PhaseOracle } from "./v1-phase-oracle"
+import { v1PhaseOracle, v1OracleSkip } from "./v1-phase-oracle"
 import { loadA3HostConversion } from "./host-v2-a3-phaseb-host"
 import { harness, id, row, usage, model } from "./host-v2-services-fixture"
 import { createIcmV2Accounting } from "../lib/host/v2/accounting"
@@ -102,7 +102,7 @@ function render(oracle: Awaited<ReturnType<typeof pinned>>, state: any, config: 
     return { snapshot, messages, text }
 }
 
-test("Legacy cold domain: pinned v1 normalizes and retains a legacy record, then suppresses only its unavailable anchor", async () => {
+test("Legacy cold domain: pinned v1 normalizes and retains a legacy record, then suppresses only its unavailable anchor", { skip: v1OracleSkip() }, async () => {
     const oracle = await pinned(), present = v1Raw(SID, true), absent = v1Raw(SID, false)
     // This is the admitted old-v6 input vocabulary. The actual normalizer creates ALL
     // journal/provenance/integrity fields; this test authors no fingerprints or blocked set.
@@ -131,7 +131,7 @@ test("Legacy cold domain: pinned v1 normalizes and retains a legacy record, then
     }
 })
 
-test("R82 premise: pinned v1 renders the same block at the next real message when no separate Core control row exists", async () => {
+test("R82 premise: pinned v1 renders the same block at the next real message when no separate Core control row exists", { skip: v1OracleSkip() }, async () => {
     const oracle = await pinned(), sid = `${SID}_next_real`, raw = v1Raw(sid, false)
     assert.equal(raw.some((message) => message.info.id === ANCHOR), false)
     const nextReal = raw[1].info.id
@@ -254,7 +254,7 @@ async function coreLegacyDomain(inspect: (witness: LegacyWitness) => void | Prom
     } finally { await h.close() }
 }
 
-test("Legacy cold domain: v1 admits the certified logical graph and the real cold selector retains Core's product", async (t) => {
+test("Legacy cold domain: v1 admits the certified logical graph and the real cold selector retains Core's product", { skip: v1OracleSkip() }, async (t) => {
     await coreLegacyDomain(({ shown, selected }) => {
         t.diagnostic(JSON.stringify({ corePresentedSummary: shown.rows.some((row) =>
             "text" in row.message && row.message.text === SUMMARY), icmPolicySuppressed: [...selected.suppressed] }))
@@ -337,10 +337,10 @@ async function canonicalParity(t: { diagnostic(message: string): void }, control
     }, controlAtTail)
 }
 
-test("Legacy canonical parity: ICM's logical control anchor presents the same block and order as Core", async (t) => {
+test("Legacy canonical parity: ICM's logical control anchor presents the same block and order as Core", { skip: v1OracleSkip() }, async (t) => {
     await canonicalParity(t)
 })
 
-test("Legacy canonical parity: a terminal Core control retains its product at the physical tail", async (t) => {
+test("Legacy canonical parity: a terminal Core control retains its product at the physical tail", { skip: v1OracleSkip() }, async (t) => {
     await canonicalParity(t, true)
 })

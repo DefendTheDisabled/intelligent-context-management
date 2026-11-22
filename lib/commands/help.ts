@@ -23,8 +23,8 @@ export interface HelpCommandContext {
  * attaches to its tool call; a sweep (`operator`) and an overflow-applied queue (`preparation`,
  * the loaded tail) attach to the newest row that is neither an unfinished assistant nor a
  * user-only note. A completed compaction leaves earlier records recorded and unshown until a
- * revert past it. The switch-off forms are Part 2's handover and return (2.20;
- * context-management:2482); ICM's configuration is read at setup, hence the restart.
+ * revert past it. The switch-off forms are Part 2's handover and return (2.20);
+ * ICM's configuration is read at setup, hence the restart.
  */
 export function formatHelpMessage(): string {
     const lines: string[] = []
@@ -43,6 +43,10 @@ export function formatHelpMessage(): string {
     lines.push("                         Convert this session's v1 ICM state (dry run unless")
     lines.push("                         --apply); create the packet with")
     lines.push("                         scripts/v2/v1-import-extract.ts")
+    lines.push("  !icm-cmd version       The loaded packet's ICM version, the commit it was")
+    lines.push("                         built from and its host pin, the acf-opencode commit")
+    lines.push("                         whose context API it was made against (run in this")
+    lines.push("                         session's ! shell; /icm version shows this help)")
     lines.push("")
     lines.push("  /undo removes management (compress, prune, extract-distill, /icm sweep)")
     lines.push("  together with the message it is attached to; management attached to")

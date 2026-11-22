@@ -1,7 +1,8 @@
 {
     "$schema": "https://json.schemastore.org/package.json",
     "name": "@defendthedisabled/intelligent-context-management",
-    "version": "1.0.0",
+    "version": "3.0.2",
+    "private": true,
     "type": "module",
     "description": "OpenCode plugin for intelligent, threshold-activated context window management with conservation-first philosophy",
     "main": "./dist/server.js",
@@ -30,12 +31,13 @@
         "typecheck": "npm run generate:prompts && tsc -p tsconfig.typecheck.json && tsc -p tsconfig.v2.json",
         "pretest": "node scripts/c0-check.mjs && npm run generate:prompts",
         "test": "node --import tsx --import ./tests/xdg-isolate.mjs --test tests/*.test.ts",
+        "pretest:public": "npm run generate:prompts",
+        "test:public": "node scripts/test-public.mjs",
         "pretest:file": "npm run generate:prompts",
         "test:file": "node --import tsx --import ./tests/xdg-isolate.mjs --test",
         "test:host:cp042": "node scripts/run-cp-042-host-gate.mjs",
         "format": "prettier --write .",
         "format:check": "prettier --check .",
-        "icm": "tsx scripts/print.ts",
         "verify-snapshot-archive-dry-run": "tsx scripts/verify-snapshot-archive-dry-run.ts"
     },
     "keywords": [
@@ -58,7 +60,7 @@
     },
     "homepage": "https://github.com/DefendTheDisabled/intelligent-context-management#readme",
     "author": "defendthedisabled",
-    "license": "AGPL-3.0-or-later",
+    "license": "MIT",
     "peerDependencies": {
         "@opencode/plugin": "2.2.5"
     },
@@ -105,6 +107,7 @@
         "dist/",
         "bin/",
         "README.md",
-        "LICENSE"
+        "LICENSE",
+        "THIRD_PARTY_NOTICES.md"
     ]
 }

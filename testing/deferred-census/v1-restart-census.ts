@@ -5,6 +5,7 @@
 import { Database } from "bun:sqlite"
 import { existsSync, readFileSync } from "node:fs"
 const db = new Database("C:/ai-work/DTD/test-home/share/opencode/opencode.db", { readonly: true, create: false })
+process.on("exit", () => db.close(true))
 const dir = "C:/ai-work/DTD/test-home/share/opencode/storage/plugin/icm"
 const now = Date.now(), days = Number(process.argv[2] ?? 14)
 const since = now - days * 86_400_000

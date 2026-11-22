@@ -1,7 +1,7 @@
-// ordpath2 survival (context-management:2552): Core stops waiting for preRender at its 50 ms budget and calls
+// ordpath2 survival: Core stops waiting for preRender at its 50 ms budget and calls
 // project. If this request's preparation has not completed, project must not answer a figure that hides overflow
 // while the window is known, nor bind on what that preparation has published so far. The review's discriminators
-// (Artifacts_Agents/relay-files/2026-11-07T02-03_review_icm3-ordpath2-lane.md, F1-F4) are kept here with their controls.
+// (the maintainers' review of the ordpath2 lane, F1-F4) are kept here with their controls.
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { SESSION } from "../.c0/packages/core/test/acf/context/suite"

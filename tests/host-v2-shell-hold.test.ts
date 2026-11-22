@@ -50,6 +50,7 @@ import {
 } from "../lib/messages/active-representation"
 import { projectOverflow } from "../lib/messages/overflow-protection"
 
+import { v1OracleSkip, v1PhaseOracle } from "./v1-phase-oracle"
 const mid = (name: string) => `msg_${name}` as CoreRow["message"]["id"]
 const logger: any = { info() {}, debug() {}, error() {}, warn() {}, forSession: () => logger }
 const nope = async (): Promise<never> => {
@@ -215,7 +216,7 @@ test("T-SHELL long command is one counted string; native tool retains input and 
     }
 })
 
-test("T-SHELL real output prune and extract-distill compile body-only text, cold read equals Core and v1", async () => {
+test("T-SHELL real output prune and extract-distill compile body-only text, cold read equals Core and v1", { skip: v1OracleSkip() }, async () => {
     setHostToolBinding(V2_HOST_BINDING)
     try {
         for (const kind of ["prune", "extract-distill"]) {
@@ -349,7 +350,7 @@ test("T-SHELL real output prune and extract-distill compile body-only text, cold
             }
             const oracle = await import(
                 pathToFileURL(
-                    "C:/ai-work/DTD/context-management/intelligent-context-management/lib/messages/apply-management.ts",
+                    v1PhaseOracle().replaceAll("\\", "/").replace(/\/?$/, "/lib/") + "messages/apply-management.ts",
                 ).href
             )
             const cloned = structuredClone(policy.rawMessages)

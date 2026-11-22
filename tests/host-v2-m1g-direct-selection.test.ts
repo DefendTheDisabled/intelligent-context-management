@@ -33,6 +33,7 @@ import {
     nativeUser,
     nativeV1Harness,
 } from "./host-v2-m1g-native"
+import { v1OracleSkip } from "./v1-phase-oracle"
 
 type Fake = ReturnType<typeof createFake>
 type Hold = "neither" | "user" | "task" | "both"
@@ -451,7 +452,7 @@ function assertNativeRepliesStored(
         }
 }
 
-test("R78 two worlds: equal aggregate O and actual replies preserve distinct D after native save/reload and warm/cold Core reads", async () => {
+test("R78 two worlds: equal aggregate O and actual replies preserve distinct D after native save/reload and warm/cold Core reads", { skip: v1OracleSkip() }, async () => {
     const restore = setHostToolBinding(V2_HOST_BINDING)
     try {
         const worlds = []
@@ -650,7 +651,7 @@ function chain(session: string, name: string) {
     }
 }
 for (const name of ["ds02", "ds03"] as const)
-    test(`R78 ${name.toUpperCase()}: three real native-v1 and compiler applications, read before third staging, then confirmed revert`, async () => {
+    test(`R78 ${name.toUpperCase()}: three real native-v1 and compiler applications, read before third staging, then confirmed revert`, { skip: v1OracleSkip() }, async () => {
         const restore = setHostToolBinding(V2_HOST_BINDING)
         try {
             const spec = chain(`ses_m1g_native_${name}`, name)

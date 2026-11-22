@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { hostRepo } from "./local-checkouts"
 import test from "node:test"
 import { execFileSync } from "node:child_process"
 import { randomUUID } from "node:crypto"
@@ -736,7 +737,7 @@ test("F2 pre-enrollment native checkpoint model switch clears only the excluded 
 test("F2 source-executed v1 importer and ordinary identical sentinel do not invent a native compacted flag", async () => {
     const pin = "f54b3a850d8d0c7d10e79e6c5084209904e1ebed"
     const source = execFileSync("git", ["show", `${pin}:packages/core/src/database/v1-migration.bun.ts`],
-        { cwd: "C:/ai-work/DTD/opencode-pr/opencode_main", encoding: "utf8" })
+        { cwd: hostRepo(), encoding: "utf8" })
     const { migrateTool } = sourceFunctions(source, ["migrateTool"], {})
     const part = { callID: "call_body", tool: "read", state: { status: "completed", input: {}, metadata: {},
         output: "[Old tool result content cleared]", time: { start: 100, end: 101 } } }

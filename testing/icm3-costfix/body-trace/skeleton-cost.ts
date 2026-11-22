@@ -11,6 +11,7 @@ const [dbPath, sessionID] = process.argv.slice(2)
 const gc = () => { Bun.gc(true); Bun.gc(true); return heapSize() }
 const ms = (t: number) => Math.round((performance.now() - t) * 10) / 10
 const db = new Database(dbPath, { readonly: true })
+process.on("exit", () => db.close(true))
 const q = db.query(`select id, type, seq, time_created, time_updated, data from session_message where session_id = ? order by seq`)
 
 const h0 = gc()

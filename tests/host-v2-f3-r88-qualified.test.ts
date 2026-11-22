@@ -13,8 +13,8 @@
  * figure at all on such a step (no ordinary count, no projection, no status figure), so the 3.x figure is never
  * below it; the test records that and would compare against any figure v1 did compute.
  *
- * Author: Associate-Opus (ses_e4053463affeDRXrIqiHftlXB1) 2026-11-09T04:03-06:00
- * Edited by: Associate-Opus (ses_e4053463affeDRXrIqiHftlXB1) 2026-11-09T06:34-06:00 — review fixes: §5.4 degradation
+ * Author: Associate-Opus 2026-11-09T04:03-06:00
+ * Edited by: Associate-Opus 2026-11-09T06:34-06:00 — review fixes: §5.4 degradation
  * provenance, the qualified whole count's estimate gate, one count past the waiting share (with its post-count fence
  * control, recheck finding 4), and the quote fallback.
  */
@@ -27,7 +27,7 @@ import { ToolDefinition } from "@opencode/ai/effect"
 import { SESSION } from "../.c0/packages/core/test/acf/context/suite"
 import { createA3Fixture, tool, v1Input } from "./host-v2-a3-phaseb-fixture"
 import { loadA3V1 } from "./host-v2-a3-v1"
-import { v1PhaseOracle } from "./v1-phase-oracle"
+import { v1PhaseOracle, v1OracleSkip } from "./v1-phase-oracle"
 import { setup, logger, id, usage, request } from "./instruments/icm3-accounting-fixture"
 import { loadClaudeUtokV5OpusCounter, CLAUDE_UTOK_V5_OPUS_DESCRIPTOR } from "../lib/accounting/claude-utok-all-family"
 import { createOrdinaryCounterRegistry } from "../lib/accounting/registry"
@@ -143,7 +143,7 @@ async function v1NoReading(rows: any[], reading?: number) {
 
 const measured: any[] = []
 for (const size of SIZES)
-test(`F-3: an R-88 full view on Claude 5 counts in ${QUALIFIED}, within the join seam of an independent count, never below v1 (${size} tokens of content)`, async (t) => {
+test(`F-3: an R-88 full view on Claude 5 counts in ${QUALIFIED}, within the join seam of an independent count, never below v1 (${size} tokens of content)`, { skip: v1OracleSkip() }, async (t) => {
     const utok = await loadClaudeUtokV5OpusCounter()
     const rows = contentRows(size, utok)
     const h = await createA3Fixture({ model: CLAUDE })

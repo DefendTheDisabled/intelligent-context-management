@@ -596,7 +596,7 @@ const ADDITIVE_SUMMARY = "NET ADDITIVE SUMMARY LINE ".repeat(1_150)
  * The divergence was INVISIBLE until an apply denominated itself in committed bytes, at which
  * point these cases reported the −8,878 correction as though it were the queue's own arithmetic
  * (`totalDelta` −1,000 → 7,878) and one of them flipped its reset verdict. The defect was the
- * fixture's, not the production change's — technique 6, `context-management:1048`: assert the
+ * fixture's, not the production change's, so assert the
  * fixture's own premise so a malformed fixture fails as a fixture.
  *
  * So the summary is now genuinely large and the declared figures are COMPUTED FROM IT, in both

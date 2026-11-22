@@ -5,20 +5,23 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { execFileSync } from "node:child_process"
-import { pathToFileURL } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import { SESSION } from "../.c0/packages/core/test/acf/context/suite"
 import { harness, row, body, initialRows } from "./host-v2-services-fixture"
 import { runNativeSweep } from "../lib/host/v2/sweep"
 import { CorePreInstallRefusal } from "../lib/host/v2/records/errors"
 import { decodeIcmV2State } from "../lib/host/v2/state"
+import { v1OracleSkip, v1PhaseOracle } from "./v1-phase-oracle"
 
 const V1_PIN = "92e6c4f4528ee08ebfd58f9c5d9dd90db4ef6d8e"
+// v1's decline text is an immutable blob at V1_PIN, read from this repository's own history; only
+// v1Session runs v1 code, and it needs the oracle checkout.
+const REPO = fileURLToPath(new URL("..", import.meta.url))
 const tokensLine = /^Tokens managed: ~[\d,]+$/m
 
 /** v1's own sweep over v1 state it keeps across runs, as v1's session map keeps it. */
 async function v1Session(config: any) {
-    const root = process.env.ICM_V1_PHASE_ORACLE
-    assert.ok(root, "REQUIRED: ICM_V1_PHASE_ORACLE must name pinned canonical v1")
+    const root = v1PhaseOracle()
     assert.equal(execFileSync("git", ["diff", V1_PIN, "--", "lib", "tests/ordinary-epoch-fixture.ts"],
         { cwd: root, encoding: "utf8" }).trim(), "", "the oracle must match pinned v1")
     const load = (path: string) => import(pathToFileURL(`${root}/${path}`).href)
@@ -49,7 +52,7 @@ const sweep = (h: Awaited<ReturnType<typeof harness>>, args: string[] = [], brid
     runNativeSweep({ sessionID: SESSION, live: h.owner.sessions.get(SESSION)!.policy!, args, config: h.config,
         logger: h.logger, workingDirectory: "C:/repo", bridge })
 
-test("C-33 native sweep: v1's selection and report, one operator-authored Core commit, the kernel's credit installed", async () => {
+test("C-33 native sweep: v1's selection and report, one operator-authored Core commit, the kernel's credit installed", { skip: v1OracleSkip() }, async () => {
     const h = await harness()
     try {
         await h.prepare()
@@ -112,7 +115,7 @@ test("C-33 native sweep: the accepted application's credit, not the prepared est
 // N-5. Pinned v1's sweep folds its credit: counter 0, total + credit (V `lib/commands/sweep.ts:536-538`).
 // The caller's estimate is understated here by a consistent 7 (its folded total and its credit both), so
 // the kernel's credit exceeds it: the saved statistics must still be v1's folded form, equal to live.
-test("N-5 native sweep: an estimate short of the kernel's credit still saves v1's folded stats, equal to live", async () => {
+test("N-5 native sweep: an estimate short of the kernel's credit still saves v1's folded stats, equal to live", { skip: v1OracleSkip() }, async () => {
     const h = await harness()
     try {
         await h.prepare()
@@ -204,7 +207,7 @@ test("C-33 native sweep: no established ordinary epoch declines with v1's text b
         const live = h.owner.sessions.get(SESSION)!.policy!
         assert.equal(live.ordinaryCounterEpoch, null, "precondition: no reading has established an epoch")
         const v1Text = execFileSync("git", ["show", `${V1_PIN}:lib/commands/sweep.ts`],
-            { cwd: process.env.ICM_V1_PHASE_ORACLE, encoding: "utf8" })
+            { cwd: REPO, encoding: "utf8" })
         const before = h.commits.length
         assert.equal(await sweep(h), /"(Nothing swept: the current request has no accepted provider reading[^"]*)"/.exec(v1Text)![1])
         assert.equal(h.commits.length, before)
@@ -225,7 +228,7 @@ test("C-33 native sweep: a kernel refusal reports v1's no-reading text or the re
         })
         // v1's decline text, read from v1's own sweep command.
         const v1Text = execFileSync("git", ["show", `${V1_PIN}:lib/commands/sweep.ts`],
-            { cwd: process.env.ICM_V1_PHASE_ORACLE, encoding: "utf8" })
+            { cwd: REPO, encoding: "utf8" })
         const noReading = /"(Nothing swept: the current request has no accepted provider reading[^"]*)"/.exec(v1Text)
         assert.ok(noReading)
         const before = h.commits.length

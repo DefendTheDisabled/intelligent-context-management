@@ -38,8 +38,8 @@ import { observe, productionFixture } from "./cp054-production-fixture.js"
  * genuinely non-zero before asserting where it landed.
  *
  * Everything drives the real producers — the compress tool stages, `prepareStagedQueue` computes,
- * the execute tool applies (`context-management:1048`
- * technique 11). The one exception is the §5.4 failure case, which injects a throwing valuation
+ * the execute tool applies.
+ * The one exception is the §5.4 failure case, which injects a throwing valuation
  * into a queue the real producer built, because no fixture lever makes a healthy counter fail.
  */
 

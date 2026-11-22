@@ -208,7 +208,7 @@ test("O1 premise canary: in Core's contract fake rows leave only by revert, as t
     } finally { await h.close() }
 })
 
-/** Review F1 (Associate-GPT ses_e4d8836d8ffe50F80ud49JL7Bt, 2026-11-06T14-22 lane review; its reproducer,
+/** Review F1 (Associate-GPT, 2026-11-06T14-22 lane review; its reproducer,
  * extended to three read schedules). Core delivers lifecycle from its own subscription and does not join an
  * in-flight callback before the next preparation (acf/context/hooks.ts:60-84, prepare.ts:96-110), so a resumed
  * preparation can overlap the warm revert's receipt read. Real producers: an earned optimize checkpoint, the

@@ -89,7 +89,7 @@ export interface IcmV2ComposedDriverServices extends IcmV2DriverServices {
     forget(sessionID: Session.ID): void
     dispose(): void
     /** Re-render the proven post-floor presentation, never spend another policy step. */
-    renderAfterFloor(event: IcmV2ContextEvent, facts: PreRenderFacts, entry: IcmV2OwnerSession): Promise<IcmV2PolicyRender>
+    renderAfterFloor(event: IcmV2ContextEvent, facts: PreRenderFacts, entry: IcmV2OwnerSession, icmSystem?: string): Promise<IcmV2PolicyRender>
 }
 
 /** Reconstruct v1's notice operands from the SAME fresh M1b read used by the render.
@@ -650,24 +650,31 @@ export function createIcmV2DriverServices(options: {
 
     /** A row capture's figure precedes every decision it spends: declined behind ICM's own application, the
      * capture is deferred, not consumed (F4). */
-    const captureFigure = async (event: IcmV2ContextEvent) => {
+    const captureFigure = async (event: IcmV2ContextEvent, icmSystem?: string) => {
         try {
-            return await kernel.policyFigure(event.sessionID, { messages: event.messages, system: event.system,
-                tools: event.tools } as unknown as LLMRequest)
+            // The context event offers its tools as a name-keyed map of { description, input }; the request Core sends
+            // carries them as an array of definitions (Core session/model-request.ts `tools`), the shape a whole count
+            // prices. Read as a map, the definitions were never counted.
+            const tools = Object.entries(event.tools ?? {}).map(([name, offered]) =>
+                ({ name, description: offered.description, inputSchema: offered.input }))
+            // ICM appends its own system prompt after this render; a whole count prices the request with it.
+            const system = icmSystem === undefined ? event.system : [...event.system, { type: "text", text: icmSystem }]
+            return await kernel.policyFigure(event.sessionID, { messages: event.messages, system,
+                tools } as unknown as LLMRequest)
         } catch (error) {
             if (error instanceof IcmV2ReadinessDeclined && !(error instanceof IcmV2CaptureDeferred)) throw new IcmV2CaptureDeferred(error.message)
             throw error
         }
     }
     const render = async (event: IcmV2ContextEvent, facts: PreRenderFacts, entry: IcmV2OwnerSession,
-        checkpointOpened: boolean, refreshFigure = false, currentFigure?: number | null): Promise<IcmV2PolicyRender> => {
+        checkpointOpened: boolean, refreshFigure = false, currentFigure?: number | null, icmSystem?: string): Promise<IcmV2PolicyRender> => {
         if (getSlot(event.sessionID) !== entry) throw new Error("ICM render entry was replaced")
         const policy = entry.policy!, log = logger.forSession(event.sessionID)
         let renderFigure = currentFigure
         if (refreshFigure) {
             // Same post-floor kernel/operands, moved only so reset's phase decision sees the
             // current governing figure BEFORE eligibility/topology/notice operands are built.
-            renderFigure = await captureFigure(event)
+            renderFigure = await captureFigure(event, icmSystem)
             if (getSlot(event.sessionID) !== entry) throw new Error("ICM post-floor figure was superseded")
         }
         const contextMessages = canonicalCountingView({ messages: event.messages }, facts.reading, policyAnchor, undefined,
@@ -939,10 +946,10 @@ export function createIcmV2DriverServices(options: {
             }
         },
         queueDropped: options.queueDropped,
-        async reconcile(event, facts, entry, observation) {
+        async reconcile(event, facts, entry, observation, icmSystem) {
             if (getSlot(event.sessionID) !== entry) throw new Error("ICM policy entry was replaced")
             // Driver owns new-assistant-ID admission. No reading or attempt is a response clock.
-            const figure = await captureFigure(event)
+            const figure = await captureFigure(event, icmSystem)
             // O1 F2: a revert's receipt decision begun across that await lands before the phase applier, with no await between.
             const settling = settleIcmReceiptDecision(entry)
             if (settling) await settling
@@ -968,6 +975,6 @@ export function createIcmV2DriverServices(options: {
                 policy.contextAwareness.managementPhaseActive && !policy.managementPhaseActiveLastStep
             return { ...await render(event, facts, entry, !wasCheckpoint && policy.assessmentCheckpointActive, false, figure), overflowPending }
         },
-        renderAfterFloor: (event, facts, entry) => render(event, facts, entry, false, true),
+        renderAfterFloor: (event, facts, entry, icmSystem) => render(event, facts, entry, false, true, undefined, icmSystem),
     }
 }

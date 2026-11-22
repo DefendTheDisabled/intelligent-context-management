@@ -1,5 +1,5 @@
 /**
- * Author: Partner-Opus (ses_e50a9950fffeDqxFqYm6WeLm4T) 2026-11-09T12:20-06:00
+ * Author: Partner-Opus 2026-11-09T12:20-06:00
  *
  * CP-ctx-074 Rev 46 §2.24 R-123 (director's ruling: carry a degradation mark). v1 records every failed count on its
  * restoration terms on the live projection transaction, so the figure is labelled `bytelen-degraded-from-<profile>`

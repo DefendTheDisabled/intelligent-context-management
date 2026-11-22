@@ -33,7 +33,7 @@ export function sessionNoteWriter(session: unknown): SessionNoteWriter | undefin
     return typeof note === "function" ? (note as SessionNoteWriter).bind(session) : undefined
 }
 
-/** ICM's chat receipt (SAMS context-management:2718): one titled note per report. Core refuses a
+/** ICM's chat receipt (Q-AT): one titled note per report. Core refuses a
  * blank title, so none is sent. A failed write is reported to `failed` and never fails the
  * management action or command that produced it. */
 export function createReceiptNote(note: SessionNoteWriter, failed: (sessionID: string, error: unknown) => void) {

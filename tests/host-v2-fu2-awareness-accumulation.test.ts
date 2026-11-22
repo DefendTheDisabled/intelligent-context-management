@@ -10,7 +10,7 @@ import { pinnedV1 } from "./instruments/icm3-pinned-v1"
  * no anchor is captured, so its sidecar saves none (V persistence.ts effectiveAccumulationAnchor). 3.x
  * binds accounting with awareness forced on for the figure; it must still count nothing while the user's
  * setting is off, and turning awareness on after a restart must not fire a checkpoint for the off period.
- * Witness found by the fu1 review (Associate-GPT ses_e4f7a9753ffenJxhQVb4vZF938), made a test here.
+ * Witness found by the fu1 review (Associate-GPT), made a test here.
  */
 const MODEL = { providerID: "openai", id: "gpt-6.1-sol", api: { id: "gpt-6.1-sol" } }
 const FIXTURE_MODEL = { providerID: MODEL.providerID, id: MODEL.id } as any
@@ -189,7 +189,7 @@ async function v1OnOffOn() {
     return rows
 }
 
-// Review finding (fresh Associate-GPT ses_e4eddb803ffe8KDt79G74aWAYc): v1 keeps a saved anchor through an
+// Review finding (fresh Associate-GPT): v1 keeps a saved anchor through an
 // off period (its restore re-establishes the accepted binding, so the resume is not unestablished) and
 // derives against it at the first enabled step. Real v1 sidecar save/restore against two 3.x restarts.
 test("fu2 Q9: awareness on, then off, then on across two restarts keeps and derives the saved anchor, as pinned v1", async (t) => {

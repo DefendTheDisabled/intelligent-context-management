@@ -29,8 +29,8 @@ export const FOUNDATION_OWNER = {
 }
 
 export const INACTIVE_REPORT =
-    `ICM 3.x needs OpenCode built from acf-main-v2 with the Part 2 context subsystem (context API major ${ICM_CONTEXT_API_VERSION}). ` +
-    "ICM is inactive in this Location."
+    `ICM 3.x needs acf-opencode, a build of OpenCode with a context subsystem (context API version ${ICM_CONTEXT_API_VERSION}), ` +
+    "and this OpenCode does not provide it. ICM is inactive in this Location."
 
 /** Conflict is an inactive activation, not a reason to replace the first owner.
  * Identity mismatches and ordinary setup errors remain defects and still throw. */

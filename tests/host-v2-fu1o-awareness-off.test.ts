@@ -17,7 +17,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { loadA3V1 } from "./host-v2-a3-v1"
-import { v1PhaseOracle } from "./v1-phase-oracle"
+import { v1PhaseOracle, v1OracleSkip } from "./v1-phase-oracle"
 import { createA3Fixture, initialInputs, v1Input, usage, tool } from "./host-v2-a3-phaseb-fixture"
 
 type Carrier = "allow" | "refuse"
@@ -142,7 +142,7 @@ const v1Run = (carrier: Carrier, enabled: boolean) => once(`v1:${carrier}:${enab
 const nativeRun = (carrier: Carrier, enabled: boolean) => once(`native:${carrier}:${enabled}`, () => native(carrier, enabled))
 
 for (const carrier of ["allow", "refuse"] as const) {
-    test(`fu1 F2 awareness off (${carrier}): the native floor projects, withholds and opens its overflow phase as pinned v1 does, with no status or phase line`, async () => {
+    test(`fu1 F2 awareness off (${carrier}): the native floor projects, withholds and opens its overflow phase as pinned v1 does, with no status or phase line`, { skip: v1OracleSkip() }, async () => {
         // Sequential: the native fixture sets a process-wide host tool binding for its lifetime.
         const v1 = await v1Run(carrier, false), v2 = await nativeRun(carrier, false)
         const v1On = await v1Run(carrier, true), v2On = await nativeRun(carrier, true)
@@ -177,7 +177,7 @@ for (const carrier of ["allow", "refuse"] as const) {
     // Was a DIVERGENCE (fu1-o ledger): reconcileIcmV2Phases alone recomputed the entry flag and runs only with
     // awareness on; driver-services.ts reconcile now recomputes it with awareness off, as pinned v1 does every
     // transform (V lib/hooks.ts:2981-2982).
-    test(`fu1 F2 awareness off (${carrier}): the overflow entry directive is not repeated on later requests`, async () => {
+    test(`fu1 F2 awareness off (${carrier}): the overflow entry directive is not repeated on later requests`, { skip: v1OracleSkip() }, async () => {
         const v1 = await v1Run(carrier, false), v2 = await nativeRun(carrier, false)
         assert.equal(v1.seen.entry, false, "PREMISE: pinned v1 retires the entry flag on the next transform")
         assert.equal(v2.seen.entry, v1.seen.entry)

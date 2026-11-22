@@ -6,7 +6,7 @@
  *
  * The load-bearing property under test is NOT "promote works". It is that block eligibility
  * joins the ONE existing grant without minting a second store or a second namespace authority
- * (CP-038 RA-1). SAMS `context-management:1019` records why that is the risk worth pinning: the
+ * (CP-038 RA-1). Why that is the risk worth pinning: the
  * grant is a bare `Set<string>`, every consuming read asks `.has(<a raw callID>)`, and NOTHING
  * iterates it — so a colliding key would be silently indistinguishable from a legitimate one
  * and no downstream check could catch it. The collision tests below are therefore the point of
@@ -259,7 +259,7 @@ describe("CP-033 §4.1 — canonical `bN` grammar", () => {
 })
 
 // ===========================================================================
-// Namespace safety — the property SAMS :1019 directs Wave 4 to protect
+// Namespace safety — the property Wave 4 protects
 // ===========================================================================
 
 describe("CP-033 — the block namespace is inert at the grant's existing readers", () => {
@@ -474,8 +474,8 @@ describe("CP-033 §4.4 — every in-range block gets an explicit disposition", (
     //
     // THE FIELD DEFECT. `BLOCK_PLACEHOLDER_REGEX` carried an `i` flag, so an agent citing the
     // A/B option labels of a document it was summarizing — "(B1)", "(B2)" — had that ordinary
-    // prose captured as block-carry directives. Session `ses_f5cfa4865ffeCME0Onmk7CRrWv`, compress
-    // `toolu_016Zqdzhwr2M8n1B5fmjTaTv`: fifteen capital-B citations, zero lowercase, and the call
+    // prose captured as block-carry directives. In a field compress call: fifteen capital-B
+    // citations, zero lowercase, and the call
     // failed with `Invalid block placeholders for selected range: (b1), (b2)` plus
     // `Duplicate block placeholders are not allowed: (b1), (b2)`.
     //

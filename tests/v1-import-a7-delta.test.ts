@@ -1,6 +1,5 @@
 // Author: Partner-Opus 2026-11-09T04:40-06:00
-// A7 delta audit, converter lens (Artifacts_Agents/relay-files/2026-11-09T03-42_review_icm3-a7-delta-
-// converter-lens.md): F1 surviving groups keep their execute boundaries after the outer import commit
+// A7 delta audit, converter lens (the maintainers' review of the A7 delta): F1 surviving groups keep their execute boundaries after the outer import commit
 // goes; F2 the packet's original v1 content is admitted before any proof is replaced; F3 malformed
 // nested packet data is a named refusal; F4 a quoted packet path keeps its spaces through the real
 // `/icm` dispatcher. Each finding is tested with its opposing control.

@@ -1,4 +1,4 @@
-// Author: Partner-Opus (ses_e42603918fferTKxxLdkpItjV9) 2026-11-09T05:40-06:00
+// Author: Partner-Opus 2026-11-09T05:40-06:00
 // The v6-conversion review's F1 (relay 2026-11-09T05-13_review_icm3-v6-record-conversion.md): a carried
 // v1 migration barrier keeps ITS OWN commit boundary. v1's migration builder anchors a barrier at
 // `legacy-message {originMessageId}` when a completed ordinary output's prune/sweep mark has one
@@ -6,8 +6,8 @@
 // otherwise. v1 stops presenting an anchored barrier once its author row is gone, so a suffix revert
 // or a prefix fork restores the raw output; the converter used to re-stamp every barrier unanchored,
 // which kept that output pruned in v2. The opposing control is the same barrier unanchored, which
-// both v1 and v2 keep pruned. Built from the reviewer's barrier-probe.mts (Associate-GPT
-// ses_e40114b1affe), over a fixture holding frozen v6 records (the newly admitted family) and over
+// both v1 and v2 keep pruned. Built from the reviewer's barrier-probe.mts (Associate-GPT),
+// over a fixture holding frozen v6 records (the newly admitted family) and over
 // v7-only fixtures (the same barrier in a session that never held a v6 record).
 import assert from "node:assert/strict"
 import { after, describe, it } from "node:test"

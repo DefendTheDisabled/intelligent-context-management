@@ -24,6 +24,7 @@ import { stableCanonicalJson } from "../../state/fingerprints"
 import { restComposedPlan, storeComposedPlan } from "../../state/composed-plan"
 import type { IcmV2Accounting } from "./accounting"
 import type { AccountingInstallation, AccountingRequestData, ApplicationCountingObservation } from "./accounting-contract"
+import { FloorValuationDeferred } from "./accounting-contract"
 import type { CountingView } from "./canonical-counting"
 import type { OwnerHooks, ContextDomain, Reading, View } from "./owner-contract"
 import { ICM_HOOK_BUDGETS } from "./owner-contract"
@@ -546,7 +547,7 @@ export function createIcmV2Floor(options: Accounting & {
                 basis = null
                 continue
             }
-            if (!(error instanceof FloorQueueDeferred)) failure = { error: String(error), scope }
+            if (!(error instanceof FloorQueueDeferred || error instanceof FloorValuationDeferred)) failure = { error: String(error), scope }
             logger.debug("ICM floor tier zero retained", { error: String(error) })
             break
         }

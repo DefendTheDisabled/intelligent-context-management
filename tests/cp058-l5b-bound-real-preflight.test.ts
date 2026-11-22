@@ -41,7 +41,7 @@ import { productionFixture } from "./cp054-production-fixture.js"
  *
  * Everything runs through the REAL producer chain — the compress tool stages, `prepareStagedQueue`
  * computes the candidate, `bindPreparedQueue` binds it — never a hand-written queue shape
- * (`context-management:1048` technique 11).
+ * (drive the real producers).
  */
 
 const IDENTITY = { providerId: "anthropic", modelId: "opus-alias", apiModelId: "claude-opus-5" }

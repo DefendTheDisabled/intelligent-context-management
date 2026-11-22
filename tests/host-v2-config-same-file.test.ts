@@ -5,8 +5,8 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 /**
- * A launcher home sets $OPENCODE_CONFIG_DIR to the global folder itself (opencode-pr
- * Start-OcV2.ps1:371-374), so the config-dir layer names the global icm.jsonc. ICM skips that layer
+ * A launcher home sets $OPENCODE_CONFIG_DIR to the global folder itself (as the maintainers'
+ * launcher does), so the config-dir layer names the global icm.jsonc. ICM skips that layer
  * when it resolves to the same file: otherwise the file is read twice and its global-only keys are
  * reported as an ignored project occurrence once per activation.
  *

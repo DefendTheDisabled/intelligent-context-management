@@ -1,0 +1,49 @@
+name: Model or tokenizer support
+description: Exact token counting for a model route ICM only estimates today. Read "Adding a model or tokenizer" in CONTRIBUTING.md first.
+body:
+  - type: input
+    id: route
+    attributes:
+      label: Route
+      description: The provider/model route as configured in OpenCode.
+      placeholder: google/gemini-3.5-pro
+    validations:
+      required: true
+
+  - type: textarea
+    id: tokenizer
+    attributes:
+      label: Upstream tokenizer
+      description: The official tokenizer you propose, with its repository, revision and licence, and any published mapping from the model to it.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: access
+    attributes:
+      label: Your provider access for route evidence
+      options:
+        - "Token-count endpoint"
+        - "Paired generation requests (usage figures)"
+        - "None: offline conformance only (would register as a class proxy or stay on the estimate)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: admission
+    attributes:
+      label: Intended admission
+      options:
+        - exact
+        - qualified-proxy
+        - class-proxy
+    validations:
+      required: true
+
+  - type: textarea
+    id: plan
+    attributes:
+      label: Plan
+      description: Form (packed table for ICM's engine, or compiled WebAssembly), expected resident memory, and how you will meet parts 2 and 3 of the standard. State the number and cost of provider requests you expect.
+    validations:
+      required: true
