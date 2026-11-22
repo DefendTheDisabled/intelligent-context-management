@@ -115,10 +115,11 @@ test("a recovery notice from the same reply takes its label: R does not anchor o
 
 // Round-6 review (outer cda275e0): an EARLIER peer context hook that replaces R with a same-ID copy (or edits the
 // recovery notice's identity) leaves R unlabelled, which this hook cannot see: the early figure anchors on the reading
-// while the sent request is counted whole. No such co-tenant is installed (CP-ctx-074 2.8). With a real reading (its
-// usage measured the request before R, which this request still holds) the two then differ by R's own part, not by
-// the request: the fixtures above use a base far above the request only to separate the arithmetics.
-test("bounded residual: if R's label is lost after the render, a real reading's estimate differs only by R's own part", async (context) => {
+// while the sent request is counted whole. No such co-tenant is installed (CP-ctx-074 2.8). This is a control, not a
+// bound: with a matched, unchanged prefix and matching arithmetic (the reading measured exactly what precedes R, no
+// HOLD, media or replay difference) the two differ by R's own part. Round 7 (outer 6ed397ed) shows a changed current
+// prefix, media, reasoning replay or a HOLD can make them differ by much more; that residual needs such a peer hook.
+test("matched-prefix control: if R's label is lost after the render, an unchanged prefix differs only by R's own part", async (context) => {
     const r = canonical("assistant", id("reading"), THINKING)
     const user = canonical("user", "msg_turn", [{ type: "text", text: "And the next question." }])
     const o = (await session(THINKING, "on", { beforeEnrollment: true })).t
