@@ -259,12 +259,9 @@ function placeRowLabel(message: WithParts, suffix: string): void {
  * retains each surviving candidate's genuine address/canonical coordinates and
  * hook additions. It is not a second Core render or a prediction of co-tenants. */
 export function applicationCountingView(frame: AccountingRequestData | undefined, before: WithParts[], after: WithParts[], force = false, reading?: Pick<Reading, "assistantMessageID">): CountingView {
-    // Without a request frame, R anchors on what Core would send of its stored row (canonicalCountingView's rule):
-    // a tool, non-blank text, or reasoning with text that Core keeps (it drops an errored or interrupted row's).
     if (!frame?.view) return { messages: after, anchorIndex: reading ? after.findIndex((message) =>
         message.info.id === reading.assistantMessageID && message.parts.some((part) =>
-            part.type === "tool" || part.type === "text" && part.text.trim().length > 0 ||
-            part.type === "reasoning" && part.text.length > 0 && message.host?.row.reasoningDropped !== true)) : -1,
+            part.type === "tool" || part.type === "text" && part.text.trim().length > 0)) : -1,
         addresses: new Map(), canonicalIndices: new Map() }
     const old = new Map(before.map((message) => [message.info.id, message])), next = new Map(after.map((message) => [message.info.id, message]))
     const messages = structuredClone(frame.view.messages).flatMap((message) => {

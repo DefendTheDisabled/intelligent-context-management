@@ -36,6 +36,10 @@ export interface CountingOptions {
     readonly reasoning?: ReadonlyMap<string, number>
     readonly model?: { readonly providerID: string; readonly modelID: string }
     readonly evidence?: ReadonlyMap<string, WithParts>
+    /** This view is Core's request before it appends row labels (the context hook's render copy), under a template that
+     * emits them. Core then appends a trailing label to the reading's row, an assistant with no tool call that this
+     * view carries (Core labels.ts `plan`, identity.ts `apply`), so the sent request holds R as at least that text. */
+    readonly pendingLabels?: boolean
 }
 
 /** Policy has row IDs on assistants, not on non-hosted results. A repeated call
@@ -113,7 +117,7 @@ export function canonicalCountingView(
     type Call = { message: WithParts; part: any; row: string; addressable: boolean }
     const calls = new Map<string, Call>(), nearest = new Map<string, Call>()
     const canonicalAnchor = resolveAnchor(request.messages, reading)
-    let readingUnit: WithParts | undefined, readingReasoning = false
+    let readingUnit: WithParts | undefined, readingIndex = -1
     for (const [index, canonical] of request.messages.entries()) {
         const source = sources?.get(canonical)
         // User/system additions remain distinct even when the converter sources
@@ -146,7 +150,7 @@ export function canonicalCountingView(
         }
         indices.get(message.info.id)!.push(index)
         if (reading && canonical.role === "assistant" && canonical.id === reading.assistantMessageID &&
-            (!sources || source?.row === reading.assistantMessageID)) readingUnit = message
+            (!sources || source?.row === reading.assistantMessageID)) { readingUnit = message; readingIndex = index }
         for (const [partIndex, part] of canonical.content.entries()) {
             const value = part as any
             const local = source && canonical.role !== "system" &&
@@ -191,11 +195,6 @@ export function canonicalCountingView(
                     })
                 }
             } else if (value.type === "text" || value.type === "reasoning") {
-                // Core sends a reasoning part only when it has text or provider metadata (to-llm-message.ts `meaningful`);
-                // this one is in the request, so the reading's own unit is present even when it ended its turn on
-                // reasoning alone.
-                if (value.type === "reasoning" && message === readingUnit && (value.text || Object.keys(value.providerMetadata ?? {}).length))
-                    readingReasoning = true
                 const payload = Object.values(value.providerMetadata ?? {}).find((entry: any) =>
                     typeof entry?.reasoningEncryptedContent === "string") as any
                 message.parts.push({ id, type: value.type, text: value.text ?? "",
@@ -229,11 +228,15 @@ export function canonicalCountingView(
     // The canonical last-source position is NOT a measured user anchor. R's
     // actual assistant/tool unit starts growth; auxiliary messages after its
     // first member remain post-R even when inserted before its paired result.
-    // R anchors when this request carries something of it: a tool, non-blank text, or reasoning Core sends. A unit
-    // with none of these (empty, or blank text only) is not R's own message, and a message merely sourced to R's row
-    // never anchors in its place. The render view carries no row labels, so a reply that ended on reasoning alone
-    // has only its reasoning here (status inflation, b6f2549).
-    const anchor = canonicalAnchor >= 0 && readingUnit && (readingReasoning || readingUnit.parts.some((part) =>
+    // R anchors on what the sent request carries of it: a tool or non-blank text (its row label included), never on a
+    // message merely sourced to R's row. A render copy has no labels yet; under an emitting template Core will label
+    // R, so R anchors there as it will in the request sent, even when it ended its turn on reasoning alone (status
+    // inflation, b6f2549) or converted to Core's empty placeholder. Its reasoning is not the evidence: a provider
+    // adapter can still drop it. Core strips a placeholder with only placeholders after it, so that one is absent.
+    const original = request.messages[readingIndex]
+    const labelled = !!options.pendingLabels && !!readingUnit && (original?.content.length !== 0 ||
+        request.messages.slice(readingIndex + 1).some((message) => message.role !== "assistant" || message.content.length > 0))
+    const anchor = canonicalAnchor >= 0 && readingUnit && (labelled || readingUnit.parts.some((part) =>
         part.type === "tool" || (part.type === "text" && part.text.trim().length > 0))) ? readingUnit : undefined
     const position = (unit: WithParts) => unit === anchor ? indices.get(unit.info.id)![0] : indices.get(unit.info.id)!.at(-1)!
     messages.sort((left, right) => position(left) - position(right))

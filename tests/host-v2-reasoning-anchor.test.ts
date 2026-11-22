@@ -1,113 +1,153 @@
 /**
  * Reasoning-only readings (Director msg6639, defect B; trace outer b6f2549). ICM's render-time figure counts the
- * context event's messages, which carry no row labels yet (Core appends them after the hook, llm.ts appendLabels).
+ * context event's messages, which carry no row labels yet (Core appends them after the hook: identity.ts `apply`).
  * A reply that ended its turn on reasoning alone (finish stop, no text, no tool call) then had nothing the anchor rule
  * accepted, so the reading was present but unanchored and ICM 88218dd0 counted reading base + whole view: the
- * first-of-turn status, threshold directives, capacity-phase entry and overflowPending read about 2x. The sent request
- * anchored, because Core's label is text there.
+ * first-of-turn status, threshold notices, capacity-phase entry and overflowPending read about 2x. The sent request
+ * anchored, because Core's trailing label is text there.
  *
- * The rule under test: a reading whose reasoning Core sends anchors on its own unit, in the render view as in the
- * sent one, so the render figure is the request's own figure on the reading's base. Units Core never sends (empty,
- * blank text, reasoning with neither text nor metadata) still do not anchor, and are counted whole (anchor-absent).
+ * The rule under test: in the render view, under a label template that emits, the reading's own row anchors, because
+ * Core will label it (labels.ts `plan`: a trailing label for an assistant with no tool call that is converted, or its
+ * empty placeholder), so the sent request holds it at least as that label. The reasoning itself is NOT the evidence:
+ * a provider adapter can drop it (an unsigned Claude thinking block after a model switch; a Responses item with no
+ * encrypted content), so with labels off a reasoning-only reading is still counted whole (82d8a2d6's rule), and the
+ * transport view anchors only on what it carries. Round-4 review: outer 09c1738f.
  *
  * Fixtures: tests/instruments/icm3-accounting-fixture.ts (C0 fake) and the A3 fixture (Core's own conversion and
  * labels); synthetic rows only.
  */
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { setup, canonical, id, usage } from "./instruments/icm3-accounting-fixture"
+import { setup, canonical, id, usage, request } from "./instruments/icm3-accounting-fixture"
 import { SESSION } from "../.c0/packages/core/test/acf/context/suite"
 import { getCapacityFigure } from "../lib/state/context-count"
-import { applicationCountingView } from "../lib/host/v2/application-accounting"
+import { observeAccountingTemplate } from "../lib/host/v2/accounting-facts"
+import { icmLabelTemplate } from "../lib/host/v2/labels"
 import { createA3Fixture } from "./host-v2-a3-phaseb-fixture"
 
 const D = 100_000 // the reading's usage (input 99,999 + output 1): above the whole view, so base, whole and both differ
 const BODY = "primary recoverable evidence ".repeat(1_500)
 const THINKING = [{ type: "reasoning", text: "Weighing the evidence before the next step." }]
+const LABEL = 32 // the row label Core appends to the sent request's R, which the render copy does not carry yet
+const A3_BASE = 150_000 // the A3 reply's usage: above that fixture's whole request (~56K), so the arithmetics separate
 
-/** The render figure (unlabelled, no sources) and the sent request's figure of the same request, plus R-88's whole
- * count of it as the double-count discriminator. */
-async function figures(content: any[], stored: any[] = content) {
-    const t = await setup({ content: stored, finish: "stop", tokens: usage(D - 1) }, BODY)
-    const r = canonical("assistant", id("reading"), content)
-    const user = canonical("user", "msg_turn", [{ type: "text", text: "And the next question." }])
-    const render = await t.accounting.policyFigure(SESSION, { messages: [t.a, t.b, r, user],
-        system: [{ type: "text", text: "header" }], tools: [] } as any)
-    const status = getCapacityFigure(t.slot.policy!)?.count
-    const sources = new Map(t.sources); sources.set(r, { row: id("reading") }); sources.set(user, { row: "msg_turn" } as any)
-    const sent = await t.project([t.a, t.b, r, user], sources)
-    const view = t.accounting.request(t.slot)!.view!
-    const o = await setup({ content: stored, finish: "stop", tokens: usage(D - 1) }, BODY, { path: "a" }, [], "read", { beforeEnrollment: true })
-    const whole = (await o.project([o.a, o.b, r, user], sources)).figure
-    return { render, status, sent: sent.figure, anchored: view.messages[view.anchorIndex]?.info.id === id("reading"), whole }
+type Labels = "on" | "off" | "none"
+async function session(stored: any[], labels: Labels, history: { beforeEnrollment?: true } = {}) {
+    const t = await setup({ content: stored, finish: "stop", tokens: usage(D - 1) }, BODY, { path: "a" }, [], "read", history)
+    const template = icmLabelTemplate(t.config)
+    if (labels !== "none") observeAccountingTemplate(t.slot.accounting!, { ...template, emit: labels === "on" }, t.f.revision)
+    const suffix = template.separator + template.open + template.prefix + "2".padStart(template.minDigits, "0") + template.close
+    return { t, suffix }
 }
 
-test("B: after a reasoning-only reply, the next turn's render figure stands on the reading's base, not base + whole view", async () => {
-    const f = await figures(THINKING)
+/** The render figure (unlabelled, no sources), the status it publishes, the sent request's figure (R labelled by Core
+ * when labels are on) and R-88's whole count of the same render request as the double-count discriminator. */
+async function figures(content: any[], labels: Labels, options: { sentLabel?: boolean; after?: boolean; stored?: any[] } = {}) {
+    const stored = options.stored ?? content
+    const { t, suffix } = await session(stored, labels)
+    const r = canonical("assistant", id("reading"), content)
+    const user = canonical("user", "msg_turn", [{ type: "text", text: "And the next question." }])
+    const tail = options.after === false ? [] : [user]
+    const render = await t.accounting.policyFigure(SESSION, request([t.a, t.b, r, ...tail]))
+    const status = getCapacityFigure(t.slot.policy!)?.count
+    const labelled = options.sentLabel ?? labels === "on"
+    const sentR = labelled ? canonical("assistant", id("reading"), [...content, { type: "text", text: suffix }]) : r
+    const sources = new Map(t.sources); sources.set(sentR, { row: id("reading") }); sources.set(user, { row: "msg_turn" } as any)
+    const sent = (await t.project([t.a, t.b, sentR, ...tail], sources)).figure
+    const view = t.accounting.request(t.slot)!.view!
+    const o = (await session(stored, labels, { beforeEnrollment: true })).t
+    const whole = (await o.project([o.a, o.b, r, ...tail], sources)).figure
+    return { render: render!, status, sent, sentAnchored: view.messages[view.anchorIndex]?.info.id === id("reading"), whole }
+}
+const onBase = (figure: number, whole: number) => figure >= D && figure - D < whole / 2
+
+test("B: labels on, after a reasoning-only reply the next turn's render figure stands on the reading's base", async () => {
+    const f = await figures(THINKING, "on")
     assert.ok(f.whole > 2_000, `PREMISE: the view is large enough to discriminate (${f.whole})`)
-    assert.equal(f.anchored, true, "the sent request anchors on the reading")
-    assert.ok(f.render! >= D, `the provider base is used (${f.render})`)
-    assert.ok(f.render! - D < f.whole / 2, `not on top of the whole view (${f.render} vs base ${D} + whole ${f.whole})`)
-    assert.equal(f.render, f.sent, "the render figure is the sent request's own figure")
+    assert.equal(f.sentAnchored, true, "PREMISE: the sent request anchors on R's label")
+    assert.ok(onBase(f.render, f.whole), `on the base, not base + whole view, nor the whole count (${f.render}; whole ${f.whole})`)
+    assert.ok(f.sent - f.render >= 0 && f.sent - f.render <= LABEL, `the sent figure adds only R's label (${f.render} -> ${f.sent})`)
     assert.equal(f.status, f.render, "and it is the status figure")
 })
 
-test("control: a reasoning-plus-text reply is anchored as before, render equal to sent", async () => {
-    const f = await figures([...THINKING, { type: "text", text: "answer" }])
-    assert.equal(f.anchored, true)
-    assert.ok(f.render! >= D && f.render! - D < f.whole / 2, `anchored on the base (${f.render})`)
-    assert.equal(f.render, f.sent)
-    assert.equal(f.status, f.render)
+test("B: a reply that converted to Core's empty placeholder anchors on the label Core will give it", async () => {
+    const f = await figures([], "on")
+    assert.equal(f.sentAnchored, true)
+    assert.ok(onBase(f.render, f.whole), `${f.render}`)
+    assert.ok(f.sent - f.render >= 0 && f.sent - f.render <= LABEL)
 })
 
-test("a reasoning part Core would not send does not anchor: counted whole, never base + whole view", async () => {
-    const f = await figures([{ type: "reasoning", text: "" }])
-    assert.equal(f.anchored, false)
-    assert.ok(f.render! < D, `counted whole, no base (${f.render})`)
-    assert.equal(f.render, f.whole, "exactly R-88's whole count")
-    assert.equal(f.sent, f.whole)
+test("a placeholder with nothing after it is stripped by Core, so it does not anchor: counted whole", async () => {
+    const { t } = await session([], "on")
+    const r = canonical("assistant", id("reading"), [])
+    const render = await t.accounting.policyFigure(SESSION, request([t.a, t.b, r]))
+    const o = (await session([], "on", { beforeEnrollment: true })).t
+    const whole = (await o.project([o.a, o.b, r], new Map([...o.sources, [r, { row: id("reading") }]]))).figure
+    assert.ok(render! < D, `no base (${render})`)
+    assert.equal(render, whole)
 })
 
-test("signed or encrypted reasoning with no readable text is sent, so it anchors", async () => {
-    for (const metadata of [{ anthropic: { signature: "sig" } }, { openai: { reasoningEncryptedContent: "SECRET" } }]) {
-        // Stored rows keep provider state as `native`; Core's canonical request carries it as providerMetadata.
-        const f = await figures([{ type: "reasoning", text: "", providerMetadata: metadata }], [{ type: "reasoning", text: "" }])
-        assert.equal(f.anchored, true, JSON.stringify(metadata))
-        assert.ok(f.render! >= D && f.render! - D < f.whole / 2, `${JSON.stringify(metadata)}: ${f.render}`)
-        assert.equal(f.render, f.sent)
+test("labels off: a reasoning-only reading is counted whole in both views (its reasoning may not be sent)", async () => {
+    for (const labels of ["off", "none"] as const) {
+        const f = await figures(THINKING, labels)
+        assert.equal(f.sentAnchored, false, labels)
+        assert.ok(f.render < D, `${labels}: no base (${f.render})`)
+        assert.equal(f.render, f.whole, `${labels}: exactly R-88's whole count`)
+        assert.equal(f.sent, f.whole)
+        // Signed or encrypted reasoning is no different: the adapter, not this view, decides whether it is sent.
+        // Stored rows keep provider state as `native`; only Core's canonical request carries providerMetadata.
+        const signed = await figures([{ type: "reasoning", text: "", providerMetadata: { anthropic: { signature: "sig" } } }], labels,
+            { stored: [{ type: "reasoning", text: "" }] })
+        assert.equal(signed.render, signed.whole, `${labels}: signed reasoning alone is not evidence`)
     }
 })
 
-test("application view without a request frame: R anchors on reasoning Core keeps, not on reasoning it drops", () => {
-    const row = (dropped: boolean) => ({ info: { id: "msg_r", role: "assistant", time: { created: 2 } },
-        parts: [{ id: "msg_r#0", type: "reasoning", text: "thinking" }], host: { row: { id: "msg_r", type: "assistant", reasoningDropped: dropped } } }) as any
-    const user = { info: { id: "msg_u", role: "user", time: { created: 1 } }, parts: [{ id: "msg_u#0", type: "text", text: "q" }] } as any
-    const reading = { assistantMessageID: "msg_r" } as any
-    assert.equal(applicationCountingView(undefined, [], [user, row(false)], false, reading).anchorIndex, 1)
-    assert.equal(applicationCountingView(undefined, [], [user, row(true)], false, reading).anchorIndex, -1)
-    const blank = { ...row(false), parts: [{ id: "msg_r#0", type: "reasoning", text: "" }] }
-    assert.equal(applicationCountingView(undefined, [], [user, blank], false, reading).anchorIndex, -1)
+test("the sent request anchors only on what it carries: labels on but no label on R there, counted whole", async () => {
+    const f = await figures(THINKING, "on", { sentLabel: false })
+    assert.equal(f.sentAnchored, false)
+    assert.ok(f.sent < D, `${f.sent}`)
+})
+
+test("control: a reasoning-plus-text reply anchors as before, labels on or off", async () => {
+    const content = [...THINKING, { type: "text", text: "answer" }]
+    const on = await figures(content, "on"), off = await figures(content, "off")
+    for (const [name, f] of [["on", on], ["off", off]] as const) {
+        assert.equal(f.sentAnchored, true, name)
+        assert.ok(onBase(f.render, f.whole), `${name}: ${f.render}`)
+        assert.equal(f.status, f.render)
+    }
+    assert.equal(off.render, off.sent, "off: render and sent are the same request")
+    assert.ok(on.sent - on.render >= 0 && on.sent - on.render <= LABEL)
 })
 
 /** B end to end: Core's own conversion, its labels after the hook, the render's early figure read where the status
  * line is written (after the context hook, before project). */
-for (const [name, content] of [
-    ["B (A3)", THINKING],
-    ["control (A3)", [...THINKING, { type: "text", text: "Here is the answer." }]],
+for (const [name, content, labels] of [
+    ["B (A3)", THINKING, "on"],
+    ["control (A3)", [...THINKING, { type: "text", text: "Here is the answer." }], "on"],
+    ["labels off (A3)", THINKING, "off"],
 ] as const)
 test(`${name}: the next turn's early figure is the sent request's figure`, async () => {
-    const h = await createA3Fixture()
+    const h = await createA3Fixture(labels === "off" ? { change: (config: any) => { config.tools.compress.permission = "deny" } } : {})
     try {
         await h.prepare("msg_think")
-        await h.complete("msg_think", 50_000, content as any[], { finish: "stop" })
+        await h.complete("msg_think", A3_BASE, content as any[], { finish: "stop" })
         h.append({ id: "msg_turn", type: "user", text: "And the next question." })
         let early: number | undefined
         const step = await h.prepare("msg_next", 0, { mutate: () => { early = h.state().nextRequestEstimate?.count } })
         const frame = h.services.accounting.getFrame(h.sid)!
-        assert.equal(frame.view.messages[frame.view.anchorIndex]?.info.id, "msg_think", "PREMISE: the sent request anchors on the reply")
-        assert.ok(step.projection.figure >= 50_000)
-        assert.ok(early! >= 50_000, `${name}: the early figure stands on the reading's base (${early})`)
-        // Core's row labels are appended after the render, so the sent request carries a few more tokens.
-        assert.ok(Math.abs(step.projection.figure - early!) <= 64, `${name}: early ${early} vs sent ${step.projection.figure}`)
+        const anchored = frame.view.messages[frame.view.anchorIndex]?.info.id === "msg_think"
+        const sent = step.projection.figure
+        if (labels === "off") {
+            assert.equal(anchored, false, "PREMISE: with no label the sent request does not anchor on the reply")
+            assert.ok(sent < A3_BASE && early! < A3_BASE, `${name}: both whole (${early}, ${sent})`)
+            // Whole counts: the early figure prices ICM's own system prompt, appended after the render, and the offered
+            // tool definitions, which this fixture's sent request omits (its tools are []).
+            assert.ok(early! - sent >= 0 && early! - sent <= 512, `${name}: early ${early} vs sent ${sent}`)
+        } else {
+            assert.equal(anchored, true, "PREMISE: the sent request anchors on the reply")
+            assert.ok(early! >= A3_BASE, `${name}: the early figure stands on the reading's base (${early})`)
+            assert.ok(Math.abs(sent - early!) <= 64, `${name}: early ${early} vs sent ${sent}`)
+        }
     } finally { await h.close() }
 })

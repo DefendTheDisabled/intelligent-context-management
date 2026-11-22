@@ -220,20 +220,42 @@
     "expect": "killed"
   },
   {
-    "id": "AF-B-reasoning-only-reading-never-anchors",
-    "file": "lib/host/v2/canonical-counting.ts",
-    "from": "                    readingReasoning = true",
-    "to": "                    readingReasoning = false",
+    "id": "AF-B-render-view-not-pending-labels",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "            reasoning: slot.accounting?.reasoning, model, pendingLabels: !transport && template?.emit === true,",
+    "to": "            reasoning: slot.accounting?.reasoning, model, pendingLabels: false,",
     "tests": [
       "tests/host-v2-reasoning-anchor.test.ts"
     ],
-    "pattern": "^B: after a reasoning-only reply",
+    "pattern": "^B: labels on",
     "expect": "killed"
   },
   {
-    "id": "AF-B-render-anchor-ignores-reasoning",
+    "id": "AF-B-transport-view-assumes-pending-labels",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "            reasoning: slot.accounting?.reasoning, model, pendingLabels: !transport && template?.emit === true,",
+    "to": "            reasoning: slot.accounting?.reasoning, model, pendingLabels: template?.emit === true,",
+    "tests": [
+      "tests/host-v2-reasoning-anchor.test.ts"
+    ],
+    "pattern": "anchors only on what it carries",
+    "expect": "killed"
+  },
+  {
+    "id": "AF-B-pending-labels-ignore-emit",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "            reasoning: slot.accounting?.reasoning, model, pendingLabels: !transport && template?.emit === true,",
+    "to": "            reasoning: slot.accounting?.reasoning, model, pendingLabels: !transport,",
+    "tests": [
+      "tests/host-v2-reasoning-anchor.test.ts"
+    ],
+    "pattern": "^labels off: a reasoning-only reading",
+    "expect": "killed"
+  },
+  {
+    "id": "AF-B-labelled-reading-not-anchored",
     "file": "lib/host/v2/canonical-counting.ts",
-    "from": "    const anchor = canonicalAnchor >= 0 && readingUnit && (readingReasoning || readingUnit.parts.some((part) =>",
+    "from": "    const anchor = canonicalAnchor >= 0 && readingUnit && (labelled || readingUnit.parts.some((part) =>",
     "to": "    const anchor = canonicalAnchor >= 0 && readingUnit && (false || readingUnit.parts.some((part) =>",
     "tests": [
       "tests/host-v2-reasoning-anchor.test.ts"
@@ -242,58 +264,47 @@
     "expect": "killed"
   },
   {
-    "id": "AF-B-unsent-reasoning-anchors",
+    "id": "AF-B-terminal-placeholder-anchors",
     "file": "lib/host/v2/canonical-counting.ts",
-    "from": "                if (value.type === \"reasoning\" && message === readingUnit && (value.text || Object.keys(value.providerMetadata ?? {}).length))",
-    "to": "                if (value.type === \"reasoning\" && message === readingUnit)",
+    "from": "    const labelled = !!options.pendingLabels && !!readingUnit && (original?.content.length !== 0 ||",
+    "to": "    const labelled = !!options.pendingLabels && !!readingUnit && (true ||",
     "tests": [
       "tests/host-v2-reasoning-anchor.test.ts"
     ],
-    "pattern": "Core would not send does not anchor",
+    "pattern": "placeholder with nothing after it",
     "expect": "killed"
   },
   {
-    "id": "AF-B-unsent-reasoning-forges-recovery-anchor",
+    "id": "AF-B-placeholder-never-labelled",
     "file": "lib/host/v2/canonical-counting.ts",
-    "from": "                if (value.type === \"reasoning\" && message === readingUnit && (value.text || Object.keys(value.providerMetadata ?? {}).length))",
-    "to": "                if (value.type === \"reasoning\" && message === readingUnit)",
-    "tests": [
-      "tests/host-v2-accounting-kernel.test.ts"
-    ],
-    "pattern": "does not forge an absent/empty assistant anchor",
-    "expect": "killed"
-  },
-  {
-    "id": "AF-B-signed-reasoning-metadata-ignored",
-    "file": "lib/host/v2/canonical-counting.ts",
-    "from": "                if (value.type === \"reasoning\" && message === readingUnit && (value.text || Object.keys(value.providerMetadata ?? {}).length))",
-    "to": "                if (value.type === \"reasoning\" && message === readingUnit && value.text)",
+    "from": "        request.messages.slice(readingIndex + 1).some((message) => message.role !== \"assistant\" || message.content.length > 0))",
+    "to": "        false)",
     "tests": [
       "tests/host-v2-reasoning-anchor.test.ts"
     ],
-    "pattern": "signed or encrypted reasoning",
+    "pattern": "converted to Core's empty placeholder",
     "expect": "killed"
   },
   {
-    "id": "AF-B-frameless-view-ignores-reasoning",
-    "file": "lib/host/v2/application-accounting.ts",
-    "from": "            part.type === \"reasoning\" && part.text.length > 0 && message.host?.row.reasoningDropped !== true)) : -1,",
-    "to": "            false)) : -1,",
+    "id": "AF-B-early-figure-omits-icm-system",
+    "file": "lib/host/v2/driver-services.ts",
+    "from": "            const system = icmSystem === undefined ? event.system : [...event.system, { type: \"text\", text: icmSystem }]",
+    "to": "            const system = event.system",
     "tests": [
       "tests/host-v2-reasoning-anchor.test.ts"
     ],
-    "pattern": "application view without a request frame",
+    "pattern": "^labels off \\(A3\\)",
     "expect": "killed"
   },
   {
-    "id": "AF-B-frameless-view-anchors-dropped-reasoning",
-    "file": "lib/host/v2/application-accounting.ts",
-    "from": "            part.type === \"reasoning\" && part.text.length > 0 && message.host?.row.reasoningDropped !== true)) : -1,",
-    "to": "            part.type === \"reasoning\" && part.text.length > 0)) : -1,",
+    "id": "AF-B-reconcile-drops-icm-system",
+    "file": "lib/host/v2/assembly.ts",
+    "from": "            row ? (row.observed ??= await observation.observe(event, entry, row)) : await observation.observe(event, entry), icmSystem(entry)),",
+    "to": "            row ? (row.observed ??= await observation.observe(event, entry, row)) : await observation.observe(event, entry)),",
     "tests": [
       "tests/host-v2-reasoning-anchor.test.ts"
     ],
-    "pattern": "application view without a request frame",
+    "pattern": "^labels off \\(A3\\)",
     "expect": "killed"
   }
 ]

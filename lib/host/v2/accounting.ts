@@ -648,9 +648,11 @@ export function createIcmV2Accounting(options: {
         shells: ReadonlyMap<string, import("./shell-rows").ShellResultSpan> = slot.shellResultSpans, evidence = new Map<string, WithParts>(),
         model = policy(slot).replayedRequestModel ?? undefined) => {
         if (prep.selected) evidence.set(prep.selected.info.id, prep.selected.message)
+        const template = slot.accounting?.template?.template
+        // The policy (render) view precedes Core's row labels; the transport view carries them (defect B, b6f2549).
         return canonicalCountingView(request, prep.facts.reading, transport ? transportAnchor(sources!) : policyAnchor, sources, {
-            sessionID: prep.facts.sessionID, shells, template: slot.accounting?.template?.template, evidence,
-            reasoning: slot.accounting?.reasoning, model,
+            sessionID: prep.facts.sessionID, shells, template, evidence,
+            reasoning: slot.accounting?.reasoning, model, pendingLabels: !transport && template?.emit === true,
         })
     }
     /** Survival: Core stopped waiting for this request's preparation and it has not completed. The request is counted
