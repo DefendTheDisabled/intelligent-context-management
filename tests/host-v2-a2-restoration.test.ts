@@ -211,18 +211,26 @@ test(`A2 R56 current output retirement -> first covering BOUND reading, pinned u
     await loadTool(f)
     const after = await project(f, view.revision, reading, messages)
     const oracleCharge = await outputUndoCharge(body, after.frame.counter)
-    const charge = scope === "post-anchor" ? 0 : oracleCharge
+    // anchorfix (Director msg6222 A): with the anchor absent the request is counted whole, from no provider base, so the
+    // current body is in the count once and no restoration is charged on top of it.
+    const charge = scope === "post-anchor" || scope === "anchor-absent" ? 0 : oracleCharge
     assert.ok(oracleCharge > 1_000)
     assert.equal(after.frame.restoration(after.frame.view.messages), charge)
-    assert.equal(after.figure, await boundExpected(f, reading, after.frame, charge))
+    if (scope === "anchor-absent") {
+        // R-88's whole count of the same request: the same rows with the current body, the reading never admitted.
+        const whole = await setup({}, body, undefined, undefined, undefined, { beforeEnrollment: true })
+        const oracleWhole = await whole.project([whole.a, whole.b], whole.sources)
+        assert.equal(whole.accounting.request(whole.slot)?.view?.anchorIndex, -1, "PREMISE: the R-88 oracle counts unanchored")
+        assert.equal(after.figure, oracleWhole.figure, "the anchor-absent request is R-88's whole count of the same request")
+    } else assert.equal(after.figure, await boundExpected(f, reading, after.frame, charge))
     assert.equal(after.frame.view.anchorIndex < 0, scope === "anchor-absent")
     assert.equal(creditAfterReading(f.slot.accounting!, reading, after.frame.counter.kind).pre, 0)
     if (scope === "bound" || scope === "unbound") {
         assert.equal(after.figure, 10_000 + oracleCharge, "current body charged; unavailable displaced price and vanished text earn zero credit")
         assert.notEqual(after.figure, 10_000 + oracleCharge - after.frame.counter.count(replacement))
     }
-    if (scope === "anchor-absent") assert.ok(after.figure > 10_000 + oracleCharge,
-        "intentional EXTRA restoration remains on top of v1's full-view fallback, not the unbound-reading case")
+    if (scope === "anchor-absent") assert.ok(after.figure < 10_000 + oracleCharge,
+        "counted whole: neither the reading's base nor an extra restoration term on top of v1's full-view fallback")
     if (scope === "post-anchor") assert.ok(after.figure > before.figure,
         "current suffix body is still priced by growth, without a second restoration term")
     const seq = f.fake.drive.snapshot().clock + 1
