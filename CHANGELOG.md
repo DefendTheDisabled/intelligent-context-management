@@ -45,10 +45,13 @@ repeats ICM's command folder.
   reading's own response, ICM now estimates the complete request, as it does for a request with no reading
   yet, without reusing that reading's provider count. Requests that contain it are counted as before.
   Overflow protection values a queued change that removes the reading's response against the figure it had
-  before, so a change that adds tokens is not taken for one that frees them.
+  before, spending only the relief that reading's count supports, so a change that adds tokens, or one whose
+  removal the reading cannot vouch for, is not taken for one that frees them; where that before figure is not
+  a clean count, it withholds instead and keeps the queue.
 - **The early figure of a request counted whole includes the offered tool definitions.** ICM publishes a
   figure for a request before acf-opencode prepares it, for its phase and notice decisions. For a request ICM
-  counts whole (a session's first request, and the requests above), that figure left out the tool definitions
+  counts whole (one with no reading ICM can use yet, such as a session's first request or one after ICM enrolls
+  or imports a session, and the requests above), that figure left out the tool definitions
   offered to the model, which the request's final count includes.
 - **A request whose output limit acf-opencode changed keeps its debug snapshot and notice evidence.** When
   acf-opencode changed a request's output limit to fit its context figure, ICM lost what it had recorded for

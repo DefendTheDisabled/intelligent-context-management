@@ -10,6 +10,11 @@ import type { RecordApplicationValuation, RecordApplicationValued } from "./reco
 import type { AccountingDelta } from "./accounting-facts"
 import type { RemovalAdjustment } from "../../accounting/removal-guard"
 
+/** A floor valuation that cannot place its after-figure on the before figure's basis (anchorfix review 2). The floor
+ * keeps tier zero, the staged queue, intact and offers withholding alone; this is a deferral, not a failed
+ * management attempt. */
+export class FloorValuationDeferred extends Error {}
+
 /** In-flight preparation facts, retained by reference only for this step's floor
  * (including provider rejection). Never used as an ordinary history cache. */
 export interface AccountingRequestData {

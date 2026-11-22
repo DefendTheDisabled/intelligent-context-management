@@ -174,5 +174,49 @@
     ],
     "pattern": "differing only in revision",
     "expect": "killed"
+  },
+  {
+    "id": "AF-floor-after-figure-spends-counts-only-relief",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "                        figure = frame.figure - (admittedPre + guard.postDelta)",
+    "to": "                        figure = frame.figure - priced.relief",
+    "tests": [
+      "tests/host-v2-floor.test.ts"
+    ],
+    "pattern": "admitted relief: contradicted debit",
+    "expect": "killed"
+  },
+  {
+    "id": "AF-floor-unbound-reading-spends-pre-debit",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "                        const admittedPre = cut?.revision === undefined ? Math.min(0, guard.preDelta) : guard.preDelta",
+    "to": "                        const admittedPre = guard.preDelta",
+    "tests": [
+      "tests/host-v2-floor.test.ts"
+    ],
+    "pattern": "admitted relief: unbound reading",
+    "expect": "killed"
+  },
+  {
+    "id": "AF-floor-degraded-before-figure-spent",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "                        if (typeof frame.figure !== \"number\" || !Number.isFinite(frame.figure) || frame.degradation)",
+    "to": "                        if (typeof frame.figure !== \"number\" || !Number.isFinite(frame.figure))",
+    "tests": [
+      "tests/host-v2-floor.test.ts"
+    ],
+    "pattern": "admitted relief: degraded before figure",
+    "expect": "killed"
+  },
+  {
+    "id": "AF-floor-valuation-deferral-settles-as-failure",
+    "file": "lib/host/v2/floor.ts",
+    "from": "            if (!(error instanceof FloorQueueDeferred || error instanceof FloorValuationDeferred)) failure = { error: String(error), scope }",
+    "to": "            if (!(error instanceof FloorQueueDeferred)) failure = { error: String(error), scope }",
+    "tests": [
+      "tests/host-v2-floor.test.ts"
+    ],
+    "pattern": "admitted relief: degraded before figure",
+    "expect": "killed"
   }
 ]

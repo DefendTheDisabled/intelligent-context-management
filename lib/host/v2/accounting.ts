@@ -42,6 +42,7 @@ import { anchorPartSide } from "../../state/utils"
 import type { ContextDomain, OwnerHooks, PreRenderFacts, Projection, Reading, View, LabelTemplate } from "./owner-contract"
 import { separateOutputBudget } from "../../shared-utils"
 import type { AccountingRequest, AccountingRequestData, AccountingTokenQuote, AccountingInstallation, ValueIcmApplication, ApplicationCountingObservation } from "./accounting-contract"
+import { FloorValuationDeferred } from "./accounting-contract"
 import { LEGACY_BODY_PROFILE_ID } from "../../accounting/legacy-body-counter"
 import type { RecordApplicationValuation, RecordApplicationValued } from "./records/tool-bridge"
 import { suppressedBlocks, type SelectAppliedCalls } from "./applied-call-policy"
@@ -1050,11 +1051,16 @@ export function createIcmV2Accounting(options: {
                         // The change removes the reading's anchor. The kernel would count the after-view whole (anchor-
                         // absent), from no provider base, while the floor's before figure stands on that base: their
                         // difference is a change of basis, not relief, and could hide a change that adds tokens. The
-                        // after-figure stays on the before figure's basis instead: the before figure less this change's own
-                        // priced relief (the counts-only relief: the guard's credited relief under the reasoning-credit
-                        // policy, the raw total elsewhere). Growth keeps its sign, so a growing change offers no relief.
-                        if (typeof frame.figure !== "number") throw new Error("ICM floor after-figure has no before figure on the reading's basis; retain the queue")
-                        figure = frame.figure - priced.relief
+                        // after-figure stays on the before figure's basis instead: the before figure less the relief this
+                        // change may spend against it. That is the guard's admitted relief, additions keeping their sign
+                        // (a debit the reading contradicts earns nothing, so a growing change offers no relief); against
+                        // an unbound reading (R-76) no positive pre-reading debit, since its cut is unknown (review 2).
+                        // A before figure that is missing or counted with byte-substituted terms is no basis: defer, and
+                        // the floor offers withholding alone with the queue retained.
+                        if (typeof frame.figure !== "number" || !Number.isFinite(frame.figure) || frame.degradation)
+                            throw new FloorValuationDeferred("ICM floor after-figure has no counted before figure on the reading's basis; the queue is retained")
+                        const admittedPre = cut?.revision === undefined ? Math.min(0, guard.preDelta) : guard.preDelta
+                        figure = frame.figure - (admittedPre + guard.postDelta)
                     } else if (floor && frame?.counter?.kind === counter.kind) {
                         const afterPartition = applicationPartition(afterView.messages, cut)
                         // Projection owns AFTER coverage; the writer's R72 closure above stays on its BEFORE cut.

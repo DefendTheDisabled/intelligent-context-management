@@ -3958,15 +3958,22 @@ test(`R81 PUBLIC later-writer ordering: ${writer}, ${held ? "pending correction"
     }
 })
 
-for (const [preserveR, growth] of [[true, false], [false, false], [false, true]] as const)
-test(`F3 composed after-figure: ${preserveR ? "preserved R excludes post-R restoration" : growth ? "removed R by a change that grows the request: no relief, withholding offered" : "removed R: the after-figure stays on the before figure's basis, no restoration debt charged again"}`, async (ctx) => {
+// anchorfix review 2: `admitted` cases remove R with margins where the change's raw relief (305) exceeds the need
+// (250). Only the bound control's guard admits it; a contradicted debit (reading total 80) and an unbound reading
+// (R-76: no revision or attempt) admit less, so their primary offer must withhold.
+const F3_CASES = [[true, false, undefined], [false, false, undefined], [false, true, undefined],
+    [false, false, "bound control"], [false, false, "contradicted debit"], [false, false, "unbound reading"],
+    [false, false, "degraded before figure"]] as const
+for (const [preserveR, growth, admitted] of F3_CASES)
+test(`F3 composed after-figure: ${admitted ? `removed R, admitted relief: ${admitted}` : preserveR ? "preserved R excludes post-R restoration" : growth ? "removed R by a change that grows the request: no relief, withholding offered" : "removed R: the after-figure stays on the before figure's basis, no restoration debt charged again"}`, async (ctx) => {
     const restoreBinding = setHostToolBinding(V2_HOST_BINDING)
     try {
         const model = { providerID: "openai", id: "gpt-6.1-sol" } as ReturnType<typeof facts>["model"]
+        const readingTotal = admitted === "contradicted debit" ? 80 : 10000
         const t = await setup({ model, now: () => 0, produceReadingAfterEnrollment: true, rows: [
             { seq: 1, message: decodeRow({ id: id("f3_goal"), type: "user", text: "Investigate the retained evidence", time: { created: 100 } }) },
             raw(2, "f3_left", [{ type: "text", text: "Earlier source analysis. ".repeat(80) }], { model }),
-            raw(4, "reading", [{ type: "text", text: "The prior answer" }], { model, tokens: usage() }),
+            raw(4, "reading", [{ type: "text", text: "The prior answer" }], { model, tokens: usage(readingTotal) }),
         ] })
         const state = t.slot.policy!, logger: any = { debug() {}, info() {}, warn() {}, error() {}, forSession() { return this } }
         t.c.manageNotification = "off"; t.c.protectedUserMessages = false
@@ -3974,14 +3981,16 @@ test(`F3 composed after-figure: ${preserveR ? "preserved R excludes post-R resto
         t.c.tools.settings.appliedCallPlaceholders = false
         // anchorfix review finding 1 (growth): T's read is withholdable, with margins small enough that a change adding
         // tokens leaves a need only withholding can meet.
-        t.c.contextAwareness.overflowProtection.excludedTools = growth ? ["grep", "compress"] : ["read", "grep", "compress"]
-        if (growth) Object.assign(t.c.contextAwareness.overflowProtection, { safetyMargin: 0, operationalRoom: 500 })
+        t.c.contextAwareness.overflowProtection.excludedTools = growth || admitted ? ["grep", "compress"] : ["read", "grep", "compress"]
+        if (growth || admitted) Object.assign(t.c.contextAwareness.overflowProtection, { safetyMargin: 0, operationalRoom: growth ? 500 : 250 })
         // C0's actual prepared/reading producers bind R before T or its products
         // exist. This is a fake historical-binding contract, not a native run.
         await t.core.drive.prepared({ sessionID: SESSION, assistantMessageID: id("reading"), attempt: 0,
             revision: t.f().revision, boundary: model, request: (await t.shown()).request })
-        t.core.drive.reading({ assistantMessageID: id("reading"), tokens: usage() })
+        t.core.drive.reading({ assistantMessageID: id("reading"), tokens: usage(readingTotal) })
         Object.assign(t.f(), { reading: (await t.core.domain.readings(SESSION, {})).find((r) => r.assistantMessageID === id("reading"))! })
+        // R-76's unbound offer shape (a fork-copied reading): no revision or attempt. Planted facts, not a live fork.
+        if (admitted === "unbound reading") { delete (t.f().reading as any).revision; delete (t.f().reading as any).attempt }
         const boundR = structuredClone(t.f().reading!)
         const targetSeq = t.core.drive.snapshot().clock + 1
         t.core.drive.append(raw(targetSeq, "f3_target", [tool("call_f3_target", "original post-R source", "read")], { model }))
@@ -4049,6 +4058,50 @@ test(`F3 composed after-figure: ${preserveR ? "preserved R excludes post-R resto
             ctx.diagnostic(JSON.stringify({ before: before.figure, quoted: quoted.figure, relief: quoted.relief,
                 primary: primary.map((r) => [r.kind, r.meta?.kind]), fallback: (offer.fallback?.records ?? []).map((r: any) => [r.kind, r.meta?.kind]) }))
             assert.ok(primary.some((r) => r.meta?.kind === "withholding"), "the primary offer withholds: the change itself recovers nothing")
+            return
+        }
+        if (admitted === "degraded before figure") {
+            // A before figure with a byte-substituted term is no basis for the after-figure (review 2 finding 2): tier zero
+            // is deferred, not failed. The queue stays staged, withholding is offered alone, and no failed attempt is left
+            // for observe to settle.
+            Object.assign(before, { degradation: { status: "planted", terms: ["planted"], droppedCandidates: [] } })
+            const offer: any = await floor.floor({ sessionID: SESSION, mode: "late", revision: before.revision, projected: before.figure,
+                target: before.figure, rejected: { message: "fake late overflow" }, tailSeq } as any)
+            const last = ((t.slot as any).floor?.offers ?? []).at(-1)
+            const offered: any[] = [...(offer.commit?.records ?? []), ...(offer.fallback?.records ?? [])]
+            ctx.diagnostic(JSON.stringify({ offered: offered.map((r) => [r.kind, r.meta?.kind]), failure: last?.failure,
+                afterFigure: observations.get(before.counter.kind)?.figure }))
+            assert.equal(offered.some((r) => r.kind === "omit" || r.kind === "carrier"), false, "tier zero is not offered on a degraded before figure")
+            assert.ok(offered.length && offered.every((r) => r.meta?.kind === "withholding"), "withholding is offered alone")
+            assert.ok(last, "PREMISE: the floor recorded its offer")
+            assert.equal(last.failure, undefined, "a deferral is not a failed management attempt")
+            assert.equal(state.stagedOps.length, 1, "the queue stays staged")
+            return
+        }
+        if (admitted) {
+            const need = 250
+            const offer: any = await floor.floor({ sessionID: SESSION, mode: "late", revision: before.revision, projected: before.figure,
+                target: before.figure, rejected: { message: "fake late overflow" }, tailSeq } as any)
+            const quoted = observations.get(before.counter.kind)!
+            assert.ok(quoted && quoted.figure !== undefined && quoted.view.anchorIndex < 0, "PREMISE: the valued change removes R")
+            const raw = quoted.delta.raw!
+            const primary: any[] = offer.commit?.records ?? [], spent = before.figure - quoted.figure!
+            ctx.diagnostic(JSON.stringify({ admitted, before: before.figure, quoted: quoted.figure, spent, relief: quoted.relief, raw,
+                pre: quoted.delta.pre, primary: primary.map((r) => [r.kind, r.meta?.kind]), fallback: (offer.fallback?.records ?? []).map((r: any) => [r.kind, r.meta?.kind]) }))
+            assert.ok(raw.total > need, `PREMISE: the change's raw relief (${raw.total}) exceeds the need (${need})`)
+            assert.ok(primary.some((r) => r.kind === "omit"), "PREMISE: tier zero ran and the primary offer applies the queue")
+            if (admitted === "bound control") {
+                assert.equal(spent, raw.total, "a bound reading whose guard admits the debit spends the change's relief")
+                assert.equal(primary.some((r) => r.meta?.kind === "withholding"), false, "the change alone meets the need")
+                return
+            }
+            if (admitted === "unbound reading") {
+                assert.equal(quoted.delta.pre, 0, "PREMISE: the unbound valuation records no pre-reading debit")
+                assert.ok(raw.pre > need, `PREMISE: the raw pre-reading relief (${raw.pre}) alone would meet the need`)
+                assert.equal(spent, raw.total - raw.pre, "against an unbound reading only the post-reading change is spent")
+            } else assert.ok(spent < 0, `the guard rejects the contradicted debit, so the change spends nothing and its additions count (spent ${spent})`)
+            assert.ok(spent < need, "the admitted relief does not meet the need")
+            assert.ok(primary.some((r) => r.meta?.kind === "withholding"), "the primary offer withholds the remainder")
             return
         }
         const outcome = await t.core.drive.floor({ sessionID: SESSION, mode: "late", revision: before.revision, projected: before.figure,
