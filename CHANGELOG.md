@@ -79,9 +79,10 @@ shell's PATH no longer repeats ICM's command folder.
   1 block, ~1.8K tokens planned)`. A compress whose range is still wholly in context, consolidating no block,
   reads as before. An expanded receipt no longer repeats its title as its first line. Agents see nothing
   different: the compress tool's own result is unchanged.
-- **For maintainers: the packet seal tool pins Bun 1.4.4** (`scripts/v2/external-manifest.ts`), the version
-  acf-opencode v2.2.5-acf.1 is built with. Sealing a packet and running its shipped verifier both need that
-  executable; a packet sealed by an earlier build names Bun 1.4.2 and verifies with that one.
+- **For maintainers: the packet seal tool pins the Bun 1.4.4 Windows x64 executable**
+  (`scripts/v2/external-manifest.ts`), by its SHA-256; Bun 1.4.4 is the version acf-opencode v2.2.5-acf.1 is
+  built with. Sealing a packet and running its shipped verifier both need that executable; a packet sealed
+  by an earlier build names Bun 1.4.2 and verifies with that one.
 
 ## [3.0.0] — not yet released
 

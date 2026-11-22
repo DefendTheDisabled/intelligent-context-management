@@ -1,16 +1,16 @@
 # Performance
 
-How long ICM's own work takes on acf-opencode, against ICM 2.x on OpenCode 1.x. The README's
+How long ICM's own work takes on acf-opencode, against ICM 2.x on OpenCode v1. The README's
 [Performance](../README.md#performance) section gives the summary; this page gives the method and the
 fuller figures.
 
 ## How it was measured
 
 - **Builds.** ICM 3.x inside acf-opencode's context subsystem, measured on November 8, 2026, and again
-  in the final check before ICM 3.x went into daily use, on November 9. ICM 2.x on OpenCode 1.x, which
+  in the final check before ICM 3.x went into daily use, on November 9. ICM 2.x on OpenCode v1, which
   applied its decisions by rewriting each request's messages in a plugin hook, was replayed on the same
   machine in the same measurement sessions for comparison.
-- **Sessions.** Synthetic sessions of 1,000, 5,000 and 20,000 messages, driven by a fake model, so no
+- **Sessions.** Synthetic sessions of 1,000, 5,000 and 20,000 messages, driven by a mock model, so no
   provider was called and no provider time is included.
 - **Machine.** One Windows machine with 24 logical processors. The November 9 check ran while the machine
   was busy with other work, so its tail figures (95th percentiles) could not be qualified as quiet-run
@@ -30,7 +30,7 @@ Medians, with 95th percentiles where given. From the November 8 measurement unle
 | An ordinary request | 12 (p95 21) | 144 (p95 251) | 12 (p95 18) | 624 (p95 941) |
 | An ordinary request, final check on November 9 (two runs) | 14, 17 | 178, 161 | 21, 19 | 834, 804 |
 | A request that opens a management phase | 313 (p95 428) | 260 (p95 272) | 754 (p95 844) | 655 (p95 762) |
-| A request while overflow set-asides are in effect | 320 (p95 375) | 250 (p95 301) | 668 (p95 842) | 649 (p95 855) |
+| A request while output withheld by overflow protection stays withheld | 320 (p95 375) | 250 (p95 301) | 668 (p95 842) | 649 (p95 855) |
 | The request after the agent applies its staged queue | 340 (p95 679) | 293 (p95 422) | 765 (p95 1,668) | 654 (p95 711) |
 | A request on which overflow protection acts | 1,283 | 499 | 2,193 | 929 |
 
@@ -42,19 +42,20 @@ Medians, with 95th percentiles where given. From the November 8 measurement unle
   5,000 messages and 319–353 ms at 20,000. acf-opencode allows that step 100 ms. The overrun is an
   accepted, disclosed residual, not a passed check.
 - **The November 9 check** compared 55 metrics with the November 8 baseline. Sixteen remained over their
-  raw comparison bars on repeat; adjusting for the busier machine, by how much slower ICM 2.x's replay ran
-  in the same run, brought most of them near baseline. The exceptions were cold-start costs (the ordinary 95th percentiles
-  described above, and the first request's own time at 5,000 messages, 18–20% higher) and two small
-  residuals: the 95th percentile after applying a staged queue at 5,000 messages (7–12% higher) and the ordinary
-  median at 20,000 messages (about 3 ms). The adjustment assumes ICM 3.x slows with load as ICM 2.x does;
-  that is an inference, made from one run per figure and one repeat.
+  raw comparison bars on repeat; adjusting for the busier machine, by how much slower ICM 2.x's replay
+  ran in the same run, brought most of them near baseline. The exceptions were cold-start costs (the
+  ordinary 95th percentiles described under *Ordinary requests*, and the first request's own time at
+  5,000 messages, 18–20% higher) and two small residuals: the 95th percentile after applying a staged
+  queue at 5,000 messages (7–12% higher) and the ordinary median at 20,000 messages (about 3 ms). The
+  adjustment assumes ICM 3.x slows with load as ICM 2.x does; that is an inference, made from one run
+  per figure and one repeat.
 
 ## The first request after a restart
 
-After a restart, acf-opencode resumes eligible suspended tool loops by itself. OpenCode 1.x did not
+After a restart, acf-opencode resumes eligible suspended tool loops by itself. OpenCode v1 did not
 resume interrupted work on its own. ICM 3.x's preparation for the first request after a restart is the
 same whether a user's message or a resumed tool loop starts it, so it is compared with two baselines
-from the same ICM 2.x replay: its request hooks plus its handling of the user's message, for work that
+from the same replay of ICM 2.x's hooks: its request hooks plus its handling of the user's message, for work that
 a user's message starts, and the request hooks alone, for a resumed tool loop. ICM 3.x's figure is
 wall-clock time from the start of the request until it was ready to send.
 
@@ -73,25 +74,25 @@ ratios.
 
 ## Many sessions at once
 
-- **Restart bursts.** In one synthetic restart of 100 sessions at once, with a warmed OS file cache, the median
-  first request took 42.7 seconds (95th percentile 96.4) with ICM, against 11.2 seconds (12.5) for the
-  same sessions with an empty context-management plugin. Profiling of such bursts points to history
-  restoration running on OpenCode's single main thread; that attribution is inferred from samples, not
-  isolated. Sean has deferred making simultaneous resumes fast to future work on running OpenCode across
-  several processor cores.
-- **Steady load.** In one OpenCode process serving 50 synthetic sessions with a fake model, offered 5
+- **Restart bursts.** In one synthetic restart of 100 sessions at once, with a warmed OS file cache, the
+  median first request took 42.7 seconds (95th percentile 96.4) with ICM, against 11.2 seconds (12.5)
+  for the same sessions with a context-management plugin whose hooks do nothing. Profiling of such
+  bursts points to history restoration running on OpenCode's single main thread; that attribution is
+  inferred from samples, not isolated. Sean has deferred making simultaneous resumes fast to future work on
+  multi-core execution in OpenCode.
+- **Steady load.** In one OpenCode process serving 50 synthetic sessions with a mock model, offered 5
   requests per second, ICM completed 5.0 per second, and no session was reported inactive. That is not a
   capacity test with live agents.
 
 ## Why the trade is worth it
 
 The slower figures are for particular events, not every request. What the subsystem provides is what
-lets ICM's decisions persist and apply everywhere: OpenCode's core keeps each decision as
-a record over the unchanged transcript, applies it wherever history is loaded for the model, keeps it
-consistent through undo, forks and restarts, and checks the final request for overflow after every other
-part of OpenCode has added to it. Sean accepted the slower events for those benefits and has since judged
-ICM 3.x's performance good enough for daily use. He expects further gains from running OpenCode across
-several processor cores, and from implementing OpenCode and ICM in Rust; those are expectations, not
+lets ICM's decisions persist and apply everywhere: OpenCode's core keeps each decision as a record
+over the unchanged session history, applies it wherever history is loaded for the model, keeps it
+consistent through undo, forks and restarts, and checks the final request for overflow after every
+other part of OpenCode has added to it. Sean accepted the slower events for those benefits and has
+since judged ICM 3.x's performance good enough for daily use. He expects further gains from multi-core
+execution in OpenCode and from implementing OpenCode and ICM in Rust; those are expectations, not
 commitments.
 
 ## Sources

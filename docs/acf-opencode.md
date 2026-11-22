@@ -5,18 +5,20 @@ them. [INSTALL.md](../INSTALL.md) covers installing, upgrading and uninstalling.
 
 ## Host builds, Bun and platforms
 
-- **acf-opencode.** ICM 3.x runs only on acf-opencode, which adds a context subsystem to OpenCode 2.x.
-  These changes are not in upstream OpenCode. ICM requires the acf-opencode release
-  [`v2.2.5-acf.1`](https://github.com/DefendTheDisabled/acf-opencode/releases/tag/v2.2.5-acf.1)
-  ([all releases](https://github.com/DefendTheDisabled/acf-opencode/releases)). Later releases may
-  work if they keep the interfaces ICM relies on, but this ICM release is tested only against the
-  required one. On stock OpenCode 2.x, ICM reports itself inactive and installs no management tools
-  or hooks.
+- **acf-opencode.** ICM 3.x runs only on acf-opencode, which adds a context subsystem to OpenCode v2.
+  These changes are not in upstream OpenCode. ICM requires acf-opencode
+  [`v2.2.5-acf.1`](https://github.com/DefendTheDisabled/acf-opencode/releases/tag/v2.2.5-acf.1) or
+  later ([all releases](https://github.com/DefendTheDisabled/acf-opencode/releases)). The
+  [release notes](https://github.com/DefendTheDisabled/intelligent-context-management/releases) for
+  each ICM version name the acf-opencode release and the Bun version it was tested with; a later
+  acf-opencode release may work if it keeps the interfaces ICM relies on. On stock OpenCode v2, ICM
+  reports itself inactive and installs no management tools or hooks.
 - **Older acf-opencode builds.** ICM keeps its receipts, `/icm` output and warnings in chat as notes
   the model does not see, which needs a build that understands them. On an older build without them,
   ICM shows new reports as pop-ups instead, but notes already in a session reach the model as ordinary
-  messages when that session continues. Keep sessions that hold notes on the required release; to go
-  back to an older build, use fresh sessions or sessions without notes.
+  messages when that session continues. Keep sessions that hold notes on the tested release, or on a
+  newer build that still keeps those notes out of the model's input; to go back to an older build,
+  use fresh sessions or sessions without notes.
 - **Bun.** OpenCode runs ICM under Bun. The packet ([INSTALL.md](../INSTALL.md)) loads and passes its checks under Bun
   1.3.14. Building it needs Bun 1.4.2 or later, because Bun 1.3.14's parser rejects TypeScript syntax
   ICM's source uses; the build script stops with a message naming both versions.
@@ -120,9 +122,10 @@ attempt finishes; a later step performs the handover.
 
 When OpenCode does not provide the context API this ICM was built for, as on stock OpenCode or an
 incompatible acf-opencode, ICM reports that it needs acf-opencode and is **inactive in this
-Location**; install the required release. An ownership conflict instead reports that another
-context-management plugin is already registered as the owner; that first owner stays in place. An inactive or failing ICM is not an
-uninstall signal and never silently switches a managed session to raw native history. Repair the
+Location**; use the acf-opencode release named in the release notes for your ICM version. An
+ownership conflict instead reports that another context-management plugin is already registered as
+the owner; that first owner stays in place. An inactive or failing ICM is not an uninstall signal and
+never silently switches a managed session to raw native history. Repair the
 installation, or deliberately disable or remove it to choose compaction.
 
 ## Linux notes
