@@ -10,6 +10,8 @@ import { createHash } from "node:crypto"
 import { execFileSync } from "node:child_process"
 import { cpSync, existsSync, lstatSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
 import path from "node:path"
+// verify-packet.ts's check count on the candidate's common: 9 through 72dc3f5d, 10 from 3.0.0's icm-cmd version check.
+const VERIFY_CHECKS = 10
 
 const [mode, root, from, icmArg] = process.argv.slice(2)
 assert(/^C:\\ai-work\\testing\\_test-runs\\icm3-appliedas$/i.test(path.resolve(root ?? "")), "run root must be the icm3-appliedas root")
@@ -68,7 +70,7 @@ if (mode === "import") {
     assert.equal(manifest.sourceCommit, icm); assert.equal(manifest.sourceDirty, false)
     assert.equal(manifest.hostPin, JSON.parse(readFileSync(path.join(from, "c0-pin.json"), "utf8")).commit)
     const verificationBytes = readFileSync(path.join(from, "packet", "verification.json")), verification = JSON.parse(verificationBytes.toString("utf8"))
-    assert.equal(verification.sourceCommit, icm); assert.equal(verification.checks.length, 9); assert.equal(verification.providerCalls, 0)
+    assert.equal(verification.sourceCommit, icm); assert.equal(verification.checks.length, VERIFY_CHECKS); assert.equal(verification.providerCalls, 0)
     cpSync(built, target, { recursive: true, errorOnExist: true, force: false })
     assert.equal(checkAgainstManifest(target).manifestSha256, manifestSha256)
     const sealed = bunJson(from, "scripts/v2/external-manifest.ts", "seal", path.join("packet", "v2"), externalFile)
