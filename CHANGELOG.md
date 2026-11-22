@@ -8,34 +8,22 @@ development session.
 
 ---
 
-## [3.0.1] — not yet released
+## [3.0.2] — not yet released
 
-A maintenance release. The texts of its prompts, tool descriptions and schemas, notices, injected text and
-refusals are unchanged from 3.0.0's. Its context figure is corrected for two kinds of request (below): one that
-does not contain its reading's own response, such as a retry after a refused response, and the early figure of
-a request ICM counts whole. A corrected figure can change which of those notices appear, and when. An agent can
-see two differences outside model requests: `icm-cmd version` reports 3.0.1, and a shell's PATH no longer
-repeats ICM's command folder.
+A maintenance release that corrects ICM's context figure for two kinds of request and keeps ICM's record of a
+request whose output limit acf-opencode changed. The texts of its prompts, tool descriptions and schemas,
+notices, injected text and refusals are unchanged from 3.0.1's. The figure is what an agent's context status
+shows, and it decides when ICM shows a threshold notice, opens a capacity management phase or prepares overflow
+protection, so a corrected figure can change which notices appear, and when. `icm-cmd version` reports 3.0.2.
 
-- **Toasts and command reports follow a reconnected window.** After acf-opencode reconnects a window to a
-  restarted or moved service, ICM's toasts and `/icm` report dialogs kept listening to the old service and
-  stopped appearing in that window until it was reopened. ICM now subscribes again on the window's current
-  client when its subscription ends, retrying after 1 second and doubling to at most 15 seconds. A toast or
-  report sent while the window is between subscriptions is not shown. This needs an acf-opencode build whose
-  TUI plugin context gives the window's current client (V2-85); on an earlier build ICM subscribes once, as
-  3.0.0 did.
-- **ICM's command folder is added to a shell's PATH once.** A service started from one of ICM's own shells
-  inherited ICM's command folder in its PATH, and each new shell added it again. ICM now removes its own
-  folder from the inherited PATH before putting it first. Every other entry keeps its place, empty entries
-  included. An entry counts as ICM's folder only when it is spelled the same apart from trailing slashes
-  and, on Windows, surrounding quotes, slash direction and the drive letter's case.
-- **The compress receipt counts what leaves the context.** When a compress consolidates earlier blocks, its
-  receipt counted every message and tool call in its range, including those the blocks had already removed,
-  beside a token figure that counts only what is in context. It now counts the messages and tool calls it
-  removes from context and names the blocks it consolidates separately, as in `Queued compress (3 messages,
-  1 block, ~1.8K tokens planned)`. A compress whose range is still wholly in context, consolidating no block,
-  reads as before. An expanded receipt no longer repeats its title as its first line. Agents see nothing
-  different: the compress tool's own result is unchanged.
+- **The first figure of a turn after a reply that ended on reasoning alone is no longer about twice the
+  request.** ICM publishes a figure for each request before acf-opencode adds its message labels. When the
+  previous reply ended its turn with reasoning only, with no text or tool call, that figure could not place
+  the reply's reading in the request: ICM kept the reading's count and also counted the whole request again.
+  The context status could read near or above 100% for a request well under half the limit, and in some
+  sessions a capacity management phase opened at about 43%. A reply whose reasoning is sent to the model now
+  places its reading, as the labelled request already did, so the figure is the request's own. A reply that
+  sends nothing is counted as the next entry describes. 3.0.0 and 3.0.1 are affected.
 - **A retry after a refused response is no longer counted twice.** When a provider refuses a response, for
   example by content filtering, after reporting its usage, acf-opencode offers that attempt's usage as the
   latest reading but never sends the refused attempt again. ICM kept the reading's count and also counted the
@@ -57,6 +45,33 @@ repeats ICM's command folder.
   acf-opencode changed a request's output limit to fit its context figure, ICM lost what it had recorded for
   that request: its debug snapshot named no model, limits, figure or sources, and a checkpoint or management
   notice first shown in it was recorded as seen only at a later request. Both are now kept.
+
+## [3.0.1] — not yet released
+
+A maintenance release that changes nothing ICM puts in model requests: its request handling is 3.0.0's, and
+its prompts, tool descriptions and schemas, notices, injected text and refusal texts are byte-identical to
+3.0.0's. An agent can see two differences outside model requests: `icm-cmd version` reports 3.0.1, and a
+shell's PATH no longer repeats ICM's command folder.
+
+- **Toasts and command reports follow a reconnected window.** After acf-opencode reconnects a window to a
+  restarted or moved service, ICM's toasts and `/icm` report dialogs kept listening to the old service and
+  stopped appearing in that window until it was reopened. ICM now subscribes again on the window's current
+  client when its subscription ends, retrying after 1 second and doubling to at most 15 seconds. A toast or
+  report sent while the window is between subscriptions is not shown. This needs an acf-opencode build whose
+  TUI plugin context gives the window's current client (V2-85); on an earlier build ICM subscribes once, as
+  3.0.0 did.
+- **ICM's command folder is added to a shell's PATH once.** A service started from one of ICM's own shells
+  inherited ICM's command folder in its PATH, and each new shell added it again. ICM now removes its own
+  folder from the inherited PATH before putting it first. Every other entry keeps its place, empty entries
+  included. An entry counts as ICM's folder only when it is spelled the same apart from trailing slashes
+  and, on Windows, surrounding quotes, slash direction and the drive letter's case.
+- **The compress receipt counts what leaves the context.** When a compress consolidates earlier blocks, its
+  receipt counted every message and tool call in its range, including those the blocks had already removed,
+  beside a token figure that counts only what is in context. It now counts the messages and tool calls it
+  removes from context and names the blocks it consolidates separately, as in `Queued compress (3 messages,
+  1 block, ~1.8K tokens planned)`. A compress whose range is still wholly in context, consolidating no block,
+  reads as before. An expanded receipt no longer repeats its title as its first line. Agents see nothing
+  different: the compress tool's own result is unchanged.
 - **For maintainers: the packet seal tool pins Bun 1.4.4** (`scripts/v2/external-manifest.ts`), the version
   acf-opencode v2.2.5-acf.1 is built with. Sealing a packet and running its shipped verifier both need that
   executable; a packet sealed by an earlier build names Bun 1.4.2 and verifies with that one.

@@ -113,7 +113,7 @@ export function canonicalCountingView(
     type Call = { message: WithParts; part: any; row: string; addressable: boolean }
     const calls = new Map<string, Call>(), nearest = new Map<string, Call>()
     const canonicalAnchor = resolveAnchor(request.messages, reading)
-    let readingUnit: WithParts | undefined
+    let readingUnit: WithParts | undefined, readingReasoning = false
     for (const [index, canonical] of request.messages.entries()) {
         const source = sources?.get(canonical)
         // User/system additions remain distinct even when the converter sources
@@ -191,6 +191,11 @@ export function canonicalCountingView(
                     })
                 }
             } else if (value.type === "text" || value.type === "reasoning") {
+                // Core sends a reasoning part only when it has text or provider metadata (to-llm-message.ts `meaningful`);
+                // this one is in the request, so the reading's own unit is present even when it ended its turn on
+                // reasoning alone.
+                if (value.type === "reasoning" && message === readingUnit && (value.text || Object.keys(value.providerMetadata ?? {}).length))
+                    readingReasoning = true
                 const payload = Object.values(value.providerMetadata ?? {}).find((entry: any) =>
                     typeof entry?.reasoningEncryptedContent === "string") as any
                 message.parts.push({ id, type: value.type, text: value.text ?? "",
@@ -224,8 +229,12 @@ export function canonicalCountingView(
     // The canonical last-source position is NOT a measured user anchor. R's
     // actual assistant/tool unit starts growth; auxiliary messages after its
     // first member remain post-R even when inserted before its paired result.
-    const anchor = canonicalAnchor >= 0 && readingUnit?.parts.some((part) =>
-        part.type === "tool" || (part.type === "text" && part.text.trim().length > 0)) ? readingUnit : undefined
+    // R anchors when this request carries something of it: a tool, non-blank text, or reasoning Core sends. A unit
+    // with none of these (empty, or blank text only) is not R's own message, and a message merely sourced to R's row
+    // never anchors in its place. The render view carries no row labels, so a reply that ended on reasoning alone
+    // has only its reasoning here (status inflation, b6f2549).
+    const anchor = canonicalAnchor >= 0 && readingUnit && (readingReasoning || readingUnit.parts.some((part) =>
+        part.type === "tool" || (part.type === "text" && part.text.trim().length > 0))) ? readingUnit : undefined
     const position = (unit: WithParts) => unit === anchor ? indices.get(unit.info.id)![0] : indices.get(unit.info.id)!.at(-1)!
     messages.sort((left, right) => position(left) - position(right))
     const anchorIndex = anchor ? messages.indexOf(anchor) : -1

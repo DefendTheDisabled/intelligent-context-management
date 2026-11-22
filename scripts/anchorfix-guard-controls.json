@@ -218,5 +218,82 @@
     ],
     "pattern": "admitted relief: degraded before figure",
     "expect": "killed"
+  },
+  {
+    "id": "AF-B-reasoning-only-reading-never-anchors",
+    "file": "lib/host/v2/canonical-counting.ts",
+    "from": "                    readingReasoning = true",
+    "to": "                    readingReasoning = false",
+    "tests": [
+      "tests/host-v2-reasoning-anchor.test.ts"
+    ],
+    "pattern": "^B: after a reasoning-only reply",
+    "expect": "killed"
+  },
+  {
+    "id": "AF-B-render-anchor-ignores-reasoning",
+    "file": "lib/host/v2/canonical-counting.ts",
+    "from": "    const anchor = canonicalAnchor >= 0 && readingUnit && (readingReasoning || readingUnit.parts.some((part) =>",
+    "to": "    const anchor = canonicalAnchor >= 0 && readingUnit && (false || readingUnit.parts.some((part) =>",
+    "tests": [
+      "tests/host-v2-reasoning-anchor.test.ts"
+    ],
+    "pattern": "^B \\(A3\\)",
+    "expect": "killed"
+  },
+  {
+    "id": "AF-B-unsent-reasoning-anchors",
+    "file": "lib/host/v2/canonical-counting.ts",
+    "from": "                if (value.type === \"reasoning\" && message === readingUnit && (value.text || Object.keys(value.providerMetadata ?? {}).length))",
+    "to": "                if (value.type === \"reasoning\" && message === readingUnit)",
+    "tests": [
+      "tests/host-v2-reasoning-anchor.test.ts"
+    ],
+    "pattern": "Core would not send does not anchor",
+    "expect": "killed"
+  },
+  {
+    "id": "AF-B-unsent-reasoning-forges-recovery-anchor",
+    "file": "lib/host/v2/canonical-counting.ts",
+    "from": "                if (value.type === \"reasoning\" && message === readingUnit && (value.text || Object.keys(value.providerMetadata ?? {}).length))",
+    "to": "                if (value.type === \"reasoning\" && message === readingUnit)",
+    "tests": [
+      "tests/host-v2-accounting-kernel.test.ts"
+    ],
+    "pattern": "does not forge an absent/empty assistant anchor",
+    "expect": "killed"
+  },
+  {
+    "id": "AF-B-signed-reasoning-metadata-ignored",
+    "file": "lib/host/v2/canonical-counting.ts",
+    "from": "                if (value.type === \"reasoning\" && message === readingUnit && (value.text || Object.keys(value.providerMetadata ?? {}).length))",
+    "to": "                if (value.type === \"reasoning\" && message === readingUnit && value.text)",
+    "tests": [
+      "tests/host-v2-reasoning-anchor.test.ts"
+    ],
+    "pattern": "signed or encrypted reasoning",
+    "expect": "killed"
+  },
+  {
+    "id": "AF-B-frameless-view-ignores-reasoning",
+    "file": "lib/host/v2/application-accounting.ts",
+    "from": "            part.type === \"reasoning\" && part.text.length > 0 && message.host?.row.reasoningDropped !== true)) : -1,",
+    "to": "            false)) : -1,",
+    "tests": [
+      "tests/host-v2-reasoning-anchor.test.ts"
+    ],
+    "pattern": "application view without a request frame",
+    "expect": "killed"
+  },
+  {
+    "id": "AF-B-frameless-view-anchors-dropped-reasoning",
+    "file": "lib/host/v2/application-accounting.ts",
+    "from": "            part.type === \"reasoning\" && part.text.length > 0 && message.host?.row.reasoningDropped !== true)) : -1,",
+    "to": "            part.type === \"reasoning\" && part.text.length > 0)) : -1,",
+    "tests": [
+      "tests/host-v2-reasoning-anchor.test.ts"
+    ],
+    "pattern": "application view without a request frame",
+    "expect": "killed"
   }
 ]

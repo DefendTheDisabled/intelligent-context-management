@@ -386,13 +386,28 @@ test("A2 genuine R tool plus idless snapshot recovery never loses the generated 
     assert.equal(recovery.id, undefined, "the canonical idless message was never rewritten")
 })
 
-for (const content of [[], [{ type: "reasoning", text: "private" }], [{ type: "text", text: "" }]])
-test(`A2 recovery sourced R does not forge an absent/empty/reasoning-only assistant anchor (${JSON.stringify(content)})`, async () => {
+// A unit Core would never send (empty, blank text, reasoning with neither text nor metadata) is not R's own message.
+for (const content of [[], [{ type: "text", text: "" }], [{ type: "reasoning", text: "" }]])
+test(`A2 recovery sourced R does not forge an absent/empty assistant anchor (${JSON.stringify(content)})`, async () => {
     const t = await setup({ content }), r = canonical("assistant", id("reading"), content)
     const recovery = canonical("user", undefined, [{ type: "text", text: "recovered snapshot" }])
     const sources = new Map(t.sources); sources.set(r, { row: id("reading") }); sources.set(recovery, { row: id("reading") })
     await t.project([t.a, t.b, r, recovery], sources)
     assert.equal(t.accounting.getFrame(SESSION)!.view.anchorIndex, -1)
+})
+
+// Reasoning Core sends (readable text, or provider metadata such as a signature or encrypted payload) is R's own
+// message in this request: R anchors there, and the recovery message sourced to its row stays post-R.
+for (const content of [[{ type: "reasoning", text: "private" }], [{ type: "reasoning", text: "", providerMetadata: { anthropic: { signature: "sig" } } }]])
+test(`A2 recovery sourced R anchors on its reasoning-only assistant, not on the recovery (${JSON.stringify(content)})`, async () => {
+    // The stored row keeps provider state as `native`; only the canonical request carries providerMetadata.
+    const t = await setup({ content: content.map(({ type, text }) => ({ type, text })) }), r = canonical("assistant", id("reading"), content)
+    const recovery = canonical("user", undefined, [{ type: "text", text: "recovered snapshot" }])
+    const sources = new Map(t.sources); sources.set(r, { row: id("reading") }); sources.set(recovery, { row: id("reading") })
+    await t.project([t.a, t.b, r, recovery], sources)
+    const view = t.accounting.getFrame(SESSION)!.view
+    assert.equal(view.messages[view.anchorIndex]?.info.id, id("reading"))
+    assert.ok(view.messages.findIndex((message) => message.parts.some((part: any) => part.text === "recovered snapshot")) > view.anchorIndex)
 })
 
 test("T-ACC adapter: row+call identity, nearest unsourced, raw IDs and nonlocal exclusions", () => {
