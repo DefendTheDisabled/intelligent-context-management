@@ -38,6 +38,13 @@
             }
         },
         {
+            "commit": "72dc3f5d2cdca79aad82be02dd07a518ca0e2eaf",
+            "use": "CP-ctx-088's base: the CP-ctx-083 presenter whose extract-distill bytes T-1b compares against and whose compress form T-24 upgrades from",
+            "sites": {
+                "tests/cp077-applied-call-placeholders.test.ts": ["72dc3f5d"]
+            }
+        },
+        {
             "commit": "d2d3d1334ca2cfa86923950e2085732c90e0cb5d",
             "use": "v1 generator pin (oldest v7 sidecar build)",
             "sites": {
