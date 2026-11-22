@@ -41,6 +41,7 @@ let rows: V2Row[] = []
 let partRows: { message_id: string; ordinal: number; data: string }[] = []
 if (stage !== "measure") {
   const source = new Database(env.A4V1_SOURCE!, { readonly: true })
+  process.on("exit", () => source.close(true))
   rows = source.query("SELECT id, type, seq, time_created, data FROM session_message WHERE session_id=? ORDER BY seq").all(sessionID) as V2Row[]
   partRows = source.query("SELECT message_id, ordinal, data FROM session_part WHERE session_id=? ORDER BY message_id, ordinal").all(sessionID) as typeof partRows
   source.close()
