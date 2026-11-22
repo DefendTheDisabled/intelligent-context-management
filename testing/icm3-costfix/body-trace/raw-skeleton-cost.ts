@@ -11,6 +11,7 @@ const [dbPath, sessionID, internArg] = process.argv.slice(2)
 const intern = internArg !== "0"
 const gc = () => { Bun.gc(true); Bun.gc(true); return heapSize() }
 const db = new Database(dbPath, { readonly: true })
+process.on("exit", () => db.close(true))
 const q = db.query(`select id, type, seq, data from session_message where session_id = ? order by seq`)
 const strings = new Map<string, string>()
 const s = (value: unknown) => typeof value === "string" && intern ? (strings.get(value) ?? (strings.set(value, value), value)) : value

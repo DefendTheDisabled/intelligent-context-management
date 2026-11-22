@@ -19,6 +19,7 @@ const { rowIndexEntry } = (await import(pathToFileURL(path.join(worktree, "lib",
     { rowIndexEntry: (raw: unknown, seq: number) => { bytes: number } }
 const gc = () => { Bun.gc(true); Bun.gc(true); return heapSize() }
 const db = new Database(dbPath, { readonly: true })
+process.on("exit", () => db.close(true))
 const q = db.query(`select * from session_message where session_id = ? order by seq`)
 const kept: unknown[] = []
 for (const sessionID of sessions) {

@@ -87,7 +87,7 @@ foreach ($step in $Steps) {
   # is untouched); the copy is verified against it (copy-db.ps1: hash for plain/warm, size for cold).
   $planIds = @((Get-Content -LiteralPath "$root\plans\$($first.plan).json" -Raw | ConvertFrom-Json).sessions | ForEach-Object { $_.id })
   $idsFile = "$root\results\plan-ids-$Tag-$step.json"; Set-Content -LiteralPath $idsFile -Value ($planIds | ConvertTo-Json -Compress -AsArray)
-  $present = & $bun -e "const {Database}=require('bun:sqlite');const fs=require('fs');const d=new Database(process.argv[1],{readonly:true});const ids=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));let n=0;for(const id of ids){if(d.query('select 1 from session_message where session_id=? limit 1').get(id))n++};console.log(n)" "$root\db\$src.db" $idsFile 2>&1 | Out-String
+  $present = & $bun -e "const {Database}=require('bun:sqlite');const fs=require('fs');const d=new Database(process.argv[1],{readonly:true});process.on('exit',()=>d.close(true));const ids=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));let n=0;for(const id of ids){if(d.query('select 1 from session_message where session_id=? limit 1').get(id))n++};console.log(n)" "$root\db\$src.db" $idsFile 2>&1 | Out-String
   if ([int]$present.Trim() -ne $planIds.Count -and -not $first.allowMissing) { throw "step ${step}: $src.db holds $($present.Trim()) of the plan's $($planIds.Count) sessions" }
   $copy = Copy-RunDb "$root\db\$src.db" $db $mode
   $srcHash = $copy.sourceSha256
@@ -110,7 +110,7 @@ foreach ($step in $Steps) {
   $results = foreach ($r in $runs) { (Get-ChildItem -LiteralPath $root -Filter "result-$($r.label)-measure-*.json" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 1).FullName }
   # Core "inactive" notices created during this step (rows newer than the step start).
   $since = [DateTimeOffset]::new($t0).ToUnixTimeMilliseconds()
-  $inactive = & $bun -e "const {Database}=require('bun:sqlite');const d=new Database(process.argv[1],{readonly:true});const r=d.query(`"select session_id s, count(*) n from session_message where time_created >= ? and data like '%Context management is inactive%' group by session_id`").all(Number(process.argv[2]));console.log(JSON.stringify({sessions:r.length,total:r.reduce((a,x)=>a+x.n,0)}))" $db $since 2>&1 | Out-String
+  $inactive = & $bun -e "const {Database}=require('bun:sqlite');const d=new Database(process.argv[1],{readonly:true});process.on('exit',()=>d.close(true));const r=d.query(`"select session_id s, count(*) n from session_message where time_created >= ? and data like '%Context management is inactive%' group by session_id`").all(Number(process.argv[2]));console.log(JSON.stringify({sessions:r.length,total:r.reduce((a,x)=>a+x.n,0)}))" $db $since 2>&1 | Out-String
   Note ([ordered]@{ step=$step; tag=$Tag; db=$src; dbSha256=$srcHash; planSessions=$planIds.Count; presentSessions=[int]$present.Trim(); copy=$copy; started=$t0.ToString('o'); seconds=[int]((Get-Date)-$t0).TotalSeconds; minFreeMB=$minFree; peakWSGB=[math]::Round($peakWS/1GB,2); stopped=$stopped; results=@($results); inactive=$inactive.Trim() })
   Get-ChildItem -LiteralPath "$root\db" -Filter "run-conc-$Tag-$step.db*" -ErrorAction SilentlyContinue | Remove-Item -Force
 }

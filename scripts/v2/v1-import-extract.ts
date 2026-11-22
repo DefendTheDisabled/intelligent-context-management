@@ -31,6 +31,7 @@ const legacySidecar = join(dirname(sidecarPath), "..", "dcp", `${sessionID}.json
 const out = args.get("--out") ?? v1ImportPacketPath(sessionID)
 
 const database = new Database(db, { readonly: true })
+process.on("exit", () => database.close(true))
 const rows: V1SessionRows = {
     message: database
         .query("SELECT id, session_id, time_created, time_updated, data FROM message WHERE session_id = ?")
