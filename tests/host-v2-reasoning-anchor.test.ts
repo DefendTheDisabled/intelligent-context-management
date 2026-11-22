@@ -32,8 +32,8 @@ const LABEL = 32 // the row label Core appends to the sent request's R, which th
 const A3_BASE = 150_000 // the A3 reply's usage: above that fixture's whole request (~56K), so the arithmetics separate
 
 type Labels = "on" | "off" | "none"
-async function session(stored: any[], labels: Labels, history: { beforeEnrollment?: true } = {}) {
-    const t = await setup({ content: stored, finish: "stop", tokens: usage(D - 1) }, BODY, { path: "a" }, [], "read", history)
+async function session(stored: any[], labels: Labels, history: { beforeEnrollment?: true } = {}, base = D) {
+    const t = await setup({ content: stored, finish: "stop", tokens: usage(base - 1) }, BODY, { path: "a" }, [], "read", history)
     const template = icmLabelTemplate(t.config)
     if (labels !== "none") observeAccountingTemplate(t.slot.accounting!, { ...template, emit: labels === "on" }, t.f.revision)
     const suffix = template.separator + template.open + template.prefix + "2".padStart(template.minDigits, "0") + template.close
@@ -111,6 +111,26 @@ test("a recovery notice from the same reply takes its label: R does not anchor o
     // Control: the same render without the recovery notice anchors on R's label.
     const plain = await t.accounting.policyFigure(SESSION, request([t.a, t.b, r, user]))
     assert.ok(plain! >= D, `${plain}`)
+})
+
+// Round-6 review (outer cda275e0): an EARLIER peer context hook that replaces R with a same-ID copy (or edits the
+// recovery notice's identity) leaves R unlabelled, which this hook cannot see: the early figure anchors on the reading
+// while the sent request is counted whole. No such co-tenant is installed (CP-ctx-074 2.8). With a real reading (its
+// usage measured the request before R, which this request still holds) the two then differ by R's own part, not by
+// the request: the fixtures above use a base far above the request only to separate the arithmetics.
+test("bounded residual: if R's label is lost after the render, a real reading's estimate differs only by R's own part", async (context) => {
+    const r = canonical("assistant", id("reading"), THINKING)
+    const user = canonical("user", "msg_turn", [{ type: "text", text: "And the next question." }])
+    const o = (await session(THINKING, "on", { beforeEnrollment: true })).t
+    const prefix = (await o.project([o.a, o.b], o.sources)).figure // what R's own request measured: everything before R
+    const { t } = await session(THINKING, "on", {}, prefix)
+    const early = await t.accounting.policyFigure(SESSION, request([t.a, t.b, r, user]))
+    const sources = new Map(t.sources); sources.set(r, { row: id("reading") }); sources.set(user, { row: "msg_turn" } as any)
+    const sent = (await t.project([t.a, t.b, r, user], sources)).figure // R unlabelled: the sent request counts whole
+    assert.equal(t.accounting.request(t.slot)!.view!.anchorIndex, -1, "PREMISE: the sent request does not anchor")
+    const own = (await o.project([o.a, o.b, r], o.sources)).figure - prefix // R's own part of a whole count
+    context.diagnostic(JSON.stringify({ prefix, early, sent, own }))
+    assert.ok(Math.abs(early! - sent) <= own + 32, `early ${early} vs sent ${sent}: within R's own ${own}`)
 })
 
 test("labels off: a reasoning-only reading is counted whole in both views (its reasoning may not be sent)", async () => {

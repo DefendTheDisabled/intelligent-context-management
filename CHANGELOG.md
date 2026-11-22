@@ -23,11 +23,11 @@ protection, so a corrected figure can change the figures a notice shows, which n
   text or tool call, that figure could not place the reply's reading in the request: ICM kept the reading's
   count and also counted the whole request again. The context status could read near or above 100% for a
   request well under half the limit, and in some sessions a capacity management phase opened at about 43%.
-  When acf-opencode puts ICM's message label on that reply itself in the request it sends, the early figure now
-  places the reading there too and uses its count as the base, as the final count of the request already did.
-  Where it cannot tell that the label lands on the reply (labels off because compress is denied, or a recovery
-  notice from the same reply taking the label), such a request is counted whole, as the next entry describes,
-  since the reply's reasoning may not be sent at all. 3.0.0 and 3.0.1 are affected.
+  In an ordinary request acf-opencode puts ICM's message label on that reply, so the early figure now places
+  the reading there and uses its count as the base, as the request's final count already did. Where the early
+  figure cannot see that the label will land on the reply (labels off because compress is denied, or a message
+  without an ID, such as a recovery notice, right after the reply), it counts the request whole, as the next
+  entry describes. The final count still follows the request as sent. 3.0.0 and 3.0.1 are affected.
 - **A retry after a refused response is no longer counted twice.** When a provider refuses a response, for
   example by content filtering, after reporting its usage, acf-opencode offers that attempt's usage as the
   latest reading but never sends the refused attempt again. ICM kept the reading's count and also counted the
