@@ -265,6 +265,8 @@ export async function createA3Fixture(options: {
         promote?: boolean; reading?: Reading | null; finish?: boolean
         mutate?: (request: Omit<LLMRequest, "messages"> & { messages: Message[] }, sources: Map<Message, any>) => void
         preparedIdentity?: { row?: string; attempt?: number }
+        /** Extra tools the context event offers, beside ICM's own four, in the hook's name-keyed map shape. */
+        eventTools?: Record<string, { description: string; input: Record<string, unknown> }>
     } = {}) => {
         if (extra.promote ?? previous !== id) promote()
         previous = id
@@ -279,8 +281,8 @@ export async function createA3Fixture(options: {
         const peer = { type: "text" as const, text: "Core instructions", metadata: {
             experimental: { instructions: [{ key: "core", text: "Core instructions" }] } } }
         const event: IcmV2ContextEvent = { sessionID: sid, assistantMessageID: id as any, agent: f.agent, model,
-            notices: f.notices, tools: Object.fromEntries(["prune", "compress", "extract-distill", "execute-management"]
-                .map((name) => [name, { description: name, input: { type: "object" as const } }])),
+            notices: f.notices, tools: { ...Object.fromEntries(["prune", "compress", "extract-distill", "execute-management"]
+                .map((name) => [name, { description: name, input: { type: "object" as const } }])), ...(extra.eventTools as any) },
             messages: converted.messages, system: [peer], tail: [] }
         const identities = [...event.messages], before = JSON.stringify(event.messages)
         await hooks.get("context")!(event)

@@ -42,11 +42,11 @@ export interface IcmV2DriverServices {
     /** Cost fix D5: an accepted applied-call write (see createAppliedCallReconciler). */
     committed?: (sessionID: Session.ID, base: number, revision: number, batch: CoreCommit, view: CoreView) => void
     reconcile: (event: IcmV2ContextEvent, facts: PreRenderFacts, entry: IcmV2OwnerSession,
-        observation: { isNewTurn: boolean }) => Promise<IcmV2PolicyRender>
+        observation: { isNewTurn: boolean }, icmSystem?: string) => Promise<IcmV2PolicyRender>
     queueDropped: (sessionID: Session.ID, count: number) => void
     floorFacts?: (sessionID: string) => FloorFacts | undefined
     floorFailedRow?: (sessionID: string) => string | undefined
-    renderAfterFloor?: (event: IcmV2ContextEvent, facts: PreRenderFacts, entry: IcmV2OwnerSession) => Promise<IcmV2PolicyRender>
+    renderAfterFloor?: (event: IcmV2ContextEvent, facts: PreRenderFacts, entry: IcmV2OwnerSession, icmSystem?: string) => Promise<IcmV2PolicyRender>
     /** Derive the current preparation's counter/suppression operands before entry publication.
      * The reconciler's measurement/lifetime is captured before this awaited work. */
     prepareRestoreSelection?: (facts: PreRenderFacts) => Promise<void>
@@ -119,6 +119,10 @@ export async function assembleIcmV2Driver(
         log: (message, detail) => logger.debug(message, detail),
         warn: (_id, message, detail) => { logger.warn(message, detail); void warn(message) },
     })
+    // The early figure counts the request as it will be sent, ICM's own system prompt included: the request driver
+    // appends that prompt after the render (appendSystem) with this same text, so a whole count at the render missed it.
+    const icmSystem = (entry: IcmV2OwnerSession) =>
+        entry.policy ? renderIcmSystemPrompt(entry.policy, config, { instructionRefresh: instructionRefresh !== undefined }) : undefined
     // Only overlapping CP-077 preparations serialize, not warm K-8 writers. Core can stop
     // waiting at its budget; a later preparation must not consume the same ready plan twice.
     const preparations = new Map<Session.ID, Promise<void>>()
@@ -143,7 +147,8 @@ export async function assembleIcmV2Driver(
         accounting: services.accounting,
         floorFacts: services.floorFacts,
         floorFailedRow: services.floorFailedRow,
-        reconcileAfterFloor: services.renderAfterFloor,
+        reconcileAfterFloor: services.renderAfterFloor &&
+            ((event, facts, entry) => services.renderAfterFloor!(event, facts, entry, icmSystem(entry))),
         appliedCalls: {
             preRender(facts, entry) {
                 return queueAppliedPreparation(facts, async () => {
@@ -157,7 +162,7 @@ export async function assembleIcmV2Driver(
         // again would find this turn already recorded and lose the row's new-turn signal, which defers a
         // checkpoint at a turn boundary (V lib/messages/sync.ts:499-520).
         reconcile: async (event, facts, entry, row) => services.reconcile(event, facts, entry,
-            row ? (row.observed ??= await observation.observe(event, entry, row)) : await observation.observe(event, entry)),
+            row ? (row.observed ??= await observation.observe(event, entry, row)) : await observation.observe(event, entry), icmSystem(entry)),
         persist: createPolicyEventWriter(context, logger, authority),
     })
     const coldAdmitter = createColdAdmitter({ queue: processColdAdmission,

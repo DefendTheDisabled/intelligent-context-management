@@ -8,6 +8,51 @@ development session.
 
 ---
 
+## [3.0.2] — not yet released
+
+A maintenance release that corrects ICM's context figure for some requests and keeps ICM's record of a request
+whose output limit acf-opencode changed. The templates of its prompts, tool descriptions and schemas, notices,
+injected text and refusals are unchanged from 3.0.1's. The figure is what an agent's context status shows, and
+it decides when ICM shows a threshold notice, opens a capacity management phase or prepares overflow
+protection, so a corrected figure can change the figures a notice shows, which notices appear, and when.
+`icm-cmd version` reports 3.0.2.
+
+- **The first figure of a turn after a reply that ended on reasoning alone is no longer about twice the
+  request.** ICM publishes an early figure for each request, an estimate made before acf-opencode adds its
+  message labels and finishes the request. When the previous reply ended its turn with reasoning only, with no
+  text or tool call, that figure could not place the reply's reading in the request: ICM kept the reading's
+  count and also counted the whole request again. The context status could read near or above 100% for a
+  request well under half the limit, and in some sessions a capacity management phase opened at about 43%.
+  With labels enabled, acf-opencode puts ICM's message label on an ordinary, unmodified reply, so the early
+  figure now places the reading there and uses its count as the base, as the request's final count already did.
+  With labels off (compress denied), or when a user message without an ID, such as a recovery notice, follows
+  the reply, the early figure counts the request whole, as the next entry describes. If another plugin's hook
+  changes the request or where the label lands, the early estimate can differ from the final one, which still
+  follows the request as sent. 3.0.0 and 3.0.1 are affected.
+- **A retry after a refused response is no longer counted twice.** When a provider refuses a response, for
+  example by content filtering, after reporting its usage, acf-opencode offers that attempt's usage as the
+  latest reading but never sends the refused attempt again. ICM kept the reading's count and also counted the
+  whole request again: about twice the request's size, on the retry and on a fallback model's first request.
+  The inflated figure could show a context status above 100%, open a capacity management phase, and lower
+  acf-opencode's output limit for the retry to its 1,024-token minimum. Whenever ICM cannot place its reading's
+  own response in a request, ICM now estimates the complete request, as it does for a request with no reading
+  yet, without reusing that reading's provider count. Requests in which it could already place the response
+  are counted as before.
+  Overflow protection values a queued change that removes the reading's response against the figure it had
+  before, spending only the relief that reading's count supports, so a change that adds tokens, or one whose
+  removal the reading cannot vouch for, is not taken for one that frees them; where that before figure is not
+  a clean count, it withholds instead and keeps the queue.
+- **The early figure of a request counted whole includes the offered tool definitions and ICM's own system
+  prompt.** ICM publishes a figure for a request before acf-opencode prepares it, for its phase and notice
+  decisions. For a request ICM counts whole (one with no reading ICM can use yet, such as a session's first
+  request or one after ICM enrolls or imports a session, and the requests above), that figure left out the tool
+  definitions offered to the model and the system prompt ICM adds after making it, both of which the request's
+  final count includes.
+- **A request whose output limit acf-opencode changed keeps its debug snapshot and notice evidence.** When
+  acf-opencode changed a request's output limit to fit its context figure, ICM lost what it had recorded for
+  that request: its debug snapshot named no model, limits, figure or sources, and a checkpoint or management
+  notice first shown in it was recorded as seen only at a later request. Both are now kept.
+
 ## [3.0.1] — not yet released
 
 A maintenance release that changes nothing ICM puts in model requests: its request handling is 3.0.0's, and

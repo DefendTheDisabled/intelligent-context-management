@@ -196,11 +196,18 @@ export function createIcmV2RequestDriver(options: {
     >()
     const zeroings = new WeakMap<IcmV2OwnerSession, number>()
     const noticeRows = new WeakMap<IcmV2OwnerSession, Map<string, NoticeReceipt>>()
-    const probes = new WeakMap<object, { row: string; attempt: number; keys: Set<string> }>()
-    /** CP-ctx-081 C-2: Core's source map and `project` facts for THIS request object, kept from `project` to its own
-     * `prepared` (Core passes both hooks the same object; a floor rerender is a new object with its own `project`).
-     * Never looked up by session, row or content, so a map is never borrowed from another attempt. */
-    const captures = new WeakMap<object, SnapshotCaptureRecord>()
+    /** A request's notice first-sight probe and (CP-ctx-081 C-2) Core's source map and `project` facts, kept from
+     * `project` to the same preparation's `prepared`. Keyed by the request's MESSAGE LIST, not the request object:
+     * when Core's max-tokens refit changes the output limit it hands `prepared` a new request object over the same
+     * messages (`prepare.ts` `fitted`, a shallow copy), and an object key then lost both entries. Each entry also
+     * names Core's preparation identity (row, attempt and revision, the triple `ContextReadings.bind` records), so it
+     * credits only that preparation. A floor rerender is a new revision and a new list with its own `project`. Never
+     * looked up by session, row or content, so an entry is never borrowed from another attempt. */
+    type Preparation = { row: string; attempt: number; revision: number }
+    const samePreparation = (kept: Preparation | undefined, input: { assistantMessageID: string; attempt: number; revision: number }) =>
+        kept?.row === input.assistantMessageID && kept.attempt === input.attempt && kept.revision === input.revision
+    const probes = new WeakMap<object, Preparation & { keys: Set<string> }>()
+    const captures = new WeakMap<object, Preparation & { record: SnapshotCaptureRecord }>()
     const samplePhaseFor = (state: SessionState) =>
         options.config.snapshots === "off" ? undefined : samplePhase(state, "row-capture")
     const absentLogged = new Set<Session.ID>()
@@ -703,9 +710,10 @@ export function createIcmV2RequestDriver(options: {
                         if (key) keys.add(key)
                         if (keys.size === pending.size) break
                     }
-                    probes.set(input.request, {
+                    probes.set(input.request.messages, {
                         row: input.assistantMessageID,
                         attempt: input.attempt,
+                        revision: input.revision,
                         keys,
                     })
                 }
@@ -714,7 +722,8 @@ export function createIcmV2RequestDriver(options: {
             // finishes after `prepared` froze the header; only `figure` changes later, on this same record.
             const record: SnapshotCaptureRecord | undefined = options.config.snapshots === "off" ? undefined
                 : { sources: input.sources, facts: snapshotFacts(input), figure: { state: "pending" } }
-            if (record) captures.set(input.request, record)
+            if (record) captures.set(input.request.messages, { row: input.assistantMessageID, attempt: input.attempt,
+                revision: input.revision, record })
             // First-sight evidence survives a counting failure/timeout. That
             // failure must not turn a genuinely shown opener into an unseen one.
             let projected: Awaited<ReturnType<typeof options.accounting.project>>
@@ -785,8 +794,10 @@ export function createIcmV2RequestDriver(options: {
             // CP-ctx-081 C-4: the header is frozen here, synchronously and before this hook's first await, as a
             // copy: a count that finishes later, or policy state that changes later, does not alter it. The
             // deferred writer reads only this capture and Core's immutable request and source map.
-            const record = captures.get(input.request)
-            captures.delete(input.request)
+            // Taken only by its own preparation: another preparation's `prepared` leaves it for that one.
+            const captured = captures.get(input.request.messages)
+            const record = samePreparation(captured, input) ? captured!.record : undefined
+            if (record) captures.delete(input.request.messages)
             let snapshot: SnapshotCapture | undefined
             if (save) {
                 const reasons: ("phase" | "floor")[] = []
@@ -824,9 +835,11 @@ export function createIcmV2RequestDriver(options: {
             const state = entry.policy!
             if (input.floor?.accepted === "none" && ownFloorReturns.some((returned) => returned.mode === input.floor!.mode &&
                 returned.proposed)) warnOverflow(state)
-            const probe = probes.get(input.request)
-            probes.delete(input.request)
-            if (probe?.row === input.assistantMessageID && probe.attempt === input.attempt)
+            // One validated probe serves both notice writes below, and only its own preparation consumes it.
+            const kept = probes.get(input.request.messages)
+            const probe = samePreparation(kept, input) ? kept! : undefined
+            if (probe) probes.delete(input.request.messages)
+            if (probe)
                 for (const key of probe.keys) {
                     const receipt = noticeRows.get(entry)?.get(key)
                     if (receipt) receipt.kind = "stored" // presentation proves a stored row; an ack does not
@@ -835,11 +848,7 @@ export function createIcmV2RequestDriver(options: {
                 state.noticeDelivery.checkpoint,
                 state.noticeDelivery.management,
             ]) {
-                const sourced =
-                    probe?.row === input.assistantMessageID &&
-                    probe.attempt === input.attempt &&
-                    !!lifetime?.key &&
-                    probe.keys.has(lifetime.key)
+                const sourced = !!probe && !!lifetime?.key && probe.keys.has(lifetime.key)
                 if (lifetime && !lifetime.requestOnly && !lifetime.firstResponseID && sourced)
                     lifetime.firstResponseID = input.assistantMessageID
             }
