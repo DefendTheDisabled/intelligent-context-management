@@ -538,7 +538,7 @@ export function createIcmV2Accounting(options: {
             imageMediaTokens: result.projection?.components.imageMediaTokens ?? 0, ...(degradation ? { degradation } : {}) }
     }
     const kernel = async (slot: RecordsSession, prep: Preparation, view: CountingView, current?: () => boolean, counter = bind(slot, prep, view),
-        change?: ApplicationCountingObservation & { state: SessionState; installedBase?: number }, request = prep.request?.request): Promise<Counted> => {
+        change?: ApplicationCountingObservation & { state: SessionState }, request = prep.request?.request): Promise<Counted> => {
         const state = policy(slot)
         if (!prep.established || !prep.selected || !prep.facts.reading) {
             // Settled with no usable reading and no full-view requirement: no figure, as before. An unestablished
@@ -546,6 +546,15 @@ export function createIcmV2Accounting(options: {
             if (prep.established && !prep.fullViewRequired) return { counter, restoration: () => 0, figure: 0, projection: null }
             return completeView(change?.state ?? state, view, counter, request)
         }
+        // Anchor-absent: the reading's row is not in the request counted. Core never converts a refused attempt
+        // (to-llm-message.ts refused rows) or an assistant with nothing to send, yet `ContextReadings.latest`
+        // offers its usage: a content-filter retry, the first request on a fallback model after a refusal, or any
+        // other row the request omits. Its base then measures a request whose every message is in this view too, and
+        // the unanchored walk below would add them again (base + whole view, about 2x). Counted whole instead, as
+        // R-88 counts a request with no admitted reading: base 0, in the serving route's whole-request currency
+        // (F-3). An application's after-view without the anchor is counted the same way.
+        if (view.anchorIndex < 0) return completeView(change?.state ?? state, view,
+            wholeRequests.has(counter) ? counter : wholeRequestCounter(state, ownModel(prep.facts)), request)
         if (!change) { await inputs(slot, prep, [prep.facts.reading], [counter], undefined, current)
             await reprice(slot, prep, view, counter, current) }
         check(current)
@@ -564,11 +573,8 @@ export function createIcmV2Accounting(options: {
         // application's after-figure (`change`) records only its own counts, as before.
         const marks = new Set<string>()
         if (transaction?.base !== null && transaction?.base !== undefined) {
-            if (view.anchorIndex >= 0) {
-                transaction.base = Math.max(0, transaction.base - credit.pre - (change?.delta.pre ?? 0))
-                for (const term of credit.degraded ?? []) marks.add(term)
-            }
-            else if (change?.installedBase !== undefined) transaction.base = change.installedBase
+            transaction.base = Math.max(0, transaction.base - credit.pre - (change?.delta.pre ?? 0))
+            for (const term of credit.degraded ?? []) marks.add(term)
         }
         valuation.overflowBoundEffects = { ...valuation.overflowBoundEffects,
             growthCharge: charge(view.messages, transaction), suppressionCharge: 0 }
@@ -846,7 +852,9 @@ export function createIcmV2Accounting(options: {
         // B4: the floor applies a staged queue on this frame only when its own preparation was established with
         // the reading selected; installation() and the removal guard need both, and an unestablished figure
         // ignores the reading, so installing on it would overstate the next request's figure.
-        data.queueQualified = !whole && !!prep.selected && !!prep.facts.reading
+        // Anchor-absent, the figure is a whole count that ignores the reading too, so no queue applies on it either.
+        const absent = !whole && !!prep.selected && !!prep.facts.reading && view.anchorIndex < 0
+        data.queueQualified = !whole && !absent && !!prep.selected && !!prep.facts.reading
         prep.frame = { ...data, ...result,
             view,
             classify: async () => {
@@ -896,7 +904,7 @@ export function createIcmV2Accounting(options: {
                 (snapshot ??= deriveCurrentCompressionSnapshot(state, view.messages)).raw.orderedToolCallIds),
             canWithhold: data.canWithhold }
         // An unestablished projection bound no transaction: the live one is not this request's.
-        const transaction = whole ? undefined : state.overflowBoundEffects.transaction
+        const transaction = whole || absent ? undefined : state.overflowBoundEffects.transaction
         state.nextRequestEstimate = result.projection ? estimateOf(result, transaction) : null
         prep.estimate = state.nextRequestEstimate
         return answer(result, input)
@@ -909,9 +917,12 @@ export function createIcmV2Accounting(options: {
         // vetoes, and its counter and window may still be the previous request's (survival).
         if (!prep?.established || (!prep.selected && !prep.fullViewRequired)) return null
         const data = prep.request, current = () => preparations.get(slot) === prep && prep.request === data && ownReady(sessionID, slot, true)
-        const result = await kernel(slot, prep, await counting(slot, prep, request, undefined, false, current), current, undefined, undefined, request)
+        const view = await counting(slot, prep, request, undefined, false, current)
+        const result = await kernel(slot, prep, view, current, undefined, undefined, request)
         check(current)
-        policy(slot).nextRequestEstimate = estimateOf(result, policy(slot).overflowBoundEffects.transaction)
+        // Anchor-absent, the kernel counted the request whole: the step's live transaction is not this figure's.
+        const absent = !!prep.selected && !!prep.facts.reading && view.anchorIndex < 0
+        policy(slot).nextRequestEstimate = estimateOf(result, absent ? undefined : policy(slot).overflowBoundEffects.transaction)
         return result.figure
     }
     /** A7-05: a request's prepared cut belongs to the preparation that produced it. Bind it when the
@@ -1030,8 +1041,8 @@ export function createIcmV2Accounting(options: {
                     if (floor && frame?.counter?.kind === counter.kind) {
                         const afterPartition = applicationPartition(afterView.messages, cut)
                         // Projection owns AFTER coverage; the writer's R72 closure above stays on its BEFORE cut.
+                        // An after-view without the reading's anchor is counted whole by the kernel (anchor-absent).
                         const counted = await kernel(slot, prep, afterView, current, counter, { ...observation, state: rendered.afterState,
-                            installedBase: afterView.anchorIndex < 0 ? installation(slot, afterView, rendered.afterState, delta, counter)?.adjustment.count : undefined,
                             restoration: restorationPricer({ ...scope, inputs: afterInputs, covered: afterView.anchorIndex < 0 ? null :
                                 new Set([...afterPartition.preAnchorMessageIds, ...afterPartition.preAnchorSummaryCarrierIds]) }) })
                         // rpdeg review R4: the kernel contains a failed additive count in bytes, recorded on the valuation's

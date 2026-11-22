@@ -225,12 +225,17 @@ test("T-ACC kernel: actual paired tool input/result costs one tool and one messa
     assert.equal(frame.projection!.triggerThreshold, frame.projection!.effectiveBoundary - t.config.contextAwareness.overflowProtection.safetyMargin)
 })
 
-test("T-ACC kernel: missing source anchor full-projects; unbound reading earns no credit", async () => {
+test("T-ACC kernel: missing source anchor counts the request whole; unbound reading earns no credit", async () => {
     const t = await setup()
     const ordinary = await t.project([t.a, t.b, t.r])
     const missing = await t.project([t.a, t.b, t.r], new Map())
-    assert.ok(missing.figure > ordinary.figure)
     assert.equal(t.accounting.getFrame(SESSION)!.view.anchorIndex, -1)
+    // Anchor-absent (agent/icm3-anchorfix): a request whose reading anchor cannot be found is counted whole, as R-88
+    // counts one with no admitted reading, never the reading's base plus the whole view (this test's former
+    // `missing > ordinary` was that double count).
+    const o = await setup({}, "body", { path: "a" }, [], "read", { beforeEnrollment: true })
+    assert.equal(missing.figure, (await o.project([t.a, t.b, t.r], new Map())).figure)
+    assert.ok(missing.figure > 0 && missing.figure < ordinary.figure)
     await t.accounting.preRender({ ...t.f, reading: { ...t.reading, revision: undefined } })
     const inherited = await t.project([t.a, t.b, t.r], t.sources, { reading: { ...t.reading, revision: undefined } })
     assert.equal(inherited.figure, ordinary.figure)
@@ -793,7 +798,7 @@ for (const form of ["prune", "extract-distill"] as const) test(`T-ACC fresh-R ${
     assert.equal(valued.effects.removalGuard!.count, 10_000 + expectedGrowth)
 })
 
-test("T-ACC missing-anchor fallback retains v1's full-view recount WITHOUT pre-anchor debit", async () => {
+test("T-ACC missing-anchor fallback after an application counts the request whole, never the reading's base plus the view", async () => {
     const t = await setup({}, "old body ".repeat(400))
     await t.project([t.a, t.b, t.r])
     const input = await application(t, "small"), valued = await t.accounting.valueApplication(input)
@@ -807,11 +812,16 @@ test("T-ACC missing-anchor fallback retains v1's full-view recount WITHOUT pre-a
     await t.accounting.preRender({ ...t.f, revision: accepted.revision })
     const actual = await t.project([t.a, t.b, t.r], new Map(), { revision: accepted.revision })
     const frame = t.accounting.getFrame(SESSION)!, reference = cloneStateForValuation(t.slot.policy!)
-    const expected = projectOverflow(reference, t.config, frame.view.messages, new Set(), frame.counter,
+    // The retired v1 fallback, as this test pinned it before the anchor-absent fix: the reading's whole base kept
+    // (no pre-anchor debit) and every message walked again on top of it.
+    const former = projectOverflow(reference, t.config, frame.view.messages, new Set(), frame.counter,
         { actualPresentation: true, offCharge: 0, anchorIndex: -1 })!
     assert.ok(creditAfterReading(t.slot.accounting!, t.reading, frame.counter.kind).pre > 0)
     assert.equal(frame.view.anchorIndex, -1)
-    assert.equal(actual.figure, expected.projected)
+    // Now: the request counted whole, exactly as R-88 counts the same (post-application) request.
+    const o = await setup({}, "old body ".repeat(400), { path: "a" }, [], "read", { beforeEnrollment: true })
+    assert.equal(actual.figure, (await o.project([t.a, t.b, t.r], new Map())).figure)
+    assert.ok(actual.figure < former.projected, `${actual.figure} is below the former base-plus-view ${former.projected}`)
 })
 
 test("T-CB4 management read is admitted BEFORE I/O from its last measured duration", async () => {

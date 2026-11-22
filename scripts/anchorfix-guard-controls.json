@@ -1,0 +1,101 @@
+[
+  {
+    "id": "AF-anchor-absent-reading-base-plus-whole-view",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "        if (view.anchorIndex < 0) return completeView(change?.state ?? state, view,",
+    "to": "        if (false) return completeView(change?.state ?? state, view,",
+    "tests": [
+      "tests/host-v2-anchor-absent.test.ts"
+    ],
+    "pattern": "content-filter retry is counted whole",
+    "expect": "killed"
+  },
+  {
+    "id": "AF-a3-retry-on-core-conversion-double-counted",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "        if (view.anchorIndex < 0) return completeView(change?.state ?? state, view,",
+    "to": "        if (false) return completeView(change?.state ?? state, view,",
+    "tests": [
+      "tests/host-v2-anchor-absent.test.ts"
+    ],
+    "pattern": "A3, Core's conversion",
+    "expect": "killed"
+  },
+  {
+    "id": "AF-fallback-first-request-double-counted",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "        if (view.anchorIndex < 0) return completeView(change?.state ?? state, view,",
+    "to": "        if (false) return completeView(change?.state ?? state, view,",
+    "tests": [
+      "tests/host-v2-anchor-absent.test.ts"
+    ],
+    "pattern": "fallback model after a refusal",
+    "expect": "killed"
+  },
+  {
+    "id": "AF-anchored-control-counted-whole",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "        if (view.anchorIndex < 0) return completeView(change?.state ?? state, view,",
+    "to": "        if (view.anchorIndex < 0 || true) return completeView(change?.state ?? state, view,",
+    "tests": [
+      "tests/host-v2-anchor-absent.test.ts"
+    ],
+    "pattern": "control: the anchored request",
+    "expect": "killed"
+  },
+  {
+    "id": "AF-anchor-absent-queue-qualified",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "        data.queueQualified = !whole && !absent && !!prep.selected && !!prep.facts.reading",
+    "to": "        data.queueQualified = !whole && !!prep.selected && !!prep.facts.reading",
+    "tests": [
+      "tests/host-v2-anchor-absent.test.ts"
+    ],
+    "pattern": "content-filter retry is counted whole",
+    "expect": "killed"
+  },
+  {
+    "id": "AF-anchor-absent-estimate-takes-live-transaction",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "        const transaction = whole || absent ? undefined : state.overflowBoundEffects.transaction",
+    "to": "        const transaction = whole ? undefined : state.overflowBoundEffects.transaction",
+    "tests": [
+      "tests/host-v2-anchor-absent.test.ts"
+    ],
+    "pattern": "legacy HOLD",
+    "expect": "killed"
+  },
+  {
+    "id": "AF-snapshot-capture-keyed-by-request-object",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "            const captured = captures.get(input.request.messages)",
+    "to": "            const captured = captures.get(input.request)",
+    "tests": [
+      "tests/host-v2-request-driver.test.ts"
+    ],
+    "pattern": "snapshot keeps project's figure",
+    "expect": "killed"
+  },
+  {
+    "id": "AF-first-sight-probe-keyed-by-request-object",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "            const probe = probes.get(input.request.messages)",
+    "to": "            const probe = probes.get(input.request)",
+    "tests": [
+      "tests/host-v2-request-driver.test.ts"
+    ],
+    "pattern": "first sight survives Core's max-tokens refit",
+    "expect": "killed"
+  },
+  {
+    "id": "AF-capture-borrowed-by-another-preparation",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "        kept?.row === input.assistantMessageID && kept.attempt === input.attempt && kept.revision === input.revision",
+    "to": "        !!kept",
+    "tests": [
+      "tests/host-v2-request-driver.test.ts"
+    ],
+    "pattern": "different preparation over the same message list",
+    "expect": "killed"
+  }
+]
