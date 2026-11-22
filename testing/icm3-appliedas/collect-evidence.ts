@@ -15,7 +15,8 @@ const receipt = (i8: string) => {
     return { icm_commit: r.icm_commit, origin: String(r.origin).replace(/^copied from .*/, "copied (read-only) from the a6final venue's packet"), hostPin: r.hostPin,
         packet_manifest_sha256: r.packet_manifest_sha256, externalSeal: r.external?.sha256 ?? r.external?.manifestSha256 ?? r.external, verification: r.verification?.passed ?? r.verification }
 }
-const core = json(path.join(ROOT, "source-archive-4b0419e2.json"))
+// FX_CORE names the Core the collected gates ran on (default: the first gates' 4b0419e201), as in harness.ts.
+const core = json(path.join(ROOT, `source-archive-${(process.env.FX_CORE ?? "4b0419e20180f708193f01b77ee6dd73eb69427b").slice(0, 8)}.json`))
 const index: any = {
     core: { commit: core.commit, archiveSha256: core.sha256, archiveBytes: core.bytes, entries: core.entries, materializedSymlinks: core.materializedSymlinks, missingEntries: core.missingEntries },
     packets: Object.fromEntries(readdirSync(ROOT).flatMap((f) => /^packet-([0-9a-f]{8})-receipt\.json$/.exec(f)?.[1] ?? []).map((i8) => [i8, receipt(i8)])),

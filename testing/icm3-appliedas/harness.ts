@@ -10,8 +10,11 @@ import { randomBytes } from "node:crypto"
 import { wireOf, type Protocol } from "./wire.ts"
 
 export const ROOT = "C:\\ai-work\\testing\\_test-runs\\icm3-appliedas"
-export const CORE_COMMIT = "4b0419e20180f708193f01b77ee6dd73eb69427b"
-export const CORE_DIR = path.join(ROOT, "core-4b0419e2")
+// FX_CORE selects another extracted Core in the run root (core-<commit8>, made by prepare/extract-core.mjs and
+// prepare-deps.ps1); the default is the Core the first gates ran on.
+export const CORE_COMMIT = process.env.FX_CORE ?? "4b0419e20180f708193f01b77ee6dd73eb69427b"
+if (!/^[a-f0-9]{40}$/.test(CORE_COMMIT)) throw new Error("FX_CORE must be a full 40-hex Core commit")
+export const CORE_DIR = path.join(ROOT, `core-${CORE_COMMIT.slice(0, 8)}`)
 // The candidate is parameterized: FX_CANDIDATE=<40-hex ICM commit> selects packet-<i8> in the run root (built and sealed by
 // prepare/build-candidate.ps1). The default is the first qualified tip. A packet whose receipt names another commit is refused.
 const CANDIDATE = process.env.FX_CANDIDATE ?? "4a96cf9a3714143f9fb01f0cfbb559044214ba5a"
@@ -306,7 +309,7 @@ export const callIdFor = (protocol: Protocol, n: number) => protocol === "anthro
 /** Process census: any live process whose command line names this run root. */
 export function census(): { pid: number; name: string; cmd: string }[] {
     const out = Bun.spawnSync(["pwsh", "-NoProfile", "-Command",
-        "Get-CimInstance Win32_Process | Where-Object { ($_.CommandLine -like '*_test-runs\icm3-appliedas\runs\*' -or $_.CommandLine -like '*core-4b0419e2*') -and $_.ProcessId -ne $PID } | ForEach-Object { '{0}|{1}|{2}' -f $_.ProcessId,$_.Name,$_.CommandLine }"],
+        "Get-CimInstance Win32_Process | Where-Object { ($_.CommandLine -like '*_test-runs\icm3-appliedas\runs\*' -or $_.CommandLine -like '*core-" + CORE_COMMIT.slice(0, 8) + "*') -and $_.ProcessId -ne $PID } | ForEach-Object { '{0}|{1}|{2}' -f $_.ProcessId,$_.Name,$_.CommandLine }"],
         { stdout: "pipe" }).stdout.toString().trim()
     return (out ? out.split(/\r?\n/).map((l) => { const [pid, name, ...cmd] = l.split("|"); return { pid: Number(pid), name: name!, cmd: cmd.join("|") } }) : []).filter((p) => p.pid !== process.pid && p.pid !== process.ppid)
 }

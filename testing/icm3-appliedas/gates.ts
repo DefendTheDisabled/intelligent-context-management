@@ -8,7 +8,7 @@
 import assert from "node:assert/strict"
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
-import { census, dataFile, labelOf, callIdFor, PACKETS, ROUTES, Run, sleep, type PacketName, type Plan, type Route } from "./harness.ts"
+import { census, dataFile, labelOf, callIdFor, CORE_COMMIT, PACKETS, ROUTES, Run, sleep, type PacketName, type Plan, type Route } from "./harness.ts"
 import { CP083_COMPRESS, CP083_DISTILL, isCp083, isShaped, rawText, wireOf, type WireCall } from "./wire.ts"
 
 const [gate, label] = process.argv.slice(2)
@@ -1087,7 +1087,7 @@ async function m1(run: Run) {
 const gates: Record<string, (run: Run) => Promise<unknown>> = { smoke, g6, g1, s1, g4, g4r, g4floor, g5, m1 }
 async function main() {
     const run = new Run(label!)
-    const result: any = { gate, label, core: "4b0419e20180f708193f01b77ee6dd73eb69427b", packets: PACKETS, started: new Date().toISOString() }
+    const result: any = { gate, label, core: CORE_COMMIT, packets: PACKETS, started: new Date().toISOString() }
     try { result.data = await gates[gate!]!(run) }
     catch (error) { result.error = String((error as Error)?.stack ?? error); console.error(result.error) }
     finally {

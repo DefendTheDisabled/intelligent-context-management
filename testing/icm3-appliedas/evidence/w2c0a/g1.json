@@ -1,0 +1,2302 @@
+{
+ "gate": "g1",
+ "label": "g1-2c0a-7a02",
+ "core": "2c0a8eda7c8d881bec9311e8777f46a6e3f15759",
+ "packets": {
+  "candidate": {
+   "dir": "C:\\ai-work\\testing\\_test-runs\\icm3-appliedas\\packet-7a026212",
+   "commit": "7a026212bd8faebcfb788c070fc2e717ac75fa29"
+  },
+  "cp083": {
+   "dir": "C:\\ai-work\\testing\\_test-runs\\icm3-appliedas\\packet-41ff6da0",
+   "commit": "41ff6da0c7b50071f42420aefb98c9d77501abb2"
+  },
+  "candidateNoCounter": {
+   "dir": "C:\\ai-work\\testing\\_test-runs\\icm3-appliedas\\packet-7a026212-nodeepseek",
+   "commit": "7a026212bd8faebcfb788c070fc2e717ac75fa29",
+   "base": "C:\\ai-work\\testing\\_test-runs\\icm3-appliedas\\packet-7a026212"
+  },
+  "cp083NoCounter": {
+   "dir": "C:\\ai-work\\testing\\_test-runs\\icm3-appliedas\\packet-41ff6da0-nodeepseek",
+   "commit": "41ff6da0c7b50071f42420aefb98c9d77501abb2",
+   "base": "C:\\ai-work\\testing\\_test-runs\\icm3-appliedas\\packet-41ff6da0"
+  }
+ },
+ "started": "2026-11-22T21:50:15.076Z",
+ "data": {
+  "routes": {
+   "chat": {
+    "labels": [
+     "msg0001",
+     "msg0002",
+     "msg0003"
+    ],
+    "calls": {
+     "init": "call_fx_5",
+     "t6": "call_fx_6",
+     "queueClear": "call_fx_7",
+     "q": "call_fx_8",
+     "n": "call_fx_9",
+     "enumerate": "call_fx_10",
+     "d": "call_fx_11",
+     "execute": "call_fx_12"
+    },
+    "preparationsAfterExecute": 1,
+    "firstShaped": 13,
+    "modes": [
+     {
+      "n": 1,
+      "transport": "http",
+      "mode": "full",
+      "prev": null,
+      "delta": null,
+      "shaped": false
+     },
+     {
+      "n": 2,
+      "transport": "http",
+      "mode": "full",
+      "prev": null,
+      "delta": null,
+      "shaped": false
+     },
+     {
+      "n": 3,
+      "transport": "http",
+      "mode": "full",
+      "prev": null,
+      "delta": null,
+      "shaped": false
+     },
+     {
+      "n": 4,
+      "transport": "http",
+      "mode": "full",
+      "prev": null,
+      "delta": null,
+      "shaped": false
+     },
+     {
+      "n": 5,
+      "transport": "http",
+      "mode": "full",
+      "prev": null,
+      "delta": null,
+      "shaped": false
+     },
+     {
+      "n": 6,
+      "transport": "http",
+      "mode": "full",
+      "prev": null,
+      "delta": null,
+      "shaped": false
+     },
+     {
+      "n": 7,
+      "transport": "http",
+      "mode": "full",
+      "prev": null,
+      "delta": null,
+      "shaped": false
+     },
+     {
+      "n": 8,
+      "transport": "http",
+      "mode": "full",
+      "prev": null,
+      "delta": null,
+      "shaped": false
+     },
+     {
+      "n": 9,
+      "transport": "http",
+      "mode": "full",
+      "prev": null,
+      "delta": null,
+      "shaped": false
+     },
+     {
+      "n": 10,
+      "transport": "http",
+      "mode": "full",
+      "prev": null,
+      "delta": null,
+      "shaped": false
+     },
+     {
+      "n": 11,
+      "transport": "http",
+      "mode": "full",
+      "prev": null,
+      "delta": null,
+      "shaped": false
+     },
+     {
+      "n": 12,
+      "transport": "http",
+      "mode": "full",
+      "prev": null,
+      "delta": null,
+      "shaped": false
+     },
+     {
+      "n": 13,
+      "transport": "http",
+      "mode": "full",
+      "prev": null,
+      "delta": null,
+      "shaped": true
+     },
+     {
+      "n": 14,
+      "transport": "http",
+      "mode": "full",
+      "prev": null,
+      "delta": null,
+      "shaped": true
+     },
+     {
+      "n": 15,
+      "transport": "http",
+      "mode": "full",
+      "prev": null,
+      "delta": null,
+      "shaped": true
+     },
+     {
+      "n": 16,
+      "transport": "http",
+      "mode": "full",
+      "prev": null,
+      "delta": null,
+      "shaped": true
+     }
+    ]
+   },
+   "anthropic": {
+    "labels": [
+     "msg0001",
+     "msg0002",
+     "msg0003"
+    ],
+    "calls": {
+     "init": "toolu_fx_21",
+     "t6": "toolu_fx_22",
+     "queueClear": "toolu_fx_23",
+     "q": "toolu_fx_24",
+     "n": "toolu_fx_25",
+     "enumerate": "toolu_fx_26",
+     "d": "toolu_fx_27",
+     "execute": "toolu_fx_28"
+    },
+    "preparationsAfterExecute": 1,
+    "firstShaped": 29,
+    "modes": [
+     {
+      "n": 17,
+      "transport": "http",
+      "mode": "full",
+      "prev": null,
+      "delta": null,
+      "shaped": false
+     },
+     {
+      "n": 18,
+      "transport": "http",
+      "mode": "full",
+      "prev": null,
+      "delta": null,
+      "shaped": false
+     },
+     {
+      "n": 19,
+      "transport": "http",
+      "mode": "full",
+      "prev": null,
+      "delta": null,
+      "shaped": false
+     },
+     {
+      "n": 20,
+      "transport": "http",
+      "mode": "full",
+      "prev": null,
+      "delta": null,
+      "shaped": false
+     },
+     {
+      "n": 21,
+      "transport": "http",
+      "mode": "full",
+      "prev": null,
+      "delta": null,
+      "shaped": false
+     },
+     {
+      "n": 22,
+      "transport": "http",
+      "mode": "full",
+      "prev": null,
+      "delta": null,
+      "shaped": false
+     },
+     {
+      "n": 23,
+      "transport": "http",
+      "mode": "full",
+      "prev": null,
+      "delta": null,
+      "shaped": false
+     },
+     {
+      "n": 24,
+      "transport": "http",
+      "mode": "full",
+      "prev": null,
+      "delta": null,
+      "shaped": false
+     },
+     {
+      "n": 25,
+      "transport": "http",
+      "mode": "full",
+      "prev": null,
+      "delta": null,
+      "shaped": false
+     },
+     {
+      "n": 26,
+      "transport": "http",
+      "mode": "full",
+      "prev": null,
+      "delta": null,
+      "shaped": false
+     },
+     {
+      "n": 27,
+      "transport": "http",
+      "mode": "full",
+      "prev": null,
+      "delta": null,
+      "shaped": false
+     },
+     {
+      "n": 28,
+      "transport": "http",
+      "mode": "full",
+      "prev": null,
+      "delta": null,
+      "shaped": false
+     },
+     {
+      "n": 29,
+      "transport": "http",
+      "mode": "full",
+      "prev": null,
+      "delta": null,
+      "shaped": true
+     },
+     {
+      "n": 30,
+      "transport": "http",
+      "mode": "full",
+      "prev": null,
+      "delta": null,
+      "shaped": true
+     },
+     {
+      "n": 31,
+      "transport": "http",
+      "mode": "full",
+      "prev": null,
+      "delta": null,
+      "shaped": true
+     },
+     {
+      "n": 32,
+      "transport": "http",
+      "mode": "full",
+      "prev": null,
+      "delta": null,
+      "shaped": true
+     }
+    ]
+   },
+   "responses": {
+    "labels": [
+     "msg0001",
+     "msg0002",
+     "msg0003"
+    ],
+    "calls": {
+     "init": "call_fx_38",
+     "t6": "call_fx_39",
+     "queueClear": "call_fx_40",
+     "q": "call_fx_41",
+     "n": "call_fx_42",
+     "enumerate": "call_fx_43",
+     "d": "call_fx_44",
+     "execute": "call_fx_45"
+    },
+    "preparationsAfterExecute": 1,
+    "firstShaped": 46,
+    "modes": [
+     {
+      "n": 34,
+      "transport": "websocket",
+      "mode": "full",
+      "prev": null,
+      "delta": 2,
+      "shaped": false
+     },
+     {
+      "n": 35,
+      "transport": "websocket",
+      "mode": "incremental",
+      "prev": "resp_fx_34",
+      "delta": 1,
+      "shaped": false
+     },
+     {
+      "n": 36,
+      "transport": "websocket",
+      "mode": "incremental",
+      "prev": "resp_fx_35",
+      "delta": 1,
+      "shaped": false
+     },
+     {
+      "n": 37,
+      "transport": "websocket",
+      "mode": "incremental",
+      "prev": "resp_fx_36",
+      "delta": 1,
+      "shaped": false
+     },
+     {
+      "n": 38,
+      "transport": "websocket",
+      "mode": "incremental",
+      "prev": "resp_fx_37",
+      "delta": 3,
+      "shaped": false
+     },
+     {
+      "n": 39,
+      "transport": "websocket",
+      "mode": "incremental",
+      "prev": "resp_fx_38",
+      "delta": 2,
+      "shaped": false
+     },
+     {
+      "n": 40,
+      "transport": "websocket",
+      "mode": "incremental",
+      "prev": "resp_fx_39",
+      "delta": 2,
+      "shaped": false
+     },
+     {
+      "n": 41,
+      "transport": "websocket",
+      "mode": "incremental",
+      "prev": "resp_fx_40",
+      "delta": 1,
+      "shaped": false
+     },
+     {
+      "n": 42,
+      "transport": "websocket",
+      "mode": "incremental",
+      "prev": "resp_fx_41",
+      "delta": 1,
+      "shaped": false
+     },
+     {
+      "n": 43,
+      "transport": "websocket",
+      "mode": "incremental",
+      "prev": "resp_fx_42",
+      "delta": 1,
+      "shaped": false
+     },
+     {
+      "n": 44,
+      "transport": "websocket",
+      "mode": "incremental",
+      "prev": "resp_fx_43",
+      "delta": 1,
+      "shaped": false
+     },
+     {
+      "n": 45,
+      "transport": "websocket",
+      "mode": "incremental",
+      "prev": "resp_fx_44",
+      "delta": 1,
+      "shaped": false
+     },
+     {
+      "n": 46,
+      "transport": "websocket",
+      "mode": "full",
+      "prev": null,
+      "delta": 28,
+      "shaped": true
+     },
+     {
+      "n": 47,
+      "transport": "websocket",
+      "mode": "incremental",
+      "prev": "resp_fx_46",
+      "delta": 3,
+      "shaped": true
+     },
+     {
+      "n": 48,
+      "transport": "websocket",
+      "mode": "incremental",
+      "prev": "resp_fx_47",
+      "delta": 3,
+      "shaped": true
+     },
+     {
+      "n": 49,
+      "transport": "websocket",
+      "mode": "incremental",
+      "prev": "resp_fx_48",
+      "delta": 3,
+      "shaped": true
+     }
+    ]
+   },
+   "gemini": {
+    "labels": [
+     "msg0001",
+     "msg0002",
+     "msg0003"
+    ],
+    "calls": {
+     "init": "call_fx_54",
+     "t6": "call_fx_55",
+     "queueClear": "call_fx_56",
+     "q": "call_fx_57",
+     "n": "call_fx_58",
+     "enumerate": "call_fx_59",
+     "d": "call_fx_60",
+     "execute": "call_fx_61"
+    },
+    "preparationsAfterExecute": 1,
+    "firstShaped": 62,
+    "modes": [
+     {
+      "n": 50,
+      "transport": "http",
+      "mode": "full",
+      "prev": null,
+      "delta": null,
+      "shaped": false
+     },
+     {
+      "n": 51,
+      "transport": "http",
+      "mode": "full",
+      "prev": null,
+      "delta": null,
+      "shaped": false
+     },
+     {
+      "n": 52,
+      "transport": "http",
+      "mode": "full",
+      "prev": null,
+      "delta": null,
+      "shaped": false
+     },
+     {
+      "n": 53,
+      "transport": "http",
+      "mode": "full",
+      "prev": null,
+      "delta": null,
+      "shaped": false
+     },
+     {
+      "n": 54,
+      "transport": "http",
+      "mode": "full",
+      "prev": null,
+      "delta": null,
+      "shaped": false
+     },
+     {
+      "n": 55,
+      "transport": "http",
+      "mode": "full",
+      "prev": null,
+      "delta": null,
+      "shaped": false
+     },
+     {
+      "n": 56,
+      "transport": "http",
+      "mode": "full",
+      "prev": null,
+      "delta": null,
+      "shaped": false
+     },
+     {
+      "n": 57,
+      "transport": "http",
+      "mode": "full",
+      "prev": null,
+      "delta": null,
+      "shaped": false
+     },
+     {
+      "n": 58,
+      "transport": "http",
+      "mode": "full",
+      "prev": null,
+      "delta": null,
+      "shaped": false
+     },
+     {
+      "n": 59,
+      "transport": "http",
+      "mode": "full",
+      "prev": null,
+      "delta": null,
+      "shaped": false
+     },
+     {
+      "n": 60,
+      "transport": "http",
+      "mode": "full",
+      "prev": null,
+      "delta": null,
+      "shaped": false
+     },
+     {
+      "n": 61,
+      "transport": "http",
+      "mode": "full",
+      "prev": null,
+      "delta": null,
+      "shaped": false
+     },
+     {
+      "n": 62,
+      "transport": "http",
+      "mode": "full",
+      "prev": null,
+      "delta": null,
+      "shaped": true
+     },
+     {
+      "n": 63,
+      "transport": "http",
+      "mode": "full",
+      "prev": null,
+      "delta": null,
+      "shaped": true
+     },
+     {
+      "n": 64,
+      "transport": "http",
+      "mode": "full",
+      "prev": null,
+      "delta": null,
+      "shaped": true
+     },
+     {
+      "n": 65,
+      "transport": "http",
+      "mode": "full",
+      "prev": null,
+      "delta": null,
+      "shaped": true
+     }
+    ]
+   }
+  },
+  "responsesFullSendCause": {
+   "firstDifferingItem": 2,
+   "item": {
+    "type": "message"
+   }
+  },
+  "routeSwitch": [
+   {
+    "key": "anthropic",
+    "requests": [
+     {
+      "n": 66,
+      "protocol": "anthropic-messages",
+      "transport": "http",
+      "mode": "full",
+      "q": "shaped"
+     }
+    ]
+   },
+   {
+    "key": "responses",
+    "requests": [
+     {
+      "n": 68,
+      "protocol": "openai-responses",
+      "transport": "websocket",
+      "mode": "full",
+      "q": "raw"
+     },
+     {
+      "n": 69,
+      "protocol": "openai-responses",
+      "transport": "websocket",
+      "mode": "incremental",
+      "q": "raw"
+     },
+     {
+      "n": 70,
+      "protocol": "openai-responses",
+      "transport": "websocket",
+      "mode": "full",
+      "q": "shaped"
+     }
+    ]
+   },
+   {
+    "key": "gemini",
+    "requests": [
+     {
+      "n": 72,
+      "protocol": "gemini",
+      "transport": "http",
+      "mode": "full",
+      "q": "shaped"
+     }
+    ]
+   },
+   {
+    "key": "chat",
+    "requests": [
+     {
+      "n": 73,
+      "protocol": "openai-chat",
+      "transport": "http",
+      "mode": "full",
+      "q": "raw"
+     },
+     {
+      "n": 74,
+      "protocol": "openai-chat",
+      "transport": "http",
+      "mode": "full",
+      "q": "raw"
+     },
+     {
+      "n": 75,
+      "protocol": "openai-chat",
+      "transport": "http",
+      "mode": "full",
+      "q": "shaped"
+     }
+    ]
+   }
+  ],
+  "switchResponsesCause": {
+   "prior": 69,
+   "priorMode": "incremental",
+   "shaped": 70,
+   "shapedMode": "full",
+   "firstDifferingItem": 17,
+   "item": {
+    "type": "function_call",
+    "call_id": "call_fx_8",
+    "name": "compress"
+   }
+  },
+  "switchResponsesFollowUp": {
+   "n": 71,
+   "mode": "incremental",
+   "prev": "resp_fx_70"
+  },
+  "undo": [
+   {
+    "n": 76,
+    "qRaw": true,
+    "dRaw": true,
+    "qBytes": 1269
+   },
+   {
+    "n": 77,
+    "qRaw": true,
+    "dRaw": true,
+    "qBytes": 1269
+   },
+   {
+    "n": 78,
+    "qRaw": true,
+    "dRaw": true,
+    "qBytes": 1269
+   },
+   {
+    "n": 79,
+    "qRaw": true,
+    "dRaw": true,
+    "qBytes": 1269
+   }
+  ]
+ },
+ "providerState": {
+  "serial": 79,
+  "rejections": 0,
+  "unexpected": 0
+ },
+ "remainingProcesses": [],
+ "generations": [
+  {
+   "generation": "first",
+   "packet": "candidate",
+   "packetCommit": "7a026212bd8faebcfb788c070fc2e717ac75fa29",
+   "placeholders": true,
+   "pid": 35140,
+   "origin": "http://127.0.0.1:50913",
+   "at": "2026-11-22T21:50:35.974Z"
+  }
+ ],
+ "checks": [
+  {
+   "id": "g1.chat.execute-applied-all",
+   "ok": true,
+   "detail": {
+    "execute": "Executed: 3 ops, ~19.8K → ~398.\n\nThe removal estimate exceeded the context it could debit. Until the next provider reading, the context count credits less of the removal than estimated.\n<icm-id>msg001"
+   }
+  },
+  {
+   "id": "g1.chat.opposite-control-refused",
+   "ok": true,
+   "detail": {
+    "refusal": "Invalid arguments for tool \"compress\":\n- content.summary: Invalid input: expected string, received undefined\n\nArguments ",
+    "queueClear": "Queue is already empty.\n\n<icm-id>msg0011</icm-id>"
+   }
+  },
+  {
+   "id": "g1.chat.shaped",
+   "ok": true,
+   "detail": {
+    "preparationsAfterExecute": 1
+   }
+  },
+  {
+   "id": "g1.chat.first.q-present-once",
+   "ok": true,
+   "detail": {
+    "found": 1
+   }
+  },
+  {
+   "id": "g1.chat.first.q-shaped-bytes",
+   "ok": true,
+   "detail": {
+    "wire": "{\"topic\":\"FX qualifying range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\"},\"applied_as\":\"b1\"}",
+    "expected": "{\"topic\":\"FX qualifying range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\"},\"applied_as\":\"b1\"}"
+   }
+  },
+  {
+   "id": "g1.chat.first.q-applied_as-last",
+   "ok": true,
+   "detail": {
+    "keys": [
+     "topic",
+     "content",
+     "applied_as"
+    ],
+    "content": [
+     "startId",
+     "endId"
+    ]
+   }
+  },
+  {
+   "id": "g1.chat.first.q-carrier-type",
+   "ok": true,
+   "detail": {
+    "carrier": "string"
+   }
+  },
+  {
+   "id": "g1.chat.first.n-raw-non-qualifying",
+   "ok": true,
+   "detail": {
+    "wire": "{\"topic\":\"FX short range\",\"content\":{\"startId\":\"msg0002\",\"endId\":\"msg0002\",\"summary\":\"Done.\"}}"
+   }
+  },
+  {
+   "id": "g1.chat.first.q-result-paired",
+   "ok": true,
+   "detail": {
+    "results": 1
+   }
+  },
+  {
+   "id": "g1.chat.first.n-result-paired",
+   "ok": true,
+   "detail": {
+    "results": 1
+   }
+  },
+  {
+   "id": "g1.chat.first.d-cp083-stub",
+   "ok": true,
+   "detail": {
+    "distillation": "[this text is a placeholder stub; the distillation was applied to this target]"
+   }
+  },
+  {
+   "id": "g1.chat.first.t6-raw-and-errored",
+   "ok": true,
+   "detail": {}
+  },
+  {
+   "id": "g1.chat.first.ranges-replaced",
+   "ok": true
+  },
+  {
+   "id": "g1.chat.second-preparation-stable",
+   "ok": true,
+   "detail": {
+    "next": 14
+   }
+  },
+  {
+   "id": "g1.chat.second.q-present-once",
+   "ok": true,
+   "detail": {
+    "found": 1
+   }
+  },
+  {
+   "id": "g1.chat.second.q-shaped-bytes",
+   "ok": true,
+   "detail": {
+    "wire": "{\"topic\":\"FX qualifying range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\"},\"applied_as\":\"b1\"}",
+    "expected": "{\"topic\":\"FX qualifying range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\"},\"applied_as\":\"b1\"}"
+   }
+  },
+  {
+   "id": "g1.chat.second.q-applied_as-last",
+   "ok": true,
+   "detail": {
+    "keys": [
+     "topic",
+     "content",
+     "applied_as"
+    ],
+    "content": [
+     "startId",
+     "endId"
+    ]
+   }
+  },
+  {
+   "id": "g1.chat.second.q-carrier-type",
+   "ok": true,
+   "detail": {
+    "carrier": "string"
+   }
+  },
+  {
+   "id": "g1.chat.second.n-raw-non-qualifying",
+   "ok": true,
+   "detail": {
+    "wire": "{\"topic\":\"FX short range\",\"content\":{\"startId\":\"msg0002\",\"endId\":\"msg0002\",\"summary\":\"Done.\"}}"
+   }
+  },
+  {
+   "id": "g1.chat.second.q-result-paired",
+   "ok": true,
+   "detail": {
+    "results": 1
+   }
+  },
+  {
+   "id": "g1.chat.second.n-result-paired",
+   "ok": true,
+   "detail": {
+    "results": 1
+   }
+  },
+  {
+   "id": "g1.chat.second.d-cp083-stub",
+   "ok": true,
+   "detail": {
+    "distillation": "[this text is a placeholder stub; the distillation was applied to this target]"
+   }
+  },
+  {
+   "id": "g1.chat.second.t6-raw-and-errored",
+   "ok": true,
+   "detail": {}
+  },
+  {
+   "id": "g1.anthropic.execute-applied-all",
+   "ok": true,
+   "detail": {
+    "execute": "Executed: 3 ops, ~22.3K → ~666.\n\nThe removal estimate exceeded the context it could debit. Until the next provider reading, the context count credits less of the removal than estimated.\n<icm-id>msg001"
+   }
+  },
+  {
+   "id": "g1.anthropic.opposite-control-refused",
+   "ok": true,
+   "detail": {
+    "refusal": "Invalid arguments for tool \"compress\":\n- content.summary: Invalid input: expected string, received undefined\n\nArguments ",
+    "queueClear": "Queue is already empty.\n\n<icm-id>msg0011</icm-id>"
+   }
+  },
+  {
+   "id": "g1.anthropic.shaped",
+   "ok": true,
+   "detail": {
+    "preparationsAfterExecute": 1
+   }
+  },
+  {
+   "id": "g1.anthropic.first.q-present-once",
+   "ok": true,
+   "detail": {
+    "found": 1
+   }
+  },
+  {
+   "id": "g1.anthropic.first.q-shaped-bytes",
+   "ok": true,
+   "detail": {
+    "wire": "{\"topic\":\"FX qualifying range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\"},\"applied_as\":\"b1\"}",
+    "expected": "{\"topic\":\"FX qualifying range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\"},\"applied_as\":\"b1\"}"
+   }
+  },
+  {
+   "id": "g1.anthropic.first.q-applied_as-last",
+   "ok": true,
+   "detail": {
+    "keys": [
+     "topic",
+     "content",
+     "applied_as"
+    ],
+    "content": [
+     "startId",
+     "endId"
+    ]
+   }
+  },
+  {
+   "id": "g1.anthropic.first.q-carrier-type",
+   "ok": true,
+   "detail": {
+    "carrier": "object"
+   }
+  },
+  {
+   "id": "g1.anthropic.first.n-raw-non-qualifying",
+   "ok": true,
+   "detail": {
+    "wire": "{\"topic\":\"FX short range\",\"content\":{\"startId\":\"msg0002\",\"endId\":\"msg0002\",\"summary\":\"Done.\"}}"
+   }
+  },
+  {
+   "id": "g1.anthropic.first.q-result-paired",
+   "ok": true,
+   "detail": {
+    "results": 1
+   }
+  },
+  {
+   "id": "g1.anthropic.first.n-result-paired",
+   "ok": true,
+   "detail": {
+    "results": 1
+   }
+  },
+  {
+   "id": "g1.anthropic.first.d-cp083-stub",
+   "ok": true,
+   "detail": {
+    "distillation": "[this text is a placeholder stub; the distillation was applied to this target]"
+   }
+  },
+  {
+   "id": "g1.anthropic.first.t6-raw-and-errored",
+   "ok": true,
+   "detail": {
+    "isError": true
+   }
+  },
+  {
+   "id": "g1.anthropic.first.ranges-replaced",
+   "ok": true
+  },
+  {
+   "id": "g1.anthropic.second-preparation-stable",
+   "ok": true,
+   "detail": {
+    "next": 30
+   }
+  },
+  {
+   "id": "g1.anthropic.second.q-present-once",
+   "ok": true,
+   "detail": {
+    "found": 1
+   }
+  },
+  {
+   "id": "g1.anthropic.second.q-shaped-bytes",
+   "ok": true,
+   "detail": {
+    "wire": "{\"topic\":\"FX qualifying range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\"},\"applied_as\":\"b1\"}",
+    "expected": "{\"topic\":\"FX qualifying range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\"},\"applied_as\":\"b1\"}"
+   }
+  },
+  {
+   "id": "g1.anthropic.second.q-applied_as-last",
+   "ok": true,
+   "detail": {
+    "keys": [
+     "topic",
+     "content",
+     "applied_as"
+    ],
+    "content": [
+     "startId",
+     "endId"
+    ]
+   }
+  },
+  {
+   "id": "g1.anthropic.second.q-carrier-type",
+   "ok": true,
+   "detail": {
+    "carrier": "object"
+   }
+  },
+  {
+   "id": "g1.anthropic.second.n-raw-non-qualifying",
+   "ok": true,
+   "detail": {
+    "wire": "{\"topic\":\"FX short range\",\"content\":{\"startId\":\"msg0002\",\"endId\":\"msg0002\",\"summary\":\"Done.\"}}"
+   }
+  },
+  {
+   "id": "g1.anthropic.second.q-result-paired",
+   "ok": true,
+   "detail": {
+    "results": 1
+   }
+  },
+  {
+   "id": "g1.anthropic.second.n-result-paired",
+   "ok": true,
+   "detail": {
+    "results": 1
+   }
+  },
+  {
+   "id": "g1.anthropic.second.d-cp083-stub",
+   "ok": true,
+   "detail": {
+    "distillation": "[this text is a placeholder stub; the distillation was applied to this target]"
+   }
+  },
+  {
+   "id": "g1.anthropic.second.t6-raw-and-errored",
+   "ok": true,
+   "detail": {
+    "isError": true
+   }
+  },
+  {
+   "id": "g1.responses.execute-applied-all",
+   "ok": true,
+   "detail": {
+    "execute": "Executed: 3 ops, ~19.6K → ~411.\n\nThe removal estimate exceeded the context it could debit. Until the next provider reading, the context count credits less of the removal than estimated.\n<icm-id>msg001"
+   }
+  },
+  {
+   "id": "g1.responses.opposite-control-refused",
+   "ok": true,
+   "detail": {
+    "refusal": "Invalid arguments for tool \"compress\":\n- content.summary: Invalid input: expected string, received undefined\n\nArguments ",
+    "queueClear": "Queue is already empty.\n\n<icm-id>msg0011</icm-id>"
+   }
+  },
+  {
+   "id": "g1.responses.shaped",
+   "ok": true,
+   "detail": {
+    "preparationsAfterExecute": 1
+   }
+  },
+  {
+   "id": "g1.responses.first.q-present-once",
+   "ok": true,
+   "detail": {
+    "found": 1
+   }
+  },
+  {
+   "id": "g1.responses.first.q-shaped-bytes",
+   "ok": true,
+   "detail": {
+    "wire": "{\"topic\":\"FX qualifying range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\"},\"applied_as\":\"b1\"}",
+    "expected": "{\"topic\":\"FX qualifying range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\"},\"applied_as\":\"b1\"}"
+   }
+  },
+  {
+   "id": "g1.responses.first.q-applied_as-last",
+   "ok": true,
+   "detail": {
+    "keys": [
+     "topic",
+     "content",
+     "applied_as"
+    ],
+    "content": [
+     "startId",
+     "endId"
+    ]
+   }
+  },
+  {
+   "id": "g1.responses.first.q-carrier-type",
+   "ok": true,
+   "detail": {
+    "carrier": "string"
+   }
+  },
+  {
+   "id": "g1.responses.first.n-raw-non-qualifying",
+   "ok": true,
+   "detail": {
+    "wire": "{\"topic\":\"FX short range\",\"content\":{\"startId\":\"msg0002\",\"endId\":\"msg0002\",\"summary\":\"Done.\"}}"
+   }
+  },
+  {
+   "id": "g1.responses.first.q-result-paired",
+   "ok": true,
+   "detail": {
+    "results": 1
+   }
+  },
+  {
+   "id": "g1.responses.first.n-result-paired",
+   "ok": true,
+   "detail": {
+    "results": 1
+   }
+  },
+  {
+   "id": "g1.responses.first.q-item-id",
+   "ok": true,
+   "detail": {
+    "itemId": "fc_fx_41",
+    "callId": "call_fx_41"
+   }
+  },
+  {
+   "id": "g1.responses.first.d-cp083-stub",
+   "ok": true,
+   "detail": {
+    "distillation": "[this text is a placeholder stub; the distillation was applied to this target]"
+   }
+  },
+  {
+   "id": "g1.responses.first.t6-raw-and-errored",
+   "ok": true,
+   "detail": {}
+  },
+  {
+   "id": "g1.responses.first.ranges-replaced",
+   "ok": true
+  },
+  {
+   "id": "g1.responses.second-preparation-stable",
+   "ok": true,
+   "detail": {
+    "next": 47
+   }
+  },
+  {
+   "id": "g1.responses.second.q-present-once",
+   "ok": true,
+   "detail": {
+    "found": 1
+   }
+  },
+  {
+   "id": "g1.responses.second.q-shaped-bytes",
+   "ok": true,
+   "detail": {
+    "wire": "{\"topic\":\"FX qualifying range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\"},\"applied_as\":\"b1\"}",
+    "expected": "{\"topic\":\"FX qualifying range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\"},\"applied_as\":\"b1\"}"
+   }
+  },
+  {
+   "id": "g1.responses.second.q-applied_as-last",
+   "ok": true,
+   "detail": {
+    "keys": [
+     "topic",
+     "content",
+     "applied_as"
+    ],
+    "content": [
+     "startId",
+     "endId"
+    ]
+   }
+  },
+  {
+   "id": "g1.responses.second.q-carrier-type",
+   "ok": true,
+   "detail": {
+    "carrier": "string"
+   }
+  },
+  {
+   "id": "g1.responses.second.n-raw-non-qualifying",
+   "ok": true,
+   "detail": {
+    "wire": "{\"topic\":\"FX short range\",\"content\":{\"startId\":\"msg0002\",\"endId\":\"msg0002\",\"summary\":\"Done.\"}}"
+   }
+  },
+  {
+   "id": "g1.responses.second.q-result-paired",
+   "ok": true,
+   "detail": {
+    "results": 1
+   }
+  },
+  {
+   "id": "g1.responses.second.n-result-paired",
+   "ok": true,
+   "detail": {
+    "results": 1
+   }
+  },
+  {
+   "id": "g1.responses.second.q-item-id",
+   "ok": true,
+   "detail": {
+    "itemId": "fc_fx_41",
+    "callId": "call_fx_41"
+   }
+  },
+  {
+   "id": "g1.responses.second.d-cp083-stub",
+   "ok": true,
+   "detail": {
+    "distillation": "[this text is a placeholder stub; the distillation was applied to this target]"
+   }
+  },
+  {
+   "id": "g1.responses.second.t6-raw-and-errored",
+   "ok": true,
+   "detail": {}
+  },
+  {
+   "id": "g1.responses.ws.full-send-on-changed-prefix",
+   "ok": true,
+   "detail": {
+    "firstDifferingItem": 2,
+    "item": {
+     "type": "message"
+    }
+   }
+  },
+  {
+   "id": "g1.responses.ws.before-shape-was-incremental",
+   "ok": true,
+   "detail": {
+    "before": {
+     "n": 45,
+     "mode": "incremental"
+    }
+   }
+  },
+  {
+   "id": "g1.responses.ws.first-shaped-is-full-send",
+   "ok": true,
+   "detail": {
+    "n": 46,
+    "mode": "full"
+   }
+  },
+  {
+   "id": "g1.responses.ws.incremental-after-new-full-checkpoint",
+   "ok": true,
+   "detail": {
+    "later": {
+     "n": 47,
+     "prev": "resp_fx_46",
+     "delta": 3,
+     "full": 32
+    }
+   }
+  },
+  {
+   "id": "g1.responses.ws.incremental-delta-excludes-history",
+   "ok": true,
+   "detail": {
+    "deltaItems": [
+     "message",
+     "message",
+     "message"
+    ]
+   }
+  },
+  {
+   "id": "g1.responses.incremental.q-present-once",
+   "ok": true,
+   "detail": {
+    "found": 1
+   }
+  },
+  {
+   "id": "g1.responses.incremental.q-shaped-bytes",
+   "ok": true,
+   "detail": {
+    "wire": "{\"topic\":\"FX qualifying range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\"},\"applied_as\":\"b1\"}",
+    "expected": "{\"topic\":\"FX qualifying range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\"},\"applied_as\":\"b1\"}"
+   }
+  },
+  {
+   "id": "g1.responses.incremental.q-applied_as-last",
+   "ok": true,
+   "detail": {
+    "keys": [
+     "topic",
+     "content",
+     "applied_as"
+    ],
+    "content": [
+     "startId",
+     "endId"
+    ]
+   }
+  },
+  {
+   "id": "g1.responses.incremental.q-carrier-type",
+   "ok": true,
+   "detail": {
+    "carrier": "string"
+   }
+  },
+  {
+   "id": "g1.responses.incremental.n-raw-non-qualifying",
+   "ok": true,
+   "detail": {
+    "wire": "{\"topic\":\"FX short range\",\"content\":{\"startId\":\"msg0002\",\"endId\":\"msg0002\",\"summary\":\"Done.\"}}"
+   }
+  },
+  {
+   "id": "g1.responses.incremental.q-result-paired",
+   "ok": true,
+   "detail": {
+    "results": 1
+   }
+  },
+  {
+   "id": "g1.responses.incremental.n-result-paired",
+   "ok": true,
+   "detail": {
+    "results": 1
+   }
+  },
+  {
+   "id": "g1.responses.incremental.q-item-id",
+   "ok": true,
+   "detail": {
+    "itemId": "fc_fx_41",
+    "callId": "call_fx_41"
+   }
+  },
+  {
+   "id": "g1.responses.incremental.d-cp083-stub",
+   "ok": true,
+   "detail": {
+    "distillation": "[this text is a placeholder stub; the distillation was applied to this target]"
+   }
+  },
+  {
+   "id": "g1.responses.incremental.t6-raw-and-errored",
+   "ok": true,
+   "detail": {}
+  },
+  {
+   "id": "g1.gemini.execute-applied-all",
+   "ok": true,
+   "detail": {
+    "execute": "Executed: 3 ops, ~19.7K → ~427.\n\nThe removal estimate exceeded the context it could debit. Until the next provider reading, the context count credits less of the removal than estimated.\n<icm-id>msg001"
+   }
+  },
+  {
+   "id": "g1.gemini.opposite-control-refused",
+   "ok": true,
+   "detail": {
+    "refusal": "Invalid arguments for tool \"compress\":\n- content.summary: Invalid input: expected string, received undefined\n\nArguments ",
+    "queueClear": "Queue is already empty.\n\n<icm-id>msg0011</icm-id>"
+   }
+  },
+  {
+   "id": "g1.gemini.shaped",
+   "ok": true,
+   "detail": {
+    "preparationsAfterExecute": 1
+   }
+  },
+  {
+   "id": "g1.gemini.first.q-present-once",
+   "ok": true,
+   "detail": {
+    "found": 1
+   }
+  },
+  {
+   "id": "g1.gemini.first.q-shaped-bytes",
+   "ok": true,
+   "detail": {
+    "wire": "{\"topic\":\"FX qualifying range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\"},\"applied_as\":\"b1\"}",
+    "expected": "{\"topic\":\"FX qualifying range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\"},\"applied_as\":\"b1\"}"
+   }
+  },
+  {
+   "id": "g1.gemini.first.q-applied_as-last",
+   "ok": true,
+   "detail": {
+    "keys": [
+     "topic",
+     "content",
+     "applied_as"
+    ],
+    "content": [
+     "startId",
+     "endId"
+    ]
+   }
+  },
+  {
+   "id": "g1.gemini.first.q-carrier-type",
+   "ok": true,
+   "detail": {
+    "carrier": "object"
+   }
+  },
+  {
+   "id": "g1.gemini.first.n-raw-non-qualifying",
+   "ok": true,
+   "detail": {
+    "wire": "{\"topic\":\"FX short range\",\"content\":{\"startId\":\"msg0002\",\"endId\":\"msg0002\",\"summary\":\"Done.\"}}"
+   }
+  },
+  {
+   "id": "g1.gemini.first.q-result-paired",
+   "ok": true,
+   "detail": {
+    "results": 1
+   }
+  },
+  {
+   "id": "g1.gemini.first.n-result-paired",
+   "ok": true,
+   "detail": {
+    "results": 1
+   }
+  },
+  {
+   "id": "g1.gemini.first.d-cp083-stub",
+   "ok": true,
+   "detail": {
+    "distillation": "[this text is a placeholder stub; the distillation was applied to this target]"
+   }
+  },
+  {
+   "id": "g1.gemini.first.t6-raw-and-errored",
+   "ok": true,
+   "detail": {}
+  },
+  {
+   "id": "g1.gemini.first.ranges-replaced",
+   "ok": true
+  },
+  {
+   "id": "g1.gemini.second-preparation-stable",
+   "ok": true,
+   "detail": {
+    "next": 63
+   }
+  },
+  {
+   "id": "g1.gemini.second.q-present-once",
+   "ok": true,
+   "detail": {
+    "found": 1
+   }
+  },
+  {
+   "id": "g1.gemini.second.q-shaped-bytes",
+   "ok": true,
+   "detail": {
+    "wire": "{\"topic\":\"FX qualifying range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\"},\"applied_as\":\"b1\"}",
+    "expected": "{\"topic\":\"FX qualifying range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\"},\"applied_as\":\"b1\"}"
+   }
+  },
+  {
+   "id": "g1.gemini.second.q-applied_as-last",
+   "ok": true,
+   "detail": {
+    "keys": [
+     "topic",
+     "content",
+     "applied_as"
+    ],
+    "content": [
+     "startId",
+     "endId"
+    ]
+   }
+  },
+  {
+   "id": "g1.gemini.second.q-carrier-type",
+   "ok": true,
+   "detail": {
+    "carrier": "object"
+   }
+  },
+  {
+   "id": "g1.gemini.second.n-raw-non-qualifying",
+   "ok": true,
+   "detail": {
+    "wire": "{\"topic\":\"FX short range\",\"content\":{\"startId\":\"msg0002\",\"endId\":\"msg0002\",\"summary\":\"Done.\"}}"
+   }
+  },
+  {
+   "id": "g1.gemini.second.q-result-paired",
+   "ok": true,
+   "detail": {
+    "results": 1
+   }
+  },
+  {
+   "id": "g1.gemini.second.n-result-paired",
+   "ok": true,
+   "detail": {
+    "results": 1
+   }
+  },
+  {
+   "id": "g1.gemini.second.d-cp083-stub",
+   "ok": true,
+   "detail": {
+    "distillation": "[this text is a placeholder stub; the distillation was applied to this target]"
+   }
+  },
+  {
+   "id": "g1.gemini.second.t6-raw-and-errored",
+   "ok": true,
+   "detail": {}
+  },
+  {
+   "id": "g1.switch.anthropic.protocol",
+   "ok": true,
+   "detail": {
+    "seen": [
+     {
+      "n": 66,
+      "protocol": "anthropic-messages",
+      "transport": "http",
+      "mode": "full",
+      "q": "shaped"
+     }
+    ]
+   }
+  },
+  {
+   "id": "g1.switch.anthropic.only-raw-or-shaped",
+   "ok": true,
+   "detail": {
+    "seen": [
+     {
+      "n": 66,
+      "protocol": "anthropic-messages",
+      "transport": "http",
+      "mode": "full",
+      "q": "shaped"
+     }
+    ]
+   }
+  },
+  {
+   "id": "g1.switch.anthropic.reshaped",
+   "ok": true,
+   "detail": {
+    "seen": [
+     {
+      "n": 66,
+      "protocol": "anthropic-messages",
+      "transport": "http",
+      "mode": "full",
+      "q": "shaped"
+     }
+    ]
+   }
+  },
+  {
+   "id": "g1.switch.anthropic.q-present-once",
+   "ok": true,
+   "detail": {
+    "found": 1
+   }
+  },
+  {
+   "id": "g1.switch.anthropic.q-shaped-bytes",
+   "ok": true,
+   "detail": {
+    "wire": "{\"topic\":\"FX qualifying range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\"},\"applied_as\":\"b1\"}",
+    "expected": "{\"topic\":\"FX qualifying range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\"},\"applied_as\":\"b1\"}"
+   }
+  },
+  {
+   "id": "g1.switch.anthropic.q-applied_as-last",
+   "ok": true,
+   "detail": {
+    "keys": [
+     "topic",
+     "content",
+     "applied_as"
+    ],
+    "content": [
+     "startId",
+     "endId"
+    ]
+   }
+  },
+  {
+   "id": "g1.switch.anthropic.q-carrier-type",
+   "ok": true,
+   "detail": {
+    "carrier": "object"
+   }
+  },
+  {
+   "id": "g1.switch.anthropic.n-raw-non-qualifying",
+   "ok": true,
+   "detail": {
+    "wire": "{\"topic\":\"FX short range\",\"content\":{\"startId\":\"msg0002\",\"endId\":\"msg0002\",\"summary\":\"Done.\"}}"
+   }
+  },
+  {
+   "id": "g1.switch.anthropic.q-result-paired",
+   "ok": true,
+   "detail": {
+    "results": 1
+   }
+  },
+  {
+   "id": "g1.switch.anthropic.n-result-paired",
+   "ok": true,
+   "detail": {
+    "results": 1
+   }
+  },
+  {
+   "id": "g1.switch.anthropic.d-cp083-stub",
+   "ok": true,
+   "detail": {
+    "distillation": "[this text is a placeholder stub; the distillation was applied to this target]"
+   }
+  },
+  {
+   "id": "g1.switch.anthropic.t6-raw-and-errored",
+   "ok": true,
+   "detail": {
+    "isError": true
+   }
+  },
+  {
+   "id": "g1.switch.anthropic.ranges-replaced",
+   "ok": true
+  },
+  {
+   "id": "g1.switch.responses.protocol",
+   "ok": true,
+   "detail": {
+    "seen": [
+     {
+      "n": 68,
+      "protocol": "openai-responses",
+      "transport": "websocket",
+      "mode": "full",
+      "q": "raw"
+     },
+     {
+      "n": 69,
+      "protocol": "openai-responses",
+      "transport": "websocket",
+      "mode": "incremental",
+      "q": "raw"
+     },
+     {
+      "n": 70,
+      "protocol": "openai-responses",
+      "transport": "websocket",
+      "mode": "full",
+      "q": "shaped"
+     }
+    ]
+   }
+  },
+  {
+   "id": "g1.switch.responses.only-raw-or-shaped",
+   "ok": true,
+   "detail": {
+    "seen": [
+     {
+      "n": 68,
+      "protocol": "openai-responses",
+      "transport": "websocket",
+      "mode": "full",
+      "q": "raw"
+     },
+     {
+      "n": 69,
+      "protocol": "openai-responses",
+      "transport": "websocket",
+      "mode": "incremental",
+      "q": "raw"
+     },
+     {
+      "n": 70,
+      "protocol": "openai-responses",
+      "transport": "websocket",
+      "mode": "full",
+      "q": "shaped"
+     }
+    ]
+   }
+  },
+  {
+   "id": "g1.switch.responses.reshaped",
+   "ok": true,
+   "detail": {
+    "seen": [
+     {
+      "n": 68,
+      "protocol": "openai-responses",
+      "transport": "websocket",
+      "mode": "full",
+      "q": "raw"
+     },
+     {
+      "n": 69,
+      "protocol": "openai-responses",
+      "transport": "websocket",
+      "mode": "incremental",
+      "q": "raw"
+     },
+     {
+      "n": 70,
+      "protocol": "openai-responses",
+      "transport": "websocket",
+      "mode": "full",
+      "q": "shaped"
+     }
+    ]
+   }
+  },
+  {
+   "id": "g1.switch.responses.q-present-once",
+   "ok": true,
+   "detail": {
+    "found": 1
+   }
+  },
+  {
+   "id": "g1.switch.responses.q-shaped-bytes",
+   "ok": true,
+   "detail": {
+    "wire": "{\"topic\":\"FX qualifying range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\"},\"applied_as\":\"b1\"}",
+    "expected": "{\"topic\":\"FX qualifying range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\"},\"applied_as\":\"b1\"}"
+   }
+  },
+  {
+   "id": "g1.switch.responses.q-applied_as-last",
+   "ok": true,
+   "detail": {
+    "keys": [
+     "topic",
+     "content",
+     "applied_as"
+    ],
+    "content": [
+     "startId",
+     "endId"
+    ]
+   }
+  },
+  {
+   "id": "g1.switch.responses.q-carrier-type",
+   "ok": true,
+   "detail": {
+    "carrier": "string"
+   }
+  },
+  {
+   "id": "g1.switch.responses.n-raw-non-qualifying",
+   "ok": true,
+   "detail": {
+    "wire": "{\"topic\":\"FX short range\",\"content\":{\"startId\":\"msg0002\",\"endId\":\"msg0002\",\"summary\":\"Done.\"}}"
+   }
+  },
+  {
+   "id": "g1.switch.responses.q-result-paired",
+   "ok": true,
+   "detail": {
+    "results": 1
+   }
+  },
+  {
+   "id": "g1.switch.responses.n-result-paired",
+   "ok": true,
+   "detail": {
+    "results": 1
+   }
+  },
+  {
+   "id": "g1.switch.responses.d-cp083-stub",
+   "ok": true,
+   "detail": {
+    "distillation": "[this text is a placeholder stub; the distillation was applied to this target]"
+   }
+  },
+  {
+   "id": "g1.switch.responses.t6-raw-and-errored",
+   "ok": true,
+   "detail": {}
+  },
+  {
+   "id": "g1.switch.responses.ranges-replaced",
+   "ok": true
+  },
+  {
+   "id": "g1.switch.responses.ws.full-send-caused-by-c1",
+   "ok": true,
+   "detail": {
+    "prior": 69,
+    "priorMode": "incremental",
+    "shaped": 70,
+    "shapedMode": "full",
+    "firstDifferingItem": 17,
+    "item": {
+     "type": "function_call",
+     "call_id": "call_fx_8",
+     "name": "compress"
+    }
+   }
+  },
+  {
+   "id": "g1.switch.responses.ws.incremental-after-new-full-checkpoint",
+   "ok": true,
+   "detail": {
+    "n": 71,
+    "mode": "incremental",
+    "prev": "resp_fx_70"
+   }
+  },
+  {
+   "id": "g1.switch.responses.ws.incremental-delta-excludes-history",
+   "ok": true,
+   "detail": {
+    "delta": [
+     "message",
+     "message",
+     "message"
+    ]
+   }
+  },
+  {
+   "id": "g1.switch.gemini.protocol",
+   "ok": true,
+   "detail": {
+    "seen": [
+     {
+      "n": 72,
+      "protocol": "gemini",
+      "transport": "http",
+      "mode": "full",
+      "q": "shaped"
+     }
+    ]
+   }
+  },
+  {
+   "id": "g1.switch.gemini.only-raw-or-shaped",
+   "ok": true,
+   "detail": {
+    "seen": [
+     {
+      "n": 72,
+      "protocol": "gemini",
+      "transport": "http",
+      "mode": "full",
+      "q": "shaped"
+     }
+    ]
+   }
+  },
+  {
+   "id": "g1.switch.gemini.reshaped",
+   "ok": true,
+   "detail": {
+    "seen": [
+     {
+      "n": 72,
+      "protocol": "gemini",
+      "transport": "http",
+      "mode": "full",
+      "q": "shaped"
+     }
+    ]
+   }
+  },
+  {
+   "id": "g1.switch.gemini.q-present-once",
+   "ok": true,
+   "detail": {
+    "found": 1
+   }
+  },
+  {
+   "id": "g1.switch.gemini.q-shaped-bytes",
+   "ok": true,
+   "detail": {
+    "wire": "{\"topic\":\"FX qualifying range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\"},\"applied_as\":\"b1\"}",
+    "expected": "{\"topic\":\"FX qualifying range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\"},\"applied_as\":\"b1\"}"
+   }
+  },
+  {
+   "id": "g1.switch.gemini.q-applied_as-last",
+   "ok": true,
+   "detail": {
+    "keys": [
+     "topic",
+     "content",
+     "applied_as"
+    ],
+    "content": [
+     "startId",
+     "endId"
+    ]
+   }
+  },
+  {
+   "id": "g1.switch.gemini.q-carrier-type",
+   "ok": true,
+   "detail": {
+    "carrier": "object"
+   }
+  },
+  {
+   "id": "g1.switch.gemini.n-raw-non-qualifying",
+   "ok": true,
+   "detail": {
+    "wire": "{\"topic\":\"FX short range\",\"content\":{\"startId\":\"msg0002\",\"endId\":\"msg0002\",\"summary\":\"Done.\"}}"
+   }
+  },
+  {
+   "id": "g1.switch.gemini.q-result-paired",
+   "ok": true,
+   "detail": {
+    "results": 1
+   }
+  },
+  {
+   "id": "g1.switch.gemini.n-result-paired",
+   "ok": true,
+   "detail": {
+    "results": 1
+   }
+  },
+  {
+   "id": "g1.switch.gemini.d-cp083-stub",
+   "ok": true,
+   "detail": {
+    "distillation": "[this text is a placeholder stub; the distillation was applied to this target]"
+   }
+  },
+  {
+   "id": "g1.switch.gemini.t6-raw-and-errored",
+   "ok": true,
+   "detail": {}
+  },
+  {
+   "id": "g1.switch.gemini.ranges-replaced",
+   "ok": true
+  },
+  {
+   "id": "g1.switch.chat.protocol",
+   "ok": true,
+   "detail": {
+    "seen": [
+     {
+      "n": 73,
+      "protocol": "openai-chat",
+      "transport": "http",
+      "mode": "full",
+      "q": "raw"
+     },
+     {
+      "n": 74,
+      "protocol": "openai-chat",
+      "transport": "http",
+      "mode": "full",
+      "q": "raw"
+     },
+     {
+      "n": 75,
+      "protocol": "openai-chat",
+      "transport": "http",
+      "mode": "full",
+      "q": "shaped"
+     }
+    ]
+   }
+  },
+  {
+   "id": "g1.switch.chat.only-raw-or-shaped",
+   "ok": true,
+   "detail": {
+    "seen": [
+     {
+      "n": 73,
+      "protocol": "openai-chat",
+      "transport": "http",
+      "mode": "full",
+      "q": "raw"
+     },
+     {
+      "n": 74,
+      "protocol": "openai-chat",
+      "transport": "http",
+      "mode": "full",
+      "q": "raw"
+     },
+     {
+      "n": 75,
+      "protocol": "openai-chat",
+      "transport": "http",
+      "mode": "full",
+      "q": "shaped"
+     }
+    ]
+   }
+  },
+  {
+   "id": "g1.switch.chat.reshaped",
+   "ok": true,
+   "detail": {
+    "seen": [
+     {
+      "n": 73,
+      "protocol": "openai-chat",
+      "transport": "http",
+      "mode": "full",
+      "q": "raw"
+     },
+     {
+      "n": 74,
+      "protocol": "openai-chat",
+      "transport": "http",
+      "mode": "full",
+      "q": "raw"
+     },
+     {
+      "n": 75,
+      "protocol": "openai-chat",
+      "transport": "http",
+      "mode": "full",
+      "q": "shaped"
+     }
+    ]
+   }
+  },
+  {
+   "id": "g1.switch.chat.q-present-once",
+   "ok": true,
+   "detail": {
+    "found": 1
+   }
+  },
+  {
+   "id": "g1.switch.chat.q-shaped-bytes",
+   "ok": true,
+   "detail": {
+    "wire": "{\"topic\":\"FX qualifying range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\"},\"applied_as\":\"b1\"}",
+    "expected": "{\"topic\":\"FX qualifying range\",\"content\":{\"startId\":\"msg0001\",\"endId\":\"msg0001\"},\"applied_as\":\"b1\"}"
+   }
+  },
+  {
+   "id": "g1.switch.chat.q-applied_as-last",
+   "ok": true,
+   "detail": {
+    "keys": [
+     "topic",
+     "content",
+     "applied_as"
+    ],
+    "content": [
+     "startId",
+     "endId"
+    ]
+   }
+  },
+  {
+   "id": "g1.switch.chat.q-carrier-type",
+   "ok": true,
+   "detail": {
+    "carrier": "string"
+   }
+  },
+  {
+   "id": "g1.switch.chat.n-raw-non-qualifying",
+   "ok": true,
+   "detail": {
+    "wire": "{\"topic\":\"FX short range\",\"content\":{\"startId\":\"msg0002\",\"endId\":\"msg0002\",\"summary\":\"Done.\"}}"
+   }
+  },
+  {
+   "id": "g1.switch.chat.q-result-paired",
+   "ok": true,
+   "detail": {
+    "results": 1
+   }
+  },
+  {
+   "id": "g1.switch.chat.n-result-paired",
+   "ok": true,
+   "detail": {
+    "results": 1
+   }
+  },
+  {
+   "id": "g1.switch.chat.d-cp083-stub",
+   "ok": true,
+   "detail": {
+    "distillation": "[this text is a placeholder stub; the distillation was applied to this target]"
+   }
+  },
+  {
+   "id": "g1.switch.chat.t6-raw-and-errored",
+   "ok": true,
+   "detail": {}
+  },
+  {
+   "id": "g1.switch.chat.ranges-replaced",
+   "ok": true
+  },
+  {
+   "id": "g1.undo.restores-raw",
+   "ok": true,
+   "detail": {
+    "undo": [
+     {
+      "n": 76,
+      "qRaw": true,
+      "dRaw": true,
+      "qBytes": 1269
+     },
+     {
+      "n": 77,
+      "qRaw": true,
+      "dRaw": true,
+      "qBytes": 1269
+     },
+     {
+      "n": 78,
+      "qRaw": true,
+      "dRaw": true,
+      "qBytes": 1269
+     },
+     {
+      "n": 79,
+      "qRaw": true,
+      "dRaw": true,
+      "qBytes": 1269
+     }
+    ]
+   }
+  },
+  {
+   "id": "g1.undo.second-preparation-stable",
+   "ok": true,
+   "detail": {
+    "firstRaw": 0
+   }
+  },
+  {
+   "id": "g1.undo.q-present-once",
+   "ok": true,
+   "detail": {
+    "found": 1
+   }
+  },
+  {
+   "id": "g1.undo.q-raw",
+   "ok": true,
+   "detail": {
+    "keys": [
+     "topic",
+     "content"
+    ]
+   }
+  },
+  {
+   "id": "g1.undo.n-raw-non-qualifying",
+   "ok": true,
+   "detail": {
+    "wire": "{\"topic\":\"FX short range\",\"content\":{\"startId\":\"msg0002\",\"endId\":\"msg0002\",\"summary\":\"Done.\"}}"
+   }
+  },
+  {
+   "id": "g1.undo.q-result-paired",
+   "ok": true,
+   "detail": {
+    "results": 1
+   }
+  },
+  {
+   "id": "g1.undo.n-result-paired",
+   "ok": true,
+   "detail": {
+    "results": 1
+   }
+  },
+  {
+   "id": "g1.undo.d-cp083-stub",
+   "ok": true,
+   "detail": {
+    "distillation": "FX distillation of the third read: mechanical fixture text standing in for a real distilla"
+   }
+  },
+  {
+   "id": "g1.undo.t6-raw-and-errored",
+   "ok": true,
+   "detail": {}
+  }
+ ],
+ "finished": "2026-11-22T21:50:48.230Z",
+ "verdict": "PASS"
+}
