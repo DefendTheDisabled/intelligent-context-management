@@ -87,6 +87,32 @@ test("a placeholder with nothing after it is stripped by Core, so it does not an
     assert.equal(render, whole)
 })
 
+// Round-5 review (outer c4aa723a): Core labels the LAST message it converts from a row. A resumed snapshot's
+// recovery notice is an idless user message Core emits from the reply's own row, so the label lands on it and the
+// sent request does not anchor on R. The render view cannot see sources, so an idless user message right after R
+// leaves the recipient unestablished: counted whole, in both views.
+test("a recovery notice from the same reply takes its label: R does not anchor on it, counted whole", async () => {
+    const { t, suffix } = await session(THINKING, "on")
+    const r = canonical("assistant", id("reading"), THINKING)
+    const recovery = canonical("user", undefined, [{ type: "text", text: "recovered snapshot" }])
+    const user = canonical("user", "msg_turn", [{ type: "text", text: "And the next question." }])
+    const render = await t.accounting.policyFigure(SESSION, request([t.a, t.b, r, recovery, user]))
+    const labelledRecovery = canonical("user", undefined, [{ type: "text", text: "recovered snapshot" + suffix }])
+    const sources = new Map(t.sources); sources.set(r, { row: id("reading") }); sources.set(labelledRecovery, { row: id("reading") })
+    sources.set(user, { row: "msg_turn" } as any)
+    const sent = (await t.project([t.a, t.b, r, labelledRecovery, user], sources)).figure
+    const view = t.accounting.request(t.slot)!.view!
+    assert.equal(view.anchorIndex, -1, "PREMISE: the sent request does not anchor on R (its label is on the recovery)")
+    const o = (await session(THINKING, "on", { beforeEnrollment: true })).t
+    const whole = (await o.project([o.a, o.b, r, recovery, user], sources)).figure
+    assert.ok(render! < D, `no base (${render})`)
+    assert.equal(render, whole, "exactly R-88's whole count")
+    assert.ok(sent - render! >= 0 && sent - render! <= LABEL, `${render} -> ${sent}`)
+    // Control: the same render without the recovery notice anchors on R's label.
+    const plain = await t.accounting.policyFigure(SESSION, request([t.a, t.b, r, user]))
+    assert.ok(plain! >= D, `${plain}`)
+})
+
 test("labels off: a reasoning-only reading is counted whole in both views (its reasoning may not be sent)", async () => {
     for (const labels of ["off", "none"] as const) {
         const f = await figures(THINKING, labels)

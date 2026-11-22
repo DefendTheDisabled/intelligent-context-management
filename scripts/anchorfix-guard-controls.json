@@ -266,8 +266,8 @@
   {
     "id": "AF-B-terminal-placeholder-anchors",
     "file": "lib/host/v2/canonical-counting.ts",
-    "from": "    const labelled = !!options.pendingLabels && !!readingUnit && (original?.content.length !== 0 ||",
-    "to": "    const labelled = !!options.pendingLabels && !!readingUnit && (true ||",
+    "from": "        (original?.content.length !== 0 ||",
+    "to": "        (true ||",
     "tests": [
       "tests/host-v2-reasoning-anchor.test.ts"
     ],
@@ -305,6 +305,17 @@
       "tests/host-v2-reasoning-anchor.test.ts"
     ],
     "pattern": "^labels off \\(A3\\)",
+    "expect": "killed"
+  },
+  {
+    "id": "AF-B-recovery-notice-recipient-ignored",
+    "file": "lib/host/v2/canonical-counting.ts",
+    "from": "    const labelled = !!options.pendingLabels && !!readingUnit && !(following?.role === \"user\" && following.id === undefined) &&",
+    "to": "    const labelled = !!options.pendingLabels && !!readingUnit &&",
+    "tests": [
+      "tests/host-v2-reasoning-anchor.test.ts"
+    ],
+    "pattern": "recovery notice from the same reply",
     "expect": "killed"
   }
 ]

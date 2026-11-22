@@ -233,9 +233,13 @@ export function canonicalCountingView(
     // R, so R anchors there as it will in the request sent, even when it ended its turn on reasoning alone (status
     // inflation, b6f2549) or converted to Core's empty placeholder. Its reasoning is not the evidence: a provider
     // adapter can still drop it. Core strips a placeholder with only placeholders after it, so that one is absent.
-    const original = request.messages[readingIndex]
-    const labelled = !!options.pendingLabels && !!readingUnit && (original?.content.length !== 0 ||
-        request.messages.slice(readingIndex + 1).some((message) => message.role !== "assistant" || message.content.length > 0))
+    // Core puts the row's label on the LAST message it converted from the row: after an idless user message (the
+    // snapshot-recovery notice Core emits from the same row, to-llm-message.ts) the label lands there, not on R, so
+    // where such a message follows R its recipient is not established and R does not anchor on the label.
+    const original = request.messages[readingIndex], following = request.messages[readingIndex + 1]
+    const labelled = !!options.pendingLabels && !!readingUnit && !(following?.role === "user" && following.id === undefined) &&
+        (original?.content.length !== 0 ||
+            request.messages.slice(readingIndex + 1).some((message) => message.role !== "assistant" || message.content.length > 0))
     const anchor = canonicalAnchor >= 0 && readingUnit && (labelled || readingUnit.parts.some((part) =>
         part.type === "tool" || (part.type === "text" && part.text.trim().length > 0))) ? readingUnit : undefined
     const position = (unit: WithParts) => unit === anchor ? indices.get(unit.info.id)![0] : indices.get(unit.info.id)!.at(-1)!
