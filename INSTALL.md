@@ -8,20 +8,23 @@ covers every setting; this file covers getting it running, checking it, and taki
 
 ## 1. Get acf-opencode
 
-ICM 3.x runs only on **acf-opencode**, a build of OpenCode 2.x with a context subsystem that upstream
-OpenCode does not have. Install the acf-opencode release ICM requires,
-[`v2.2.5-acf.1`](https://github.com/DefendTheDisabled/acf-opencode/releases/tag/v2.2.5-acf.1), following
-its own instructions. ICM 3.0.0 is tested against acf-opencode v2.2.5-acf.1 (commit `6612d80d`), and
-needs at least acf-opencode commit `07c901eb81`, which that release contains: do not run it on an older
-build. Later releases ([all releases](https://github.com/DefendTheDisabled/acf-opencode/releases))
-may work if they keep the interfaces ICM relies on, but this ICM release is tested only against the
-required one.
+ICM 3.x runs only on **acf-opencode**, a build of OpenCode v2 with a context subsystem that upstream
+OpenCode does not have. Install acf-opencode
+[`v2.2.5-acf.1`](https://github.com/DefendTheDisabled/acf-opencode/releases/tag/v2.2.5-acf.1) or later
+([all releases](https://github.com/DefendTheDisabled/acf-opencode/releases)), following its own
+instructions. ICM needs at least acf-opencode commit `07c901eb81`, which v2.2.5-acf.1 contains: do not
+run it on an older build. The
+[release notes](https://github.com/DefendTheDisabled/intelligent-context-management/releases) for the
+ICM version you install name the acf-opencode release and the Bun version it was tested with. A later
+acf-opencode release may work if it keeps the interfaces ICM relies on; if ICM reports that it needs
+acf-opencode (step 6), use that tested pairing.
 
-On stock OpenCode 2.x, ICM reports itself inactive and installs no management tools or hooks. ICM keeps
+On stock OpenCode v2, ICM reports itself inactive and installs no management tools or hooks. ICM keeps
 its receipts, `/icm` output and warnings in chat as notes the model does not see. An acf-opencode build
-older than the required release may lack those notes: ICM then shows new reports as pop-ups instead, but
-notes already in a session reach the model as ordinary messages when that session continues. Keep
-sessions that hold notes on the required release.
+older than v2.2.5-acf.1 may lack those notes: ICM then shows new reports as pop-ups instead, but notes
+already in a session reach the model as ordinary messages when that session continues. Keep sessions
+that hold notes on the tested release, or on a newer build that still keeps those notes out of the
+model's input.
 
 ## 2. Get the ICM packet
 
@@ -84,17 +87,18 @@ Edit your **global** OpenCode configuration (for example `~/.config/opencode/ope
 installed packet folder to its `plugins` list, keeping the plugins already there:
 
 ```jsonc
-// Global OpenCode configuration. OpenCode 2.x uses "plugins", not 1.x's "plugin".
+// Global OpenCode configuration. OpenCode v2 uses "plugins", not v1's "plugin".
 {
     "plugins": [
         // ...any plugins you already have...
-        "file:///home/you/opencode-plugins/icm-3.0.0-1a2b3c4d"
+        "file:///home/you/opencode-plugins/icm-<version>-<commit>"
     ]
 }
 ```
 
-Use the folder the copy step printed. On Windows the entry takes the form
-`"file:///C:/Users/you/opencode-plugins/icm-3.0.0-1a2b3c4d"`. A plain
+Use the folder the copy step printed, named after ICM's version and the first eight characters of the
+commit it was built from. On Windows the entry takes the form
+`"file:///C:/Users/you/opencode-plugins/icm-<version>-<commit>"`. A plain
 absolute path to the folder also works. ICM takes no plugin options.
 
 - **Global, not project.** A project-only or auto-discovered installation hands sessions back and
@@ -104,7 +108,7 @@ absolute path to the folder also works. ICM takes no plugin options.
   you change often is restarted less often. Plugins that edit the conversation run in list order;
   ICM accounts for messages other plugins add wherever they appear.
 - **One context-management plugin.** There is no owner-selector setting: installing ICM makes it the
-  context-management owner. Only one owner can register in a *Location* (OpenCode 2.x's runtime for a
+  context-management owner. Only one owner can register in a *Location* (OpenCode v2's runtime for a
   project); a second plugin that tries is refused rather than displacing the first.
 
 ## 4. OpenCode's compaction settings
@@ -183,8 +187,8 @@ before turning them on.
 ICM can report itself **inactive in this Location** for two reasons, and the message says which:
 
 - **It needs acf-opencode.** This OpenCode does not provide the context API this ICM was built for: it
-  is stock OpenCode, or an acf-opencode release with a different API. Install the required release
-  (step 1).
+  is stock OpenCode, or an acf-opencode release with a different API. Use the acf-opencode release
+  named in the release notes for your ICM version (step 1).
 - **Another context-management plugin is already registered as the owner.** That plugin stays the
   owner. Remove one of the two from your configuration.
 
@@ -200,7 +204,7 @@ written.
 that a session has already applied stays applied: going back to earlier code does not undo it. An
 earlier build may not read records a later one wrote, so after rolling back, prefer fresh sessions.
 
-**Roll back acf-opencode.** Do not run ICM on an acf-opencode older than the required release (step 1).
+**Roll back acf-opencode.** Do not run ICM on an acf-opencode older than v2.2.5-acf.1 (step 1).
 To go back to one anyway, continue only fresh sessions or sessions without ICM's chat notes.
 
 **Switch ICM off, or uninstall it.** Choose the scope:

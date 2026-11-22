@@ -60,7 +60,7 @@ the global `icm.jsonc`, or in a project's `.opencode/icm.jsonc` for that project
 "snapshots": "management"   // or "all"
 ```
 
-ICM reads its settings when it activates for a project (on OpenCode 2.x, a Location). A project ICM
+ICM reads its settings when it activates for a project (on OpenCode v2, a Location). A project ICM
 newly activates for after the edit picks it up; a new chat or window that reuses a project ICM is
 already active for keeps the settings that project loaded. Restart the OpenCode service so every
 project does. A project that inherits an opt-in from the
@@ -76,7 +76,7 @@ it does not clear the folder or suspend retention. An archive or compressed log 
 so after you opt out, what is already there is still archived and compressed, and expires only as far
 as the activity already recorded allows: idle days alone do not age it. To remove it sooner, save
 anything you need, then stop everything that writes to or sweeps this folder: the OpenCode service
-itself (on OpenCode 2.x, closing its windows does not stop the service) and any other OpenCode process
+itself (on OpenCode v2, closing its windows does not stop the service) and any other OpenCode process
 using the same config home. Then delete only what you mean to remove under `logs/icm/`.
 
 ICM decides whether to maintain the folder when it activates for a project, and only an activation
@@ -93,7 +93,8 @@ sweep holds the lock.
 
 ## Log retention and `icm-cmd log-sweep`
 
-Whenever ICM maintains the log folder, which can happen with both settings off (see above), its
+Whenever ICM maintains the log folder, which can happen with both settings off (see *Diagnostics are
+off by default*), its
 maintenance sweep keeps the folder bounded. An activation that maintains the folder attempts a sweep
 when it starts, then re-checks while it runs: one
 `snapshotRetention.sweepIntervalHours` (24) after a sweep it ran or a failed one, an hour after a

@@ -12,7 +12,7 @@ These are for you, the operator. Their output appears in chat as notes that the 
 | `/icm context` | Token usage by category (system, user, assistant, tools), management savings, and the protection in force |
 | `/icm stats` | This session's figures: tokens managed (an estimate), managed tool outputs, messages omitted now, and when management last ran. There is no total across sessions |
 | `/icm sweep` | Prune all tool outputs since the last user message; `/icm sweep 10` prunes the last 10. Honors `commands.protectedTools`, `protectedFilePatterns`, `protectedUserMessages` and step protection; outputs it cannot or may not prune are skipped and reported. Needs ICM to have prepared the session since OpenCode started: send a message first |
-| `/icm import [--apply] [<packet>]` | Convert a session from ICM's earlier, unpublished line for OpenCode 1.x; a dry run unless `--apply`. Of use only to those who ran that line: bring the session in with OpenCode's own 1.x importer first, then run this before anything is sent in it |
+| `/icm import [--apply] [<packet>]` | Convert a session from ICM's earlier, unpublished line for OpenCode v1; a dry run unless `--apply`. Of use only to those who ran that line: bring the session in with OpenCode's own v1 importer first, then run this before anything is sent in it |
 
 `context`, `stats` and `sweep` answer only in a session ICM manages.
 
