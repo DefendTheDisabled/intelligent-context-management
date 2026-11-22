@@ -518,8 +518,11 @@ ICM is part of a larger plan. ACF's first release publishes all but the last of 
   and documentation are in its
   [repository](https://github.com/DefendTheDisabled/stateful-agentic-modeling-system). See: *ICM in
   ACF*, above.
-- **Interlink across OpenCode services**: a command-line client and its skill, which let a session
-  exchange Interlink messages with sessions on a separate OpenCode service.
+- **ISC**, InterSession Coordination: a shared plan, message log and machine queue for sessions working
+  at the same time, with a console in acf-opencode's terminal interface.
+- **Interlink across OpenCode services**: a command-line client and its skill, shipped in acf-opencode,
+  which let a session send work to sessions on another OpenCode service on the same computer. Native
+  Interlink between services is in development.
 - **The ACF hub**, ACF's main
   [repository](https://github.com/DefendTheDisabled/agentic-collaboration-framework): its system
   protocols, role prompts, skills and onboarding.
