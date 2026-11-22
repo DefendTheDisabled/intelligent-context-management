@@ -16,6 +16,8 @@ const calls = (body: any, name: string) => (body.messages ?? []).flatMap((m: any
 const argsOf = (call: any) => typeof call.function.arguments === "string" ? JSON.parse(call.function.arguments) : call.function.arguments
 // ---- adapters: A6's db() shape for records; inputItem's shape built from where Core 4b0419e201 stores tool parts ----
 const db = new Database(path.join(runDir!, "opencode.db"), { readonly: true })
+// A read-only connection open at exit checkpoints and holds the DB's write lock (Bun #48317); close it first.
+process.on("exit", () => db.close(true))
 const parse = (row: any) => Object.fromEntries(Object.entries(row).map(([k, v]) => [k, ["data", "body", "meta", "targets", "supersedes"].includes(k) && typeof v === "string" ? JSON.parse(v as string) : v]))
 const applied = { records: (db.query("SELECT * FROM _acf_context_record WHERE session_id = ? ORDER BY commit_rev, ordinal").all(sid!) as any[]).map(parse) }
 const partRows = (db.query("SELECT COUNT(*) AS n FROM session_part WHERE session_id = ?").get(sid!) as any).n

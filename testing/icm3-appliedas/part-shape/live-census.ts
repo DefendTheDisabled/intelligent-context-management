@@ -1,5 +1,7 @@
 import { Database } from "bun:sqlite"
 const db = new Database("C:\\ai-work\\DTD\\home\\share\\opencode\\opencode-v2.db", { readonly: true, create: false })
+// A connection still open at exit checkpoints and holds the live DB's write lock (~1.4 s), stalling the service (Bun #48317).
+process.on("exit", () => db.close(true))
 db.exec("PRAGMA query_only = 1")
 const t0 = Date.now()
 console.log("session_part count", (db.query("select count(*) n from session_part").get() as any).n)
