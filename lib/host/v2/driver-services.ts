@@ -652,8 +652,13 @@ export function createIcmV2DriverServices(options: {
      * capture is deferred, not consumed (F4). */
     const captureFigure = async (event: IcmV2ContextEvent) => {
         try {
+            // The context event offers its tools as a name-keyed map of { description, input }; the request Core sends
+            // carries them as an array of definitions (Core session/model-request.ts `tools`), the shape a whole count
+            // prices. Read as a map, the definitions were never counted.
+            const tools = Object.entries(event.tools ?? {}).map(([name, offered]) =>
+                ({ name, description: offered.description, inputSchema: offered.input }))
             return await kernel.policyFigure(event.sessionID, { messages: event.messages, system: event.system,
-                tools: event.tools } as unknown as LLMRequest)
+                tools } as unknown as LLMRequest)
         } catch (error) {
             if (error instanceof IcmV2ReadinessDeclined && !(error instanceof IcmV2CaptureDeferred)) throw new IcmV2CaptureDeferred(error.message)
             throw error

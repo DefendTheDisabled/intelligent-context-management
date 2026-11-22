@@ -552,12 +552,14 @@ export function createIcmV2Accounting(options: {
         // other row the request omits. Its base then measures a request whose every message is in this view too, and
         // the unanchored walk below would add them again (base + whole view, about 2x). Counted whole instead, as
         // R-88 counts a request with no admitted reading: base 0, in the serving route's whole-request currency
-        // (F-3). An application's after-view without the anchor is counted the same way.
-        if (view.anchorIndex < 0) return completeView(change?.state ?? state, view,
-            wholeRequests.has(counter) ? counter : wholeRequestCounter(state, ownModel(prep.facts)), request)
+        // (F-3). An after-view without the anchor, before and after, is counted the same way. The reading's input
+        // prices and the accepted applications' repricing still run first, as on every reading path: later anchored
+        // requests read them.
         if (!change) { await inputs(slot, prep, [prep.facts.reading], [counter], undefined, current)
             await reprice(slot, prep, view, counter, current) }
         check(current)
+        if (view.anchorIndex < 0) return completeView(change?.state ?? state, view,
+            wholeRequests.has(counter) ? counter : wholeRequestCounter(state, ownModel(prep.facts)), request)
         const charge = change?.restoration ?? restoration(slot, prep, view, counter)
         const reading = prep.facts.reading, valuation = cloneStateForValuation(change?.state ?? state)
         const held = state.contextAwareness.lastTokenCountProvenance === "derived"
@@ -808,6 +810,12 @@ export function createIcmV2Accounting(options: {
                 const counted = refreshed || unseenShellRows(prep, input.request, input.sources, true, slot.shellResultSpans).length
                     ? await counting(slot, prep, input.request, input.sources, true, current) : bound
                 check(current); data.view = counted
+                // Anchor-absent: the kernel counts this request whole, in the serving route's whole-request currency
+                // (F-3). The request's own counter names that currency too, so every later reader of it (the late
+                // counts-only token quote among them) quotes in the figure's currency, never the step's bound P (a legacy
+                // HOLD's, for one).
+                if (prep.selected && prep.facts.reading && counted.anchorIndex < 0 && !wholeRequests.has(data.counter!))
+                    data.counter = wholeRequestCounter(policy(slot), ownModel(prep.facts))
                 // F-3 review 3: with no reading selected the kernel counts the request whole and awaits nothing. That
                 // synchronous count runs after the race below, so the waiting share bounds this projection's reads and
                 // never sends a count it has already finished to be counted whole again (`unestablished`).
@@ -1038,10 +1046,20 @@ export function createIcmV2Accounting(options: {
                 if (cut === pricingCuts[0]) {
                     const observation = { view: afterView, restoration: restore, delta: { ...delta, counter: counter.kind }, relief: priced.relief }
                     let figure: number | undefined
-                    if (floor && frame?.counter?.kind === counter.kind) {
+                    if (floor && frame?.counter?.kind === counter.kind && beforeView.anchorIndex >= 0 && afterView.anchorIndex < 0) {
+                        // The change removes the reading's anchor. The kernel would count the after-view whole (anchor-
+                        // absent), from no provider base, while the floor's before figure stands on that base: their
+                        // difference is a change of basis, not relief, and could hide a change that adds tokens. The
+                        // after-figure stays on the before figure's basis instead: the before figure less this change's own
+                        // priced relief (the counts-only relief: the guard's credited relief under the reasoning-credit
+                        // policy, the raw total elsewhere). Growth keeps its sign, so a growing change offers no relief.
+                        if (typeof frame.figure !== "number") throw new Error("ICM floor after-figure has no before figure on the reading's basis; retain the queue")
+                        figure = frame.figure - priced.relief
+                    } else if (floor && frame?.counter?.kind === counter.kind) {
                         const afterPartition = applicationPartition(afterView.messages, cut)
                         // Projection owns AFTER coverage; the writer's R72 closure above stays on its BEFORE cut.
-                        // An after-view without the reading's anchor is counted whole by the kernel (anchor-absent).
+                        // An after-view without the anchor, before and after (a frame already counted whole), is counted
+                        // whole by the kernel too (anchor-absent).
                         const counted = await kernel(slot, prep, afterView, current, counter, { ...observation, state: rendered.afterState,
                             restoration: restorationPricer({ ...scope, inputs: afterInputs, covered: afterView.anchorIndex < 0 ? null :
                                 new Set([...afterPartition.preAnchorMessageIds, ...afterPartition.preAnchorSummaryCarrierIds]) }) })

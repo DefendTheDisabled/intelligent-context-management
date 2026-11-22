@@ -79,8 +79,8 @@
   {
     "id": "AF-first-sight-probe-keyed-by-request-object",
     "file": "lib/host/v2/request-driver.ts",
-    "from": "            const probe = probes.get(input.request.messages)",
-    "to": "            const probe = probes.get(input.request)",
+    "from": "            const kept = probes.get(input.request.messages)",
+    "to": "            const kept = probes.get(input.request)",
     "tests": [
       "tests/host-v2-request-driver.test.ts"
     ],
@@ -96,6 +96,83 @@
       "tests/host-v2-request-driver.test.ts"
     ],
     "pattern": "different preparation over the same message list",
+    "expect": "killed"
+  },
+  {
+    "id": "AF-floor-after-figure-whole-recount-against-anchored-before",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "                    if (floor && frame?.counter?.kind === counter.kind && beforeView.anchorIndex >= 0 && afterView.anchorIndex < 0) {",
+    "to": "                    if (false) {",
+    "tests": [
+      "tests/host-v2-floor.test.ts"
+    ],
+    "pattern": "removed R by a change that grows the request",
+    "expect": "killed"
+  },
+  {
+    "id": "AF-floor-removed-R-after-figure-basis",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "                    if (floor && frame?.counter?.kind === counter.kind && beforeView.anchorIndex >= 0 && afterView.anchorIndex < 0) {",
+    "to": "                    if (false) {",
+    "tests": [
+      "tests/host-v2-floor.test.ts"
+    ],
+    "pattern": "removed R: the after-figure stays on the before figure's basis",
+    "expect": "killed"
+  },
+  {
+    "id": "AF-early-figure-reads-tool-map",
+    "file": "lib/host/v2/driver-services.ts",
+    "from": "                tools } as unknown as LLMRequest)",
+    "to": "                tools: event.tools } as unknown as LLMRequest)",
+    "tests": [
+      "tests/host-v2-anchor-absent.test.ts"
+    ],
+    "pattern": "early policy figure",
+    "expect": "killed"
+  },
+  {
+    "id": "AF-anchor-absent-request-counter-stays-bound-P",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "                if (prep.selected && prep.facts.reading && counted.anchorIndex < 0 && !wholeRequests.has(data.counter!))",
+    "to": "                if (false)",
+    "tests": [
+      "tests/host-v2-anchor-absent.test.ts"
+    ],
+    "pattern": "late token quote",
+    "expect": "killed"
+  },
+  {
+    "id": "AF-first-sight-credited-on-revision-mismatch",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "                const sourced = !!probe && !!lifetime?.key && probe.keys.has(lifetime.key)",
+    "to": "                const sourced = !!kept && !!lifetime?.key && kept.keys.has(lifetime.key)",
+    "tests": [
+      "tests/host-v2-request-driver.test.ts"
+    ],
+    "pattern": "differing only in revision",
+    "expect": "killed"
+  },
+  {
+    "id": "AF-mismatched-prepared-consumes-capture",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "            if (record) captures.delete(input.request.messages)",
+    "to": "            captures.delete(input.request.messages)",
+    "tests": [
+      "tests/host-v2-request-driver.test.ts"
+    ],
+    "pattern": "differing only in revision",
+    "expect": "killed"
+  },
+  {
+    "id": "AF-mismatched-prepared-consumes-probe",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "            if (probe) probes.delete(input.request.messages)",
+    "to": "            probes.delete(input.request.messages)",
+    "tests": [
+      "tests/host-v2-request-driver.test.ts"
+    ],
+    "pattern": "differing only in revision",
     "expect": "killed"
   }
 ]

@@ -3958,8 +3958,8 @@ test(`R81 PUBLIC later-writer ordering: ${writer}, ${held ? "pending correction"
     }
 })
 
-for (const preserveR of [true, false])
-test(`F3 composed after-figure: ${preserveR ? "preserved R excludes post-R restoration" : "removed R keeps full-fallback restoration EXTRA"}`, async (ctx) => {
+for (const [preserveR, growth] of [[true, false], [false, false], [false, true]] as const)
+test(`F3 composed after-figure: ${preserveR ? "preserved R excludes post-R restoration" : growth ? "removed R by a change that grows the request: no relief, withholding offered" : "removed R: the after-figure stays on the before figure's basis, no restoration debt charged again"}`, async (ctx) => {
     const restoreBinding = setHostToolBinding(V2_HOST_BINDING)
     try {
         const model = { providerID: "openai", id: "gpt-6.1-sol" } as ReturnType<typeof facts>["model"]
@@ -3972,7 +3972,10 @@ test(`F3 composed after-figure: ${preserveR ? "preserved R excludes post-R resto
         t.c.manageNotification = "off"; t.c.protectedUserMessages = false
         t.c.contextAwareness.stepProtection = 0; t.c.stepProtection.enabled = false
         t.c.tools.settings.appliedCallPlaceholders = false
-        t.c.contextAwareness.overflowProtection.excludedTools = ["read", "grep", "compress"]
+        // anchorfix review finding 1 (growth): T's read is withholdable, with margins small enough that a change adding
+        // tokens leaves a need only withholding can meet.
+        t.c.contextAwareness.overflowProtection.excludedTools = growth ? ["grep", "compress"] : ["read", "grep", "compress"]
+        if (growth) Object.assign(t.c.contextAwareness.overflowProtection, { safetyMargin: 0, operationalRoom: 500 })
         // C0's actual prepared/reading producers bind R before T or its products
         // exist. This is a fake historical-binding contract, not a native run.
         await t.core.drive.prepared({ sessionID: SESSION, assistantMessageID: id("reading"), attempt: 0,
@@ -4002,7 +4005,8 @@ test(`F3 composed after-figure: ${preserveR ? "preserved R excludes post-R resto
         await bridge.readPolicyView(SESSION)
         const leftRef = state.messageRefs.byRawId.get(id("f3_left")), rRef = state.messageRefs.byRawId.get(id("reading"))
         assert.ok(leftRef && rRef)
-        const args = { topic: "Earlier analysis", content: { startId: leftRef, endId: rRef, summary: "Retained after-figure synthesis." },
+        const args = { topic: "Earlier analysis", content: { startId: leftRef, endId: rRef, summary: growth
+            ? "Retained after-figure synthesis; distinguish this material from the retained evidence. ".repeat(75) : "Retained after-figure synthesis." },
             ...(preserveR ? { preserve: [rRef] } : {}) }
         const stageSeq = t.core.drive.snapshot().clock + 1 // the head commit and retirement above already consumed revisions
         t.core.drive.append(raw(stageSeq, "f3_stage", [tool("call_f3_compress", "queued", "compress", {
@@ -4031,6 +4035,22 @@ test(`F3 composed after-figure: ${preserveR ? "preserved R excludes post-R resto
         assert.ok(before.view.anchorIndex >= 0)
         assert.ok(t.slot.accounting!.restorations!.some((r) => r.targets.some((target) => target.messageID === id("f3_target"))))
         assert.equal(before.restoration(before.view.messages), 0, "the genuinely pending T is post-R, so anchored restoration excludes it")
+        if (growth) {
+            // The staged compress removes R and adds more than it removes. Its after-figure must stay on the anchored before
+            // figure's basis (no relief), so the primary offer withholds. A whole recount of the after-view against the
+            // anchored before figure read the change of basis as relief and offered the omit alone (77892639).
+            const offer: any = await floor.floor({ sessionID: SESSION, mode: "late", revision: before.revision, projected: before.figure,
+                target: before.figure, rejected: { message: "fake late overflow" }, tailSeq } as any)
+            const quoted = observations.get(before.counter.kind)!
+            assert.ok(quoted && quoted.figure !== undefined && quoted.view.anchorIndex < 0, "PREMISE: the valued change removes R")
+            assert.ok(quoted.relief! < 0, `PREMISE: the change adds tokens (relief ${quoted.relief})`)
+            assert.equal(quoted.figure, before.figure - quoted.relief!, "the after-figure is the before figure less the change's own priced relief")
+            const primary: any[] = offer.commit?.records ?? []
+            ctx.diagnostic(JSON.stringify({ before: before.figure, quoted: quoted.figure, relief: quoted.relief,
+                primary: primary.map((r) => [r.kind, r.meta?.kind]), fallback: (offer.fallback?.records ?? []).map((r: any) => [r.kind, r.meta?.kind]) }))
+            assert.ok(primary.some((r) => r.meta?.kind === "withholding"), "the primary offer withholds: the change itself recovers nothing")
+            return
+        }
         const outcome = await t.core.drive.floor({ sessionID: SESSION, mode: "late", revision: before.revision, projected: before.figure,
             target: before.figure, rejected: { message: "fake late overflow" }, tailSeq })
         assert.equal(outcome.floor.accepted, "commit")
@@ -4056,8 +4076,15 @@ test(`F3 composed after-figure: ${preserveR ? "preserved R excludes post-R resto
             heldBase: state.overflowBoundEffects.transaction?.base, baseline: state.contextAwareness.postManagementBaseline,
             raw: decodeAccountingDelta(accepted.delta, direct.counter.kind)?.raw, components: direct.projection!.components }))
         assert.equal(quotedRest, 0)
-        assert.equal(actualRest, preserveR ? 0 : before.counter.count(restoredBody), "absent-R projection retains the intentional full-view restoration EXTRA")
-        assert.equal(quoted.figure, direct.figure, "the current-frame T0 after-figure must use the direct after-request kernel's anchor/restoration policy")
+        // Absent R, the next request is counted whole (anchor-absent): T's restored body is in its recount once, so no
+        // restoration debt is charged on top of it (the former full-view fallback charged it again).
+        assert.equal(actualRest, 0, "no restoration debt is charged again on a whole recount")
+        if (preserveR) assert.equal(quoted.figure, direct.figure, "the current-frame T0 after-figure must use the direct after-request kernel's anchor/restoration policy")
+        else {
+            assert.ok(direct.figure >= before.counter.count(restoredBody), "the whole recount includes T's restored body")
+            // The change removed R: its floor after-figure stays on the anchored before figure's basis, never a whole recount.
+            assert.equal(quoted.figure, before.figure - quoted.relief!, "the after-figure is the before figure less the change's own priced relief")
+        }
     } finally { restoreBinding() }
 })
 

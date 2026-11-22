@@ -10,11 +10,12 @@ development session.
 
 ## [3.0.1] — not yet released
 
-A maintenance release. Its prompts, tool descriptions and schemas, notices, injected text and refusal texts are
-byte-identical to 3.0.0's. The one difference in what ICM puts in model requests is a corrected context figure
-on a request that does not contain its reading's own response, such as a retry after a refused response
-(below). An agent can see two differences outside model requests: `icm-cmd version` reports 3.0.1, and a
-shell's PATH no longer repeats ICM's command folder.
+A maintenance release. The texts of its prompts, tool descriptions and schemas, notices, injected text and
+refusals are unchanged from 3.0.0's. Its context figure is corrected for two kinds of request (below): one that
+does not contain its reading's own response, such as a retry after a refused response, and the early figure of
+a request ICM counts whole. A corrected figure can change which of those notices appear, and when. An agent can
+see two differences outside model requests: `icm-cmd version` reports 3.0.1, and a shell's PATH no longer
+repeats ICM's command folder.
 
 - **Toasts and command reports follow a reconnected window.** After acf-opencode reconnects a window to a
   restarted or moved service, ICM's toasts and `/icm` report dialogs kept listening to the old service and
@@ -35,16 +36,22 @@ shell's PATH no longer repeats ICM's command folder.
   1 block, ~1.8K tokens planned)`. A compress whose range is still wholly in context, consolidating no block,
   reads as before. An expanded receipt no longer repeats its title as its first line. Agents see nothing
   different: the compress tool's own result is unchanged.
-- **A retry after a refused response is counted at its real size.** When a provider refuses a response, for
+- **A retry after a refused response is no longer counted twice.** When a provider refuses a response, for
   example by content filtering, after reporting its usage, acf-opencode offers that attempt's usage as the
   latest reading but never sends the refused attempt again. ICM kept the reading's count and also counted the
-  whole request again: about twice the request's real size, on the retry and on a fallback model's first
-  request. The inflated figure could show a context status above 100%, open a capacity management phase, and
-  lower acf-opencode's output limit for the retry to its 1,024-token minimum. ICM now counts a request whole,
-  as it does one with no reading yet, whenever the request does not contain its reading's own response.
-  Requests that contain it are counted as before.
-- **A request whose output limit acf-opencode lowered keeps its debug snapshot and notice evidence.** When
-  acf-opencode lowered a request's output limit to fit its context figure, ICM lost what it had recorded for
+  whole request again: about twice the request's size, on the retry and on a fallback model's first request.
+  The inflated figure could show a context status above 100%, open a capacity management phase, and lower
+  acf-opencode's output limit for the retry to its 1,024-token minimum. Whenever a request does not contain its
+  reading's own response, ICM now estimates the complete request, as it does for a request with no reading
+  yet, without reusing that reading's provider count. Requests that contain it are counted as before.
+  Overflow protection values a queued change that removes the reading's response against the figure it had
+  before, so a change that adds tokens is not taken for one that frees them.
+- **The early figure of a request counted whole includes the offered tool definitions.** ICM publishes a
+  figure for a request before acf-opencode prepares it, for its phase and notice decisions. For a request ICM
+  counts whole (a session's first request, and the requests above), that figure left out the tool definitions
+  offered to the model, which the request's final count includes.
+- **A request whose output limit acf-opencode changed keeps its debug snapshot and notice evidence.** When
+  acf-opencode changed a request's output limit to fit its context figure, ICM lost what it had recorded for
   that request: its debug snapshot named no model, limits, figure or sources, and a checkpoint or management
   notice first shown in it was recorded as seen only at a later request. Both are now kept.
 - **For maintainers: the packet seal tool pins Bun 1.4.4** (`scripts/v2/external-manifest.ts`), the version

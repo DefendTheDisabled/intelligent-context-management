@@ -794,9 +794,10 @@ export function createIcmV2RequestDriver(options: {
             // CP-ctx-081 C-4: the header is frozen here, synchronously and before this hook's first await, as a
             // copy: a count that finishes later, or policy state that changes later, does not alter it. The
             // deferred writer reads only this capture and Core's immutable request and source map.
+            // Taken only by its own preparation: another preparation's `prepared` leaves it for that one.
             const captured = captures.get(input.request.messages)
             const record = samePreparation(captured, input) ? captured!.record : undefined
-            captures.delete(input.request.messages)
+            if (record) captures.delete(input.request.messages)
             let snapshot: SnapshotCapture | undefined
             if (save) {
                 const reasons: ("phase" | "floor")[] = []
@@ -834,9 +835,11 @@ export function createIcmV2RequestDriver(options: {
             const state = entry.policy!
             if (input.floor?.accepted === "none" && ownFloorReturns.some((returned) => returned.mode === input.floor!.mode &&
                 returned.proposed)) warnOverflow(state)
-            const probe = probes.get(input.request.messages)
-            probes.delete(input.request.messages)
-            if (probe && samePreparation(probe, input))
+            // One validated probe serves both notice writes below, and only its own preparation consumes it.
+            const kept = probes.get(input.request.messages)
+            const probe = samePreparation(kept, input) ? kept! : undefined
+            if (probe) probes.delete(input.request.messages)
+            if (probe)
                 for (const key of probe.keys) {
                     const receipt = noticeRows.get(entry)?.get(key)
                     if (receipt) receipt.kind = "stored" // presentation proves a stored row; an ack does not
@@ -845,11 +848,7 @@ export function createIcmV2RequestDriver(options: {
                 state.noticeDelivery.checkpoint,
                 state.noticeDelivery.management,
             ]) {
-                const sourced =
-                    probe?.row === input.assistantMessageID &&
-                    probe.attempt === input.attempt &&
-                    !!lifetime?.key &&
-                    probe.keys.has(lifetime.key)
+                const sourced = !!probe && !!lifetime?.key && probe.keys.has(lifetime.key)
                 if (lifetime && !lifetime.requestOnly && !lifetime.firstResponseID && sourced)
                     lifetime.firstResponseID = input.assistantMessageID
             }

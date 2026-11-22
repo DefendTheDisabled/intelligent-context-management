@@ -168,3 +168,55 @@ test("anchor-absent under a legacy HOLD: the frame and the estimate take the who
     assert.equal(o.accounting.request(o.slot)!.view!.anchorIndex, -1)
     assert.equal(absent.figure, whole, "exactly the whole count, not the held base plus the view")
 })
+
+test("anchor-absent under a legacy HOLD on a qualified Claude route: the late token quote uses the whole count's currency", async () => {
+    await loadClaudeUtokV5OpusCounter()
+    const h = await setup({ tokens: usage(4000) }, "held evidence ".repeat(800))
+    h.slot.policy!.ordinaryCounters = await createOrdinaryCounterRegistry({ legacyCounter: LEGACY_BODY_COUNTER, logger })
+    const serving = { model: OPUS, apiModelID: "claude-opus-5" }
+    await h.accounting.preRender({ ...h.f, ...serving })
+    await h.project([h.a, h.b, h.r], h.sources, serving)
+    armPostManagementBaseline(h.slot.policy!, [{ info: { id: id("reading"), role: "assistant", time: { created: 200 } }, parts: [] } as any], 3000, 0)
+    await h.accounting.preRender({ ...h.f, ...serving })
+    await h.project([h.a, h.b, h.r], h.sources, serving)
+    const held = h.slot.policy!.overflowBoundEffects.transaction!
+    assert.equal(held.origin, "legacy-hold", "PREMISE: the step's bound P is a legacy HOLD's")
+    assert.notEqual(held.currency.identity, QUALIFIED)
+    await h.accounting.preRender({ ...h.f, ...serving })
+    await h.project([h.a, h.b], h.sources, serving)
+    const frame = h.accounting.request(h.slot)!
+    assert.equal(frame.view!.anchorIndex, -1)
+    assert.equal(frame.counter!.kind, QUALIFIED, "PREMISE: counted whole in the route's qualified currency")
+    // A late floor with no figure from Core quotes the request through its counter: the figure's, not the HOLD's P.
+    const quote = await h.accounting.tokenQuote(h.slot, 10_000)
+    assert.deepEqual([quote?.basis, quote?.counter.kind], ["profile", QUALIFIED])
+})
+
+/** The context hook's own shape (Core session/model-request.ts): tools offered as a name-keyed map of
+ * { description, input }, where the request Core sends carries an array of definitions. Two identical anchor-absent
+ * retries, one offering an extra large tool: the early policy figure (published at the context hook, before project)
+ * differs by that definition's count. Read as a map, it was never counted (the difference was 0). */
+test("anchor-absent: the early policy figure counts the offered tool definitions", async () => {
+    const counter = await loadClaudeUtokV5OpusCounter()
+    const description = "Searches the evidence corpus by phrase and returns ranked passages with their sources. ".repeat(120)
+    const input = { type: "object", properties: { query: { type: "string", description: "The phrase." } }, required: ["query"] }
+    const early = async (eventTools?: object) => {
+        const h = await createA3Fixture({ model: OPUS })
+        await h.prepare("msg_attempt", 0)
+        const seq = h.core.drive.snapshot().clock + 1, tokens = a3usage(40_000)
+        h.append({ id: "msg_refused", type: "assistant", agent: "build", model: OPUS, content: [{ type: "text", text: "partial" }],
+            time: { created: seq * 100, completed: seq * 100 + 1 }, tokens, finish: "content-filter",
+            error: { type: "provider.content-filter", message: "Output blocked by content filtering policy" } })
+        h.core.drive.reading({ assistantMessageID: "msg_refused" as any, tokens })
+        let figure: number | undefined
+        await h.prepare("msg_retry", 0, { promote: false, ...(eventTools ? { eventTools } : {}),
+            mutate: () => { figure = h.state().nextRequestEstimate?.count } } as any)
+        assert.equal(h.services.accounting.getFrame(h.sid)!.view.anchorIndex, -1, "PREMISE: the retry's reading anchor is absent")
+        return figure!
+    }
+    const without = await early(), withTool = await early({ search_evidence: { description, input } })
+    const definition = counter.count(JSON.stringify([{ name: "search_evidence", description, inputSchema: input }]))
+    assert.ok(without > 0 && withTool > without, `the offered definition is counted (${withTool} vs ${without})`)
+    assert.ok(Math.abs(withTool - without - definition) <= Math.max(16, definition * 0.02),
+        `by its own count: +${withTool - without} vs ${definition}`)
+})
