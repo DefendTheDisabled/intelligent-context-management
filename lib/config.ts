@@ -439,6 +439,10 @@ const AGENT_OVERRIDE_KEYS = new Set([
 ])
 const AGENT_OVERRIDE_THRESHOLD_KEYS = new Set(["advisory", "managementPhase", "critical"])
 const AGENT_OVERRIDE_INTERVAL_KEYS = new Set(["cyclic", "optimize", "compact"])
+const AGENT_OVERRIDE_NESTED_KEYS = [
+    ["thresholds", AGENT_OVERRIDE_THRESHOLD_KEYS],
+    ["accumulationInterval", AGENT_OVERRIDE_INTERVAL_KEYS],
+] as const
 const FORBIDDEN_DYNAMIC_KEYS = new Set(["__proto__", "constructor", "prototype"])
 
 function isObjectRecord(value: unknown): value is Record<string, any> {
@@ -464,6 +468,29 @@ function getConfigKeyPaths(obj: Record<string, any>, prefix = ""): string[] {
     return keys
 }
 
+function agentOverrideEntryPath(agentName: string): string {
+    return `contextAwareness.agentOverrides[${JSON.stringify(agentName)}]`
+}
+
+/**
+ * The keys of one agentOverrides entry that ICM does not recognize, as paths within the entry: top level, then in
+ * thresholds and accumulationInterval.
+ */
+function getUnknownAgentOverrideKeys(entry: Record<string, any>): string[] {
+    const unknown: string[] = []
+    for (const key of Object.keys(entry)) {
+        if (!AGENT_OVERRIDE_KEYS.has(key)) unknown.push(key)
+    }
+    for (const [field, known] of AGENT_OVERRIDE_NESTED_KEYS) {
+        const nested = Object.hasOwn(entry, field) ? entry[field] : undefined
+        if (!isObjectRecord(nested)) continue
+        for (const key of Object.keys(nested)) {
+            if (!known.has(key)) unknown.push(`${field}.${key}`)
+        }
+    }
+    return unknown
+}
+
 function getInvalidAgentOverrideKeys(userConfig: Record<string, any>): string[] {
     const contextAwareness = userConfig.contextAwareness
     if (
@@ -478,29 +505,8 @@ function getInvalidAgentOverrideKeys(userConfig: Record<string, any>): string[] 
     for (const agentName of Object.keys(contextAwareness.agentOverrides)) {
         const entry = contextAwareness.agentOverrides[agentName]
         if (!isObjectRecord(entry)) continue
-        const entryPath = `contextAwareness.agentOverrides[${JSON.stringify(agentName)}]`
-
-        for (const key of Object.keys(entry)) {
-            if (!AGENT_OVERRIDE_KEYS.has(key)) invalid.push(`${entryPath}.${key}`)
-        }
-
-        if (Object.hasOwn(entry, "thresholds") && isObjectRecord(entry.thresholds)) {
-            for (const key of Object.keys(entry.thresholds)) {
-                if (!AGENT_OVERRIDE_THRESHOLD_KEYS.has(key)) {
-                    invalid.push(`${entryPath}.thresholds.${key}`)
-                }
-            }
-        }
-        if (
-            Object.hasOwn(entry, "accumulationInterval") &&
-            isObjectRecord(entry.accumulationInterval)
-        ) {
-            for (const key of Object.keys(entry.accumulationInterval)) {
-                if (!AGENT_OVERRIDE_INTERVAL_KEYS.has(key)) {
-                    invalid.push(`${entryPath}.accumulationInterval.${key}`)
-                }
-            }
-        }
+        const entryPath = agentOverrideEntryPath(agentName)
+        for (const path of getUnknownAgentOverrideKeys(entry)) invalid.push(`${entryPath}.${path}`)
     }
     return invalid
 }
@@ -1360,8 +1366,11 @@ function showConfigValidationWarnings(
     configData: Record<string, any>,
     isProject: boolean,
     additionalMessages: string[] = [],
+    ignoredUnknownKeys: string[] = [],
 ): void {
-    const invalidKeys = getInvalidConfigKeys(configData)
+    // Unknown agentOverrides keys are left out of the normalized layer, so getInvalidConfigKeys no longer
+    // sees them: the normalizer reports them here, once, beside the layer's other unknown keys.
+    const invalidKeys = [...getInvalidConfigKeys(configData), ...ignoredUnknownKeys]
     const typeErrors = validateConfigTypes(configData)
 
     if (invalidKeys.length === 0 && typeErrors.length === 0 && additionalMessages.length === 0) {
@@ -1711,6 +1720,8 @@ export interface ConfigLoadResult {
     data: Record<string, any> | null
     parseError?: string
     normalizationWarnings?: string[]
+    /** agentOverrides keys ICM does not recognize, as config paths: left out of `data`, reported as unknown keys. */
+    ignoredUnknownKeys?: string[]
 }
 
 interface JsonObjectProperty {
@@ -1790,17 +1801,24 @@ function copyNormalizedAgentOverride(
     agentName: string,
     value: unknown,
     rawInvalid: boolean,
-): { entry?: AgentContextAwarenessOverride; reason?: string } {
-    if (agentName.length === 0) return { reason: "agent name must not be empty" }
+): { entry?: AgentContextAwarenessOverride; reason?: string; unknownKeys: string[] } {
+    if (agentName.length === 0) return { reason: "agent name must not be empty", unknownKeys: [] }
     if (FORBIDDEN_DYNAMIC_KEYS.has(agentName)) {
-        return { reason: `forbidden dynamic key ${JSON.stringify(agentName)}` }
+        return { reason: `forbidden dynamic key ${JSON.stringify(agentName)}`, unknownKeys: [] }
     }
-    if (rawInvalid) return { reason: "contains a forbidden raw dynamic key" }
+    if (rawInvalid) return { reason: "contains a forbidden raw dynamic key", unknownKeys: [] }
     if (!isObjectRecord(value) || !hasSafeObjectPrototype(value)) {
-        return { reason: "entry must be a plain object with a standard or null prototype" }
+        return {
+            reason: "entry must be a plain object with a standard or null prototype",
+            unknownKeys: [],
+        }
     }
-    const unknownKey = Object.keys(value).find((key) => !AGENT_OVERRIDE_KEYS.has(key))
-    if (unknownKey) return { reason: `unknown entry key ${JSON.stringify(unknownKey)}` }
+    // An unknown key, such as a typo or a key from a newer ICM, is left out of the copy and reported; the entry's
+    // recognized settings still apply, as for unknown keys elsewhere in the file. Only recognized keys are copied.
+    // A forbidden dynamic key is not an ordinary unknown key: the raw-tree scan above rejects its whole entry.
+    const entryPath = agentOverrideEntryPath(agentName)
+    const unknownKeys = getUnknownAgentOverrideKeys(value).map((path) => `${entryPath}.${path}`)
+    const reject = (reason: string) => ({ reason, unknownKeys })
 
     const entry: AgentContextAwarenessOverride = {}
     if (Object.hasOwn(value, "mode")) {
@@ -1810,7 +1828,7 @@ function copyNormalizedAgentOverride(
             value.mode !== "compact" &&
             value.mode !== "auto"
         ) {
-            return { reason: `mode must be "cyclic", "optimize", "compact", or "auto"` }
+            return reject(`mode must be "cyclic", "optimize", "compact", or "auto"`)
         }
         entry.mode = value.mode
     }
@@ -1818,20 +1836,14 @@ function copyNormalizedAgentOverride(
     if (Object.hasOwn(value, "thresholds")) {
         const thresholds = value.thresholds
         if (!isObjectRecord(thresholds) || !hasSafeObjectPrototype(thresholds)) {
-            return { reason: "thresholds must be a plain object" }
-        }
-        const unknownThreshold = Object.keys(thresholds).find(
-            (key) => !AGENT_OVERRIDE_THRESHOLD_KEYS.has(key),
-        )
-        if (unknownThreshold) {
-            return { reason: `unknown thresholds key ${JSON.stringify(unknownThreshold)}` }
+            return reject("thresholds must be a plain object")
         }
         const normalizedThresholds: Partial<ContextAwarenessThresholds> = {}
         for (const key of ["advisory", "managementPhase", "critical"] as const) {
             if (!Object.hasOwn(thresholds, key)) continue
             const threshold = thresholds[key]
             if (!Number.isFinite(threshold) || threshold < 0 || threshold > 100) {
-                return { reason: `${key} threshold must be a finite number between 0 and 100` }
+                return reject(`${key} threshold must be a finite number between 0 and 100`)
             }
             normalizedThresholds[key] = threshold
         }
@@ -1845,9 +1857,7 @@ function copyNormalizedAgentOverride(
             managementPhase > 0 &&
             critical < managementPhase
         ) {
-            return {
-                reason: `critical (${critical}) must be >= managementPhase (${managementPhase})`,
-            }
+            return reject(`critical (${critical}) must be >= managementPhase (${managementPhase})`)
         }
         if (
             managementPhase !== undefined &&
@@ -1856,9 +1866,7 @@ function copyNormalizedAgentOverride(
             advisory > 0 &&
             managementPhase < advisory
         ) {
-            return {
-                reason: `managementPhase (${managementPhase}) must be >= advisory (${advisory})`,
-            }
+            return reject(`managementPhase (${managementPhase}) must be >= advisory (${advisory})`)
         }
         entry.thresholds = normalizedThresholds
     }
@@ -1866,20 +1874,14 @@ function copyNormalizedAgentOverride(
     if (Object.hasOwn(value, "accumulationInterval")) {
         const intervals = value.accumulationInterval
         if (!isObjectRecord(intervals) || !hasSafeObjectPrototype(intervals)) {
-            return { reason: "accumulationInterval must be a plain object" }
-        }
-        const unknownInterval = Object.keys(intervals).find(
-            (key) => !AGENT_OVERRIDE_INTERVAL_KEYS.has(key),
-        )
-        if (unknownInterval) {
-            return { reason: `unknown accumulationInterval key ${JSON.stringify(unknownInterval)}` }
+            return reject("accumulationInterval must be a plain object")
         }
         const normalizedIntervals: Partial<AccumulationInterval> = {}
         for (const key of ["cyclic", "optimize", "compact"] as const) {
             if (!Object.hasOwn(intervals, key)) continue
             const interval = intervals[key]
             if (!Number.isFinite(interval) || interval < 0) {
-                return { reason: `${key} accumulation interval must be a finite number >= 0` }
+                return reject(`${key} accumulation interval must be a finite number >= 0`)
             }
             normalizedIntervals[key] = interval
         }
@@ -1891,19 +1893,20 @@ function copyNormalizedAgentOverride(
         // A malformed leaf inherits; validation already reports it, without deleting unrelated overrides.
         if (threshold) entry.compactThreshold = threshold
     }
-    return { entry }
+    return { entry, unknownKeys }
 }
 
 function normalizeParsedAgentOverrides(
     data: Record<string, any>,
     tree: JsonNode | undefined,
-): string[] {
+): { warnings: string[]; unknownKeys: string[] } {
     const contextAwareness = data.contextAwareness
     if (!isObjectRecord(contextAwareness) || !Object.hasOwn(contextAwareness, "agentOverrides")) {
-        return []
+        return { warnings: [], unknownKeys: [] }
     }
 
     const warnings: string[] = []
+    const unknownKeys: string[] = []
     const source = contextAwareness.agentOverrides
     // Scan every raw occurrence, not only the parsed winner. JSONC permits duplicate keys;
     // a forbidden key in either ordering must not evade layer-level rejection.
@@ -1920,7 +1923,7 @@ function normalizeParsedAgentOverrides(
             "contextAwareness.agentOverrides ignored: dynamic map is invalid or contains a forbidden key",
         )
         delete contextAwareness.agentOverrides
-        return warnings
+        return { warnings, unknownKeys }
     }
 
     const normalized: AgentContextAwarenessOverrides = Object.create(null)
@@ -1930,16 +1933,15 @@ function normalizeParsedAgentOverrides(
             source[agentName],
             rawSecurity.invalidAgents.has(agentName),
         )
+        unknownKeys.push(...result.unknownKeys)
         if (!result.entry) {
-            warnings.push(
-                `contextAwareness.agentOverrides[${JSON.stringify(agentName)}] ignored: ${result.reason}`,
-            )
+            warnings.push(`${agentOverrideEntryPath(agentName)} ignored: ${result.reason}`)
             continue
         }
         normalized[agentName] = result.entry
     }
     contextAwareness.agentOverrides = normalized
-    return warnings
+    return { warnings, unknownKeys }
 }
 
 /** Parse and security-normalize a config layer through the same JSONC path used in production. */
@@ -1950,8 +1952,8 @@ export function parseConfigContent(fileContent: string): ConfigLoadResult {
             return { data: null, parseError: "Config file is empty or invalid" }
         }
         const tree = parseTree(fileContent)
-        const normalizationWarnings = normalizeParsedAgentOverrides(parsed, tree)
-        return { data: parsed, normalizationWarnings }
+        const { warnings, unknownKeys } = normalizeParsedAgentOverrides(parsed, tree)
+        return { data: parsed, normalizationWarnings: warnings, ignoredUnknownKeys: unknownKeys }
     } catch (error: any) {
         return { data: null, parseError: error.message || "Failed to parse config" }
     }
@@ -2711,6 +2713,7 @@ export function getConfig(ctx: ConfigInput): PluginConfig {
                 result.data,
                 false,
                 result.normalizationWarnings,
+                result.ignoredUnknownKeys,
             )
             migrateConfigData(result.data)
             config = {
@@ -2782,10 +2785,17 @@ export function getConfig(ctx: ConfigInput): PluginConfig {
             }, 7000)
         } else if (result.data) {
             // Validate config keys and types
-            showConfigValidationWarnings(ctx, configPaths.configDir, result.data, true, [
-                ...(result.normalizationWarnings ?? []),
-                ...globalOnlyRetentionWarning(result.data),
-            ])
+            showConfigValidationWarnings(
+                ctx,
+                configPaths.configDir,
+                result.data,
+                true,
+                [
+                    ...(result.normalizationWarnings ?? []),
+                    ...globalOnlyRetentionWarning(result.data),
+                ],
+                result.ignoredUnknownKeys,
+            )
             migrateConfigData(result.data)
             config = {
                 enabled: result.data.enabled ?? config.enabled,
@@ -2839,10 +2849,17 @@ export function getConfig(ctx: ConfigInput): PluginConfig {
             }, 7000)
         } else if (result.data) {
             // Validate config keys and types
-            showConfigValidationWarnings(ctx, configPaths.project, result.data, true, [
-                ...(result.normalizationWarnings ?? []),
-                ...globalOnlyRetentionWarning(result.data),
-            ])
+            showConfigValidationWarnings(
+                ctx,
+                configPaths.project,
+                result.data,
+                true,
+                [
+                    ...(result.normalizationWarnings ?? []),
+                    ...globalOnlyRetentionWarning(result.data),
+                ],
+                result.ignoredUnknownKeys,
+            )
             migrateConfigData(result.data)
             config = {
                 enabled: result.data.enabled ?? config.enabled,
