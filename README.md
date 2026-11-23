@@ -304,16 +304,49 @@ These items use the terms set out under [Core concepts](#core-concepts).
   1,407 protected tests and Claude Code had the shortest wall-clock run time in every round; the case
   study does not separate ICM's own effort from other differences between the harnesses
   ([§9.2 of the study](docs/benchmarks/icm-vs-compaction-replay-2026-10.md#92-swe-marathon-one-long-task-october-2026)).
-- **Prompt caching and Claude's preserved thinking.** Applying a staged queue (see: *Stage, then
-  execute*, under [What ICM introduces](#what-icm-introduces)) changes earlier content.
-  The next request cannot reuse a cached prefix that spans the change; an earlier cached prefix may
-  still match, and if none does, the provider processes the whole input again rather than reading it
-  from its cache. On Claude models with Anthropic's
+- **Prompt caching.** Applying a staged queue (see: *Stage, then execute*, under
+  [What ICM introduces](#what-icm-introduces)) changes earlier content. The next request cannot reuse
+  a cached prefix that spans the change; an earlier cached prefix may still match, and if none does,
+  the provider processes the whole input again rather than reading it from its cache. We counted the
+  cache writes that followed applications in our own use. From November 13 to 22, 2026, one OpenCode
+  service recorded requests to Claude models on Anthropic's API from 633 sessions (38 top-level
+  sessions, the rest subagents; mostly Claude Opus 5.5). Of the 639 applications in those sessions, all
+  in `compact`, 601 were followed by a near-full cache write: on those requests the median cache read
+  was about 64,500 tokens, consistent with reuse of only the tool definitions and system prompt, and the
+  median write about 183,000 tokens. The estimated input cost of all the recorded requests, by
+  component:
+
+  | Component | Share of estimated input cost |
+  |---|---:|
+  | Cache reads | 51.8% |
+  | Other cache writes, including added context and partial rewrites | 14.8% |
+  | Near-full cache writes on the first request after an application | 7.1% |
+  | Repeat near-full cache writes on comparable follow-up requests (cause not yet identified) | 1.7% |
+  | Near-full cache writes after a gap at least as long as the expected cache lifetime | 13.6% |
+  | Other near-full cache writes, such as a new session's first request | 10.9% |
+  | Uncached input | <0.1% |
+
+  The near-full writes after applications came to 8.8% of the estimated input cost, 1.7 percentage
+  points of it on the comparable follow-up requests. These are gross write costs, not the extra cost
+  relative to a warm cache. The repeat writes' cause is unknown, so they can be neither attributed to
+  ICM's design nor ruled out as a consequence of it. By ICM's own count, the median application freed
+  47% of the preceding context, leaving a smaller context for the work that follows. OpenCode's default
+  compaction also changes the conversation after the system prompt, so the request after it can need
+  to write the condensed conversation to the cache. We did not measure that cost, or what the same work
+  would have cost without ICM. These figures describe one workload, our own heavy multi-agent use. They
+  are estimates at Anthropic's published list prices and at the cache lifetime the harness is expected
+  to request for each agent role (one hour or five minutes), not bills or subscription quota, and the
+  categories classify writes by cache counts, timing and the metadata available rather than
+  establishing their causes. See:
+  [Cache cost in our own use, November 2026](docs/field-cache-cost-2026-11.md) for the method and
+  limits.
+- **Claude's preserved thinking.** On Claude models with Anthropic's
   [preserved thinking](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking),
   when acf-opencode sends eligible earlier thinking blocks back with later requests, a supporting API
   checks each against the content that preceded it when it was produced (Anthropic's
   [prefix check](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks)),
-  so an edit to that earlier content invalidates each replayed thinking block that follows the edit.
+  so applying a staged queue that edits that earlier content invalidates each replayed thinking block
+  that follows the edit.
   On routes where acf-opencode recognizes support for dropping invalid blocks, with thinking on
   (normally Claude 5.1 or later), it by default asks the API to drop them rather than reject the
   request for that mismatch; the model loses the dropped reasoning ([Choosing a mode](docs/modes.md#modes) gives the protocols, the setting and the
@@ -598,7 +631,8 @@ See [Choosing a mode](docs/modes.md#modes). ICM's debug logs and request snapsho
 - [Supported models](docs/models.md): how each model's text is counted.
 - [ICM on acf-opencode](docs/acf-opencode.md): how ICM replaces native compaction, and switching back.
 - [ICM versus compaction: an exploratory replay study](docs/benchmarks/icm-vs-compaction-replay-2026-10.md).
-- [Performance in detail](docs/performance.md), [tests](tests/README.md) and the [CHANGELOG](CHANGELOG.md).
+- [Performance in detail](docs/performance.md), [cache cost in our own use](docs/field-cache-cost-2026-11.md),
+  [tests](tests/README.md) and the [CHANGELOG](CHANGELOG.md).
 
 ## Roadmap
 
