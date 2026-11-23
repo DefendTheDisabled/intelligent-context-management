@@ -173,7 +173,7 @@ an edit to earlier context invalidates the preserved thinking after it, and `com
 at fewer points ([Choosing a mode](modes.md#modes)). A model ID with no rule falls back to the agent's
 or the global `mode`, for example `optimize` under `auto` for a large window, so a new Claude model
 runs outside `compact` until you add it. Add each ID you will select for it: its `provider/model` ID,
-and an alias's too if you use one. `opencode models` lists the `provider/model` IDs OpenCode offers,
+and an alias's too if you use one. `acf models` lists the `provider/model` IDs OpenCode offers,
 which are the IDs `modelModes` keys match; a session uses the one you pick in OpenCode or name in an
 agent's `model` setting.
 

@@ -121,11 +121,11 @@ shell's PATH no longer repeats ICM's command folder.
 
 ## [3.0.0] — not published on its own
 
-The first release of ICM 3.x, for OpenCode 2.x, running on
+The first release of ICM 3.x, for OpenCode v2, running on
 [acf-opencode](https://github.com/DefendTheDisabled/acf-opencode).
 
 - **Runs on acf-opencode.** ICM registers as the context-management owner through acf-opencode's context
-  API and replaces native compaction in the sessions it manages. On stock OpenCode 2.x it reports itself
+  API and replaces native compaction in the sessions it manages. On stock OpenCode v2 it reports itself
   inactive and registers nothing. It is installed as a packet built from source ([INSTALL.md](INSTALL.md)).
   This release is tested against acf-opencode v2.2.5-acf.1.
 - **MIT licence.** ICM is released under the MIT licence. DCP, which ICM began from, is credited with its
@@ -157,7 +157,7 @@ The first release of ICM 3.x, for OpenCode 2.x, running on
 The development history of 3.x before its release follows.
 
 ### Added
-- **ICM 3.x on OpenCode 2.x (`acf-main-v2`)**: ICM registers once per Location as the context-management owner through Core's context subsystem (CP-ocp-097, context API major 1) and keeps its management policy and accounting. Core stores ICM's records and owner state and presents the managed view. On stock OpenCode 2.x ICM reports itself inactive and registers nothing.
+- **ICM 3.x on OpenCode v2 (`acf-main-v2`)**: ICM registers once per Location as the context-management owner through Core's context subsystem (CP-ocp-097, context API major 1) and keeps its management policy and accounting. Core stores ICM's records and owner state and presents the managed view. On stock OpenCode v2 ICM reports itself inactive and registers nothing.
 - **ICM replaces native compaction in the sessions it manages**: `/compact` answers "/compact is disabled while a context-management plugin is active." Removing ICM's plugin entry, a project `"-icm"` directive or `"enabled": false` hands sessions to native compaction at their next use; enabling ICM again returns them. Subagents named in `disabledAgents` use native compaction.
 - **The packet** (`scripts/v2/build.ts`, `scripts/v2/verify-packet.ts`): a self-contained build in `packet/v2`, installed by naming its directory in the global configuration. It carries no OpenCode source, and its one runtime OpenCode import is the context-subsystem module. Verification checks the manifest, loads the packet on a stock host (inactive report) and on a packed ACF host, and records `packet/verification.json`. Building needs Bun 1.4.2 or later; the packet runs on Bun 1.3.14.
 - **Resuming v1 sessions**: `scripts/v2/v1-import-extract.ts` extracts a v1 session's ICM state into a packet. `/icm import` dry-runs it, reporting numbered losses, and `/icm import --apply` converts the session; the import must come before ICM's first write in that session. Tested on state format 7 from the builds of October 3 to November 8, 2026; older state files convert best effort, labelled so. With an OpenCode importer carrying CP-ocp-106, v1's receipts arrive as user-only notes; the converter excludes them as ICM's view does and refuses by name (`receipt-anchor`) a v1 block or output anchored at one. Not yet qualified on a real host with OpenCode's importer.
@@ -165,7 +165,7 @@ The development history of 3.x before its release follows.
 - **The config-dir layer is read once when it is the global file.** A launcher home sets `$OPENCODE_CONFIG_DIR` to the global folder; ICM now compares resolved real paths (case-insensitive on Windows) and skips that layer, so a global-only key (`snapshotRetention`, `dailyLogRetention`, `memoryLimits`) no longer warns once per activation. A different config-dir file and a project file still load and warn as before (`isSameConfigFile`; `tests/host-v2-config-same-file.test.ts`).
 - **Instruction refresh**: `execute-management` takes an optional `refreshInstructions` argument on OpenCode builds with `session.refreshInstructions` (CP-ctx-080).
 - **Receipts in chat**: management receipts, `/icm` output and ICM's user-facing warnings are user-only chat notes where OpenCode has `session.note` (added to acf-opencode by CP-ocp-097). Elsewhere they are toasts and dialogs, with one warning per activation. A session that holds notes must stay on a note-aware OpenCode: an older build sends the notes' text to the model. Roll back only with fresh sessions or sessions without notes.
-- **Log maintenance on OpenCode 2.x**: an activation that maintains the log folder (from CP-ctx-085, one with a diagnostic setting on, or with earlier output present or a corpus folder it cannot show empty) sweeps when it starts and re-checks while running. Failures go to ICM's base daily log, `daily/<UTC date>.log`, whether or not `debug` is on; `icm-cmd log-sweep --status` names that destination.
+- **Log maintenance on OpenCode v2**: an activation that maintains the log folder (from CP-ctx-085, one with a diagnostic setting on, or with earlier output present or a corpus folder it cannot show empty) sweeps when it starts and re-checks while running. Failures go to ICM's base daily log, `daily/<UTC date>.log`, whether or not `debug` is on; `icm-cmd log-sweep --status` names that destination.
 - **`memoryLimits`** (global config only): `rowIndexPoolBytes` and `recoveryRetentionBytes`, limits on ICM's estimated retained bytes (not on the process's memory), each `"auto"` (1.25% of RAM, clamped to 256 MiB–2 GiB) or a byte count.
 
 ### Changed
