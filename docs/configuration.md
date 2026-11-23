@@ -163,7 +163,8 @@ mode does not reset numeric values.
 `contextAwareness.modelModes` sets a mode per model. Keys are exact: `provider/model`, or a bare model
 ID. They are not version patterns, so add a rule for each new model ID you want covered. A matching
 `modelModes` rule outranks the agent's mode for that request; numeric settings stay as the session
-enrolled them. `auto` resolves to optimize or cyclic by the current model's window.
+enrolled them. `auto` resolves to optimize or cyclic by the current model's context window (OpenCode's
+`limit.context` for it), not its input window or usable capacity ([Modes](modes.md#modes)).
 
 ```jsonc
 {
@@ -186,19 +187,36 @@ enrolled them. `auto` resolves to optimize or cyclic by the current model's wind
 ## Notices
 
 ICM's notices (phase changes, checkpoints, near-limit warnings) are stored as ordinary messages,
-first seen at the next model call and repeated unchanged in later requests, rather than added to the
-end of one request only. acf-opencode delivers every model's notices this way unless you set `notices.requestOnly: "allow"` on
-that model in your OpenCode configuration; that opt-in is yours alone, since a plugin's
-recommendation can only make delivery stricter. Under request-only delivery, `compact` mode is not
-available: ICM runs that model in `optimize` with one warning. Stored notices are ordinary,
-manageable history; `icm-cmd context-status` gives the live phase and figure.
+first seen at a later model call, normally the next, and kept in the conversation as ordinary,
+manageable history, rather than added to the end of one request only. acf-opencode delivers every
+model's notices this way unless you set `notices.requestOnly: "allow"` on that model in your OpenCode
+configuration; that opt-in is yours alone, since a plugin's recommendation can only make delivery
+stricter. Under request-only delivery, `compact` mode is not available: a request that would
+otherwise use `compact` uses `optimize` instead, with one warning. `icm-cmd context-status` gives the
+live phase and figure.
+
+*Request-only* delivery injects a notice into one request without storing it in the session history,
+so it is not replayed from history in later requests. A notice present in one request and absent
+from the next changes the content at that position: the next request cannot reuse a cached prefix
+that spans it, and on Claude routes that enforce Anthropic's
+[prefix check](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks),
+a thinking block sent back whose original prefix included the notice fails that check
+([Choosing a mode](modes.md#modes)). On GPT models, request-only notices can reduce prompt-cache
+reuse.
+
+Notices are separate from the notes ICM keeps for the user in chat (receipts, which are configurable
+reports it can post after `execute-management` applies a staged queue, `/icm` output and warnings):
+the model does not see those notes.
 
 ## Protection
 
 Every protection is a setting. **By default ICM protects only user-authored messages and the stored
 session-start notice** (`protectedUserMessages: true`), and holds each new tool output and Task
 callback for four steps before it can be managed (`contextAwareness.stepProtection`). Everything
-else is managed directly, until you configure it as protected.
+else is managed directly, until you configure it as protected. ICM checks eligibility for each
+requested operation and each item, so an item can be open to one operation and held from another;
+during management, `icm-cmd enumerate` with a class selector lists individual outputs, callback
+regions and blocks with their protection.
 
 | Setting | Governs | Default |
 |---|---|---|

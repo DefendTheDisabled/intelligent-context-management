@@ -30,6 +30,11 @@ Exact counting for the open-weight models applies to the routes named, each meas
 endpoint; the same model reached through another provider gets the general estimate until its route
 is qualified.
 
+**Removed reasoning.** When the agent removes earlier reasoning and ICM classifies the serving
+provider and model as Anthropic-family from their IDs, or cannot identify them, ICM counts no tokens
+as freed for that reasoning, because it cannot establish whether the provider counted that reasoning
+toward the request's input.
+
 **Gemini: not supported.** I can't maintain compatibility with Gemini models: my Google AI Pro
 Antigravity OAuth is not accessible in OpenCode, and I don't have the budget to burn API-priced tokens
 building support for a model I can't afford to use in my normal workflows. Google hasn't published a

@@ -9,11 +9,11 @@ covers every setting; this file covers getting it running, checking it, and taki
 
 ## 1. Get acf-opencode
 
-ICM 3.x runs only on **acf-opencode**, a fork of OpenCode v2 that adds a context subsystem: the
-interface through which a plugin registers once per project runtime as the context-management owner,
-decides through its `owns` predicate which sessions it manages, and has OpenCode send the model a
-managed context in place of the raw history. Upstream OpenCode does not have
-it. Install acf-opencode
+ICM 3.x runs only on **acf-opencode**, a fork of OpenCode v2 that adds a context subsystem, through
+which a context-management plugin decides which sessions it manages and OpenCode sends the model that
+plugin's managed context in place of the raw history
+([how ICM runs in it](https://github.com/DefendTheDisabled/intelligent-context-management/blob/main/docs/acf-opencode.md#how-icm-runs-inside-acf-opencode)).
+Upstream OpenCode does not have it. Install acf-opencode
 [`v2.2.5-acf.1`](https://github.com/DefendTheDisabled/acf-opencode/releases/tag/v2.2.5-acf.1) or later
 ([all releases](https://github.com/DefendTheDisabled/acf-opencode/releases)), following its own
 instructions. Three things fix which build to run:
@@ -30,13 +30,11 @@ instructions. Three things fix which build to run:
 
 On stock OpenCode v2, ICM loads but logs an "ICM inactive" warning, also shown as a pop-up in an
 attached terminal interface, and installs no management tools or hooks (step 6). ICM also keeps notes
-for you, the user, in chat: its receipts (configurable reports it can post after `execute-management`
-applies a staged queue), `/icm` output and warnings. The model does not see these notes; they are
-separate from the notices ICM addresses to the agent, which the model does see. An acf-opencode build
-older than v2.2.5-acf.1, which step 1 advises against, may not support such notes: ICM then shows new
-reports as pop-ups instead, and notes already saved in a session reach the model as ordinary messages
-from the next request in that session. Keep sessions that hold notes on the tested release, or on a
-newer build that still keeps those notes out of the model's input.
+for you in chat (receipts reporting management it has applied, `/icm` output and warnings) that the
+model does not see. Keep sessions that hold such notes on the tested release, or on a newer build that
+still keeps them out of the model's input: on an older build that does not understand these notes,
+notes already saved in a session can reach the model as ordinary messages
+([Older acf-opencode builds](https://github.com/DefendTheDisabled/intelligent-context-management/blob/main/docs/acf-opencode.md#host-builds-bun-and-platforms)).
 
 ## 2. Get the ICM packet
 
@@ -68,14 +66,12 @@ ICM_HOST_REPO=/path/to/acf-opencode bun scripts/v2/verify-packet.ts
 ```
 
 In PowerShell, set the variable on its own line first: `$env:ICM_HOST_REPO = "C:\path\to\acf-opencode"`,
-then run `bun scripts/v2/verify-packet.ts`. The check runs no OpenCode and calls no model. It checks
-the manifest's file inventory and hashes and that the manifest's declared host pin matches
-`c0-pin.json`; confirms that the packet's only runtime module import from OpenCode is the
-context-subsystem module; simulates a stock host, where ICM
-must report itself inactive and leave no management registrations active; and probes the exports of
-OpenCode's plugin package at the pinned commit, read from your clone with `git show`, changing nothing
-there. It stops at a failing check and writes `packet/verification.json` on success. It does not
-establish full compatibility with the OpenCode you are running.
+then run `bun scripts/v2/verify-packet.ts`. The check runs no OpenCode, calls no model and changes
+nothing in your clone. It checks the packet's files against its manifest, the host pin against
+`c0-pin.json`, and how the packet behaves on a simulated stock host, then writes
+`packet/verification.json` on success. It does not establish full compatibility with the OpenCode you
+are running
+([what it covers](https://github.com/DefendTheDisabled/intelligent-context-management/blob/main/docs/acf-opencode.md#what-the-packet-check-covers)).
 
 Then copy the packet to a new folder of its own, one folder per build, and install that copy. These
 commands name the folder after ICM's version and the commit it was built from, and refuse to copy if
@@ -98,15 +94,12 @@ New-Item -ItemType Directory -Force "$HOME\opencode-plugins" | Out-Null
 if (Test-Path -LiteralPath $dest) { Write-Error "$dest already exists: choose another folder" } else { Copy-Item -Recurse -LiteralPath packet\v2 -Destination $dest -ErrorAction Stop; "installed $dest" }
 ```
 
-The packet runs from any folder it is copied to. Installing a copy matters: OpenCode watches an
-installed plugin's folder and reloads plugins when it changes, while the build deletes and rewrites
-`packet/v2`. Copying onto a folder that already exists could change the plugin OpenCode is running, or
-put the packet inside it. A new folder per build keeps rebuilds away from the running plugin and leaves
-the previous build in place to roll back to.
+The packet runs from any folder it is copied to. Install a copy, in a new folder per build: OpenCode
+reloads a plugin when its folder changes, and the build deletes and rewrites `packet/v2`, so a new
+folder keeps rebuilds away from the running plugin and leaves the previous build to roll back to.
 
-Install the packet, not the repository root: the root's `package.json` is not an installable plugin.
-Although it names `dist/server.js`, ICM's server entry needs runtime files, such as its tokenizer data
-and command-line tool, at the places only the packet's layout provides.
+Install the packet, not the repository root: ICM's server entry needs runtime files, such as its
+tokenizer data and command-line tool, at the places only the packet's layout provides.
 
 ## 3. Add the plugin entry
 
@@ -136,15 +129,13 @@ absolute path to the folder also works. ICM takes no options in its plugin entry
   footing. Keep the plugin's ID, `icm`, the same across upgrades: OpenCode records it as each managed
   session's owner, and a project's `"-icm"` directive (step 7) removes the plugin by that ID.
 - **Position.** ICM has no position requirement. When OpenCode reloads its plugins after a change, it
-  restarts the plugin that changed and every plugin listed after it, so an entry placed before plugins
-  you change often is restarted less often. Plugins that edit the conversation run in list order; ICM
-  accounts for messages other plugins add, wherever in the conversation they appear, and its overflow
-  check runs on the assembled model request before it is encoded.
+  restarts active plugins from the first changed entry onward, so an entry placed before plugins you
+  change often is restarted less often.
 - **One context-management plugin.** There is no owner-selector setting: an installed ICM registers as
   the context-management owner when it loads. Only one owner can register in a *Location* (OpenCode
-  v2's runtime for one project); the first to register is the owner, and a second plugin that tries is
-  refused rather than displacing the first. The owner then decides, session by session, which sessions
-  it manages.
+  v2's runtime for one project); a second context-management plugin is refused rather than displacing
+  the first
+  ([details](https://github.com/DefendTheDisabled/intelligent-context-management/blob/main/docs/acf-opencode.md#how-icm-runs-inside-acf-opencode)).
 
 ## 4. OpenCode's compaction settings
 
@@ -157,18 +148,20 @@ OpenCode configuration still matter:
 }
 ```
 
-- **Set `compaction.buffer`** (optional; recommended for large windows). ICM's thresholds are
-  percentages of the usable capacity OpenCode reports for the model in use. OpenCode starts from the
+- **Set `compaction.buffer`** (optional; recommended for large windows). ICM's percentage thresholds
+  (the management-phase threshold and its notice thresholds) are percentages of the usable capacity
+  OpenCode reports for the model in use; overflow protection instead starts from the model's input
+  window, before the buffer is subtracted, so the buffer does not change it. OpenCode starts from the
   model's input window, which is its input limit or its context window, whichever is smaller (or
   whichever one is known). If a buffer is set and is smaller than that window, usable capacity is the
   window minus the buffer. Otherwise (no buffer, or a buffer at least as large as the window), it is
   the window minus the larger of 15% of the window and 16,000 tokens, or minus 15% for windows under
   32,000 tokens. On a 1,000,000-token input window, a buffer of 20,000 gives 980,000 usable tokens,
-  against 850,000 without one. The default reserve is native compaction's headroom; ICM's management
-  threshold already sits below usable capacity, and its overflow protection guards the input limit, so
-  on a large window the default holds back room the work could use. A smaller buffer moves ICM's
-  thresholds closer to the input window; it does not raise the model's input limit, and in sessions
-  ICM does not manage it also moves the point at which native compaction triggers.
+  against 850,000 without one. The default reserve is native compaction's headroom; under ICM, whose
+  management-phase threshold already sits below usable capacity, it holds back room on a large window
+  that the work could use. A smaller buffer moves those thresholds closer to the input window; it does not
+  raise the model's input limit, and in sessions ICM does not manage it also moves the point at which
+  native compaction triggers.
 - **Do not set `compaction.auto` to `false`.** Sessions ICM does not manage, such as subagents you
   exclude, and sessions handed over when you switch ICM off, still use native compaction, including
   automatic compaction.
@@ -209,7 +202,8 @@ project; restart OpenCode so every project picks up a change. A small example:
 ```
 
 With no mode configured, ICM uses `cyclic`. `"auto"` chooses `optimize` for a model whose context
-limit is at least a configurable cutoff, 300,000 tokens by default, and `cyclic` otherwise; ICM never
+window (not its input window or usable capacity) is at least a configurable cutoff,
+`modeAutoThreshold`, 300,000 tokens by default, and `cyclic` otherwise; ICM never
 selects `compact` by itself. A `modelModes` rule for the model in use outranks `mode`. Its key is
 exact: a `provider/model` key, using the provider and model IDs OpenCode uses for that model, is
 checked before a bare model ID, and neither matches a later model released under a different ID; with
@@ -296,11 +290,12 @@ messages.
 Then restart OpenCode. Each session ICM managed is handed to native compaction **at its next eligible
 use** after ICM declines it or OpenCode confirms the deliberate removal: OpenCode saves in the session
 one copy of the managed view, with ICM's edits, at a handover boundary; the original history stays;
-and native compaction continues from there. A use that
-resumes an interrupted reply, or a handover that cannot finish, leaves the session managed for that
-turn; the handover is tried again at a later use. Turning ICM back on returns sessions at their next
-use: ICM takes each back from the session's latest boundary (that copy, or a later native compaction)
-with a fresh management state, and no old staged queue or phase is restored.
+and native compaction continues from there. A use that resumes an interrupted reply, or a handover
+that cannot finish, leaves the session managed for that turn, so a resumed reply after the restart
+does not show that the switch has happened; the handover is tried again at a later use. Turning ICM
+back on returns sessions at their next use:
+ICM takes each back from the session's latest boundary (that copy, or a later native compaction) with
+a fresh management state, and no old staged queue or phase is restored.
 
 A failing, reloading or missing installation that your configuration still lists is **not** an
 uninstall: its sessions stay managed and the failure is reported. To leave ICM, remove its entry or set
