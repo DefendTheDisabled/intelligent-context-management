@@ -335,8 +335,12 @@ These items use the terms set out under [Core concepts](#core-concepts).
 - **Some slower requests.** In synthetic measurements, ICM's own work took far less time than ICM
   2.x's did on OpenCode v1 on an ordinary request, but more on the request after a staged queue is
   applied and on requests where overflow protection acted. Preparing the first request after a restart
-  also took longer than two replayed ICM 2.x hook baselines, which are not matched restart runs. See
-  [Performance](#performance).
+  also took longer than two replayed ICM 2.x hook baselines, which are not matched restart runs. These
+  measurements show slower requests on particular paths, not that ICM 3.x is slower overall. Sean
+  accepted the disclosed costs as a trade-off for the new context subsystem, which records applied
+  edits without rewriting the original history, keeps the model's view consistent across history
+  loads, undo, forks and restarts, and lets ICM check the assembled request for overflow before
+  encoding. See [Performance](#performance).
 - **Judgment can err.** An agent can release something it later needs. It can re-read a file or re-run
   a command, and OpenCode keeps the full session history; a result that cannot be reproduced, such as
   a command's output at an earlier moment, may then be recoverable only from that stored history.
