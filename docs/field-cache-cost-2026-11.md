@@ -132,8 +132,7 @@ writes, by the best-supported label for each, in estimated dollars:
 - changed tool definitions: 199.50, from 60 changes found in 126 checked pairs, so a found minimum;
 - gaps at least as long as the expected lifetime when measured from the earlier response's start but
   not from its completion: 147.98;
-- a provider-reported end-user binding mismatch signal, not an established account switch: 19.01;
-- unresolved: 519.65.
+- unresolved: 538.66.
 
 **Cache-read share.** Cache reads were 97.51% of input tokens: 37,621,542,843 of 38,581,412,665, where
 input tokens are cache reads plus cache writes (958,921,857) plus uncached input (947,965), summed over
