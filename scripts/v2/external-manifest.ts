@@ -7,6 +7,9 @@
 // verify runs on any Bun that can run this file: it needs only file reads, directory listing, lstat and
 // SHA-256/SHA-1 from Node's built-in modules, which Bun 1.3.14, the oldest Bun ICM's packet supports, already provides.
 // On Windows it also runs PowerShell for the reparse-point check below. It reports which runtime the seal recorded.
+// It verifies bytes, not where they are read from. Off Windows it refuses a symbolic link inside the packet or as its
+// root but does not check the root's parent folders for links or the packet for mount points: run it through a path
+// you trust, and read a pass as verified bytes, not as a guarantee about where they are stored.
 // seal runs only on the maintainers' pinned runtime below: the receipt it writes records that runtime as qualification
 // evidence for an official packet. That is not a requirement for installing, running or verifying a packet.
 //
@@ -172,7 +175,8 @@ export function sealPacket(input: {
 export function verifyPacket(rootArg: string, manifest: ExternalManifest, options: { reparse?: boolean } = {}) {
     const root = resolve(rootArg)
     if (manifest.schema !== EXTERNAL_SCHEMA || !/^[0-9a-f]{40}$/.test(manifest.sourceCommit) || !/^[0-9a-f]{64}$/i.test(manifest.lockSha256)
-        || typeof manifest.runtime?.version !== "string" || !manifest.runtime.version || !/^[0-9a-f]{64}$/i.test(String(manifest.runtime.sha256))
+        || typeof manifest.runtime?.version !== "string" || !manifest.runtime.version
+        || typeof manifest.runtime.sha256 !== "string" || !/^[0-9a-f]{64}$/i.test(manifest.runtime.sha256)
         || !Array.isArray(manifest.files) || !manifest.files.length)
         throw new Error("Invalid packet identity/runtime manifest")
     const expected = new Set<string>(), folded = new Set<string>()

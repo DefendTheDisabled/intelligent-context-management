@@ -185,6 +185,19 @@ describe("ICM 3.0.3: verify needs no particular Bun; seal keeps the maintainers'
             assert.throws(() => verifyPacket(root, manifest, { reparse: false }), /size drift|content drift/, "its bytes are still checked")
         } finally { rmSync(root, { recursive: true, force: true }) }
     })
+    it("the recorded digest must be a SHA-256 string: an unpinned runtime's string verifies; the same digest in an array is refused", () => {
+        const root = packet()
+        try {
+            const manifest = seal(root)
+            manifest.runtime = { version: "1.4.5", executable: "an unpinned Bun", sha256: "a".repeat(64) }
+            assert.deepEqual(verifyPacket(root, manifest, { reparse: false }).sealedWith, { bun: "1.4.5", sha256: "a".repeat(64) })
+            ;(manifest.runtime as any).sha256 = ["a".repeat(64)]
+            assert.throws(() => verifyPacket(root, manifest, { reparse: false }), /identity\/runtime/)
+            ;(manifest.runtime as any).sha256 = "a".repeat(64)
+            ;(manifest.runtime as any).version = ["1.4.5"]
+            assert.throws(() => verifyPacket(root, manifest, { reparse: false }), /identity\/runtime/, "a version in an array is refused too")
+        } finally { rmSync(root, { recursive: true, force: true }) }
+    })
     it("seal accepts only the pinned runtime, naming it as qualification evidence and not a requirement to verify", () => {
         assert.doesNotThrow(() => assertSealRuntime(PACKET_BUN_VERSION, PACKET_BUN_SHA256))
         assert.doesNotThrow(() => assertSealRuntime(PACKET_BUN_VERSION, PACKET_BUN_SHA256.toLowerCase()), "the digest's case does not matter")
@@ -257,7 +270,7 @@ describe("ICM 3.0.3: the shipped verifier on real runtimes", () => {
         for (const executable of VERIFIER_BUNS) assert.ok(existsSync(executable), `${executable} exists`)
     })
     for (const runtime of runtimes) {
-        it(`${runtime.label}: verifies a good packet and refuses one changed byte`, () => {
+        it(`${runtime.label}: verifies a good packet; refuses a replaced byte and an added one`, () => {
             const { root, receipt, receiptSha256 } = shippedPacket()
             const script = join(root, "external-manifest.ts")
             try {
@@ -270,10 +283,18 @@ describe("ICM 3.0.3: the shipped verifier on real runtimes", () => {
                 const version = runtime.bun ? runtimeVersion(runtime.executable) : process.versions.node
                 assert.equal(good.json?.verifiedWith, `${runtime.bun ? "Bun" : "Node"} ${version.replace(/^v/, "")}`)
 
-                appendFileSync(join(root, "server.js"), " ")
+                // A same-length replacement: only a byte comparison catches it, so a size-only verifier cannot pass.
+                const file = join(root, "server.js"), bytes = readFileSync(file)
+                bytes[0] = bytes[0] === 0x65 ? 0x45 : 0x65 // "e" <-> "E"
+                writeFileSync(file, bytes)
+                const replaced = run(runtime.executable, [script, "verify", receipt, root, "--expect-sha256", receiptSha256])
+                assert.notEqual(replaced.exit, 0)
+                assert.match(replaced.stderr, /Packet content drift: server\.js/)
+
+                appendFileSync(file, " ")
                 const tampered = run(runtime.executable, [script, "verify", receipt, root, "--expect-sha256", receiptSha256])
                 assert.notEqual(tampered.exit, 0)
-                assert.match(tampered.stderr, /Packet (size|content) drift: server\.js/)
+                assert.match(tampered.stderr, /Packet size drift: server\.js/)
             } finally {
                 rmSync(receipt, { force: true })
                 rmSync(root, { recursive: true, force: true })

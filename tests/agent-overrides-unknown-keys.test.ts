@@ -239,4 +239,42 @@ describe("ICM 3.0.3: an unknown agentOverrides key does not discard the entry", 
         for (const warning of parsed.normalizationWarnings!)
             assert.match(warning, /ignored: contains a forbidden raw dynamic key/)
     })
+
+    it("a forbidden key in either duplicate of thresholds or accumulationInterval rejects the entry, even when a clean one wins", () => {
+        const entry = (field: string, first: string, second: string) =>
+            configApi.parseConfigContent(`{
+                "contextAwareness": {
+                    "agentOverrides": {
+                        "${AGENT}": { "mode": "optimize", "${field}": ${first}, "${field}": ${second} }
+                    }
+                }
+            }`)
+        for (const [field, clean] of [
+            ["thresholds", `{ "managementPhase": 70 }`],
+            ["accumulationInterval", `{ "optimize": 200000 }`],
+        ]) {
+            for (const [first, second, label] of [
+                [`{ "constructor": 1 }`, clean, "forbidden first, the clean object wins"],
+                [clean, `{ "prototype": 1 }`, "clean first, the forbidden object wins"],
+            ]) {
+                const parsed = entry(field, first, second)
+                const overrides = parsed.data!.contextAwareness.agentOverrides
+                assert.equal(Object.hasOwn(overrides, AGENT), false, `${field}: ${label}`)
+                assert.equal(parsed.normalizationWarnings?.length, 1, `${field}: ${label}`)
+                assert.match(
+                    parsed.normalizationWarnings![0],
+                    /ignored: contains a forbidden raw dynamic key/,
+                )
+            }
+            // CONTROL: the same duplicate with a plain unknown key in place of the forbidden one keeps the entry.
+            const parsed = entry(field, `{ "futureKey": 1 }`, clean)
+            const kept = parsed.data!.contextAwareness.agentOverrides[AGENT]
+            assert.deepEqual(
+                { ...kept },
+                { mode: "optimize", [field]: JSON.parse(clean) },
+                `${field}: control`,
+            )
+            assert.deepEqual(parsed.normalizationWarnings, [])
+        }
+    })
 })
