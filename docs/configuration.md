@@ -166,6 +166,17 @@ ID. They are not version patterns, so add a rule for each new model ID you want 
 enrolled them. `auto` resolves to optimize or cyclic by the current model's context window (OpenCode's
 `limit.context` for it), not its input window or usable capacity ([Modes](modes.md#modes)).
 
+**When you add or upgrade a Claude model, add its IDs to your `compact` rules.** On Claude routes that
+enforce Anthropic's
+[prefix check](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks),
+an edit to earlier context invalidates the preserved thinking after it, and `compact` makes such edits
+at fewer points ([Choosing a mode](modes.md#modes)). A model ID with no rule falls back to the agent's
+or the global `mode`, for example `optimize` under `auto` for a large window, so a new Claude model
+runs outside `compact` until you add it. Add each ID you will select for it: its `provider/model` ID,
+and an alias's too if you use one. `opencode models` lists the `provider/model` IDs OpenCode offers,
+which are the IDs `modelModes` keys match; a session uses the one you pick in OpenCode or name in an
+agent's `model` setting.
+
 ```jsonc
 {
     "contextAwareness": {

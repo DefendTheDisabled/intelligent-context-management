@@ -8,7 +8,42 @@ development session.
 
 ---
 
-## [3.0.2] — not yet released
+## [3.0.3] — not yet released
+
+The first public release of ICM 3.x. It carries the changes of 3.0.0, 3.0.1 and 3.0.2, which were not
+published on their own, and fixes two checks that refused valid use. The templates of its prompts, tool
+descriptions and schemas, notices, injected text and refusals are unchanged from 3.0.2's. An
+`agentOverrides` entry with an unknown key now applies where 3.0.2 ignored it, so for that agent the mode,
+thresholds and checkpoint intervals can differ; without such a key, configuration applies as in 3.0.2.
+`icm-cmd version` reports 3.0.3.
+
+Field evidence for this release is 3.0.2's, from daily use. The two fixes below are qualified by their
+unit tests and by our release qualification run (A6) on the acf-opencode release tag, with Bun 1.4.4.
+
+- **An unknown key in an `agentOverrides` entry no longer discards the entry.** A misspelled key, or one
+  from a newer ICM, at the top of an entry or inside its `thresholds` or `accumulationInterval`, made ICM
+  ignore that agent's whole entry in that file: the agent lost the mode, thresholds and checkpoint
+  intervals the entry set, and took those of an earlier file or the global settings. ICM now leaves out
+  only the unknown key, reports it once among the file's unknown keys in its configuration warning, as it
+  does for unknown keys elsewhere, and applies the entry's other settings. An entry with a forbidden key
+  (`__proto__`, `constructor` or `prototype`), a mode, threshold or interval of the wrong type or out of
+  range, or thresholds out of order is still ignored whole.
+- **The packet's external-manifest verifier runs on any Bun that can run it.** `external-manifest.ts
+  verify`, which checks a copied packet against its external manifest, required the Bun 1.4.4 Windows
+  x64 executable, though comparing bytes does not need it, so it could not run on Linux, macOS or another
+  Bun version. It now runs on any Bun from 1.3.14, the oldest Bun the packet runs on (tested with
+  1.3.14, 1.4.2 and 1.4.4 on Windows and with 1.3.14 and 1.4.4 on Linux), checks every file and binding
+  as before, and reports the Bun the seal recorded (`sealedWith`), the Bun the packet was built with
+  (`builtWithBun`) and the runtime that verified it (`verifiedWith`). A manifest whose seal recorded
+  another runtime is verified and reported rather than refused. On Windows, its reparse-point check uses
+  Windows PowerShell when PowerShell 7 (`pwsh`) is not installed. Sealing still runs only on the
+  maintainers' pinned Bun 1.4.4 executable: an official packet's receipt records it as evidence of the
+  release's qualification, not as a requirement for installing, running or verifying a packet.
+- **Documentation: new Claude models and `compact`.** When you add or upgrade a Claude model, add each of
+  its IDs you use to your `compact` rules; a model ID with no rule runs under `mode` instead
+  ([docs/configuration.md](docs/configuration.md#per-agent-and-per-model-settings), INSTALL.md step 5).
+
+## [3.0.2] — not published on its own
 
 A maintenance release that corrects ICM's context figure for some requests and keeps ICM's record of a request
 whose output limit acf-opencode changed. The templates of its prompts, tool descriptions and schemas, notices,
@@ -53,7 +88,7 @@ protection, so a corrected figure can change the figures a notice shows, which n
   that request: its debug snapshot named no model, limits, figure or sources, and a checkpoint or management
   notice first shown in it was recorded as seen only at a later request. Both are now kept.
 
-## [3.0.1] — not yet released
+## [3.0.1] — not published on its own
 
 A maintenance release that changes nothing ICM puts in model requests: its request handling is 3.0.0's, and
 its prompts, tool descriptions and schemas, notices, injected text and refusal texts are byte-identical to
@@ -84,9 +119,9 @@ shell's PATH no longer repeats ICM's command folder.
   built with. Sealing a packet and running its shipped verifier both need that executable; a packet sealed
   by an earlier build names Bun 1.4.2 and verifies with that one.
 
-## [3.0.0] — not yet released
+## [3.0.0] — not published on its own
 
-The first public release: ICM 3.x for OpenCode 2.x, running on
+The first release of ICM 3.x, for OpenCode 2.x, running on
 [acf-opencode](https://github.com/DefendTheDisabled/acf-opencode).
 
 - **Runs on acf-opencode.** ICM registers as the context-management owner through acf-opencode's context
