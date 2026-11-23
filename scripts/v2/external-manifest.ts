@@ -1,8 +1,14 @@
 // ICM 3.x install: a per-file SHA-256 external manifest for a built packet, and its verifier. Builtins only, no imports
 // from the ICM source tree, so the copy shipped inside the packet runs on its own.
 //
-//   seal:   bun scripts/v2/external-manifest.ts seal <packet dir> <external manifest>     (from the ICM checkout that built it)
-//   verify: bun external-manifest.ts verify <external manifest> <packet dir> [--expect-sha256 <hex>]   (anywhere; read-only)
+//   seal:   bun scripts/v2/external-manifest.ts seal <packet dir> <external manifest>     (maintainers, from the ICM checkout that built it)
+//   verify: bun external-manifest.ts verify <external manifest> <packet dir> [--expect-sha256 <hex>]   (anyone, anywhere; read-only)
+//
+// verify runs on any Bun that can run this file: it needs only file reads, directory listing, lstat and
+// SHA-256/SHA-1 from Node's built-in modules, which Bun 1.3.14, the oldest Bun ICM's packet supports, already provides.
+// On Windows it also runs PowerShell for the reparse-point check below. It reports which runtime the seal recorded.
+// seal runs only on the maintainers' pinned runtime below: the receipt it writes records that runtime as qualification
+// evidence for an official packet. That is not a requirement for installing, running or verifying a packet.
 //
 // The external manifest is deliberately outside its own hash closure and outside the packet. It covers every packet file,
 // MANIFEST.json included, and binds M3f's in-packet MANIFEST.json to it: both must list the same bytes.
@@ -11,7 +17,10 @@ import { execFileSync } from "node:child_process"
 import { existsSync, lstatSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { isAbsolute, join, relative, resolve } from "node:path"
 
-/** The pinned Bun runtime for sealing: version 1.4.4, identified by the SHA-256 of its Windows x64 executable. */
+/**
+ * The maintainers' pinned runtime for sealing an official packet: Bun 1.4.4, identified by the SHA-256 of its Windows x64
+ * executable. An official receipt records it as qualification evidence; verifying a packet does not need it.
+ */
 export const PACKET_BUN_VERSION = "1.4.4"
 export const PACKET_BUN_SHA256 = "CB1D8E6564E655E49D30CEAD359750A1CBBD12F42651CAA4B62244D7BD93C244"
 /** How the external manifest names that runtime: by version and digest, not by where one machine keeps it. */
@@ -73,16 +82,27 @@ function walkPacket(root: string): string[] {
 
 /**
  * Windows reparse points Node does not report as links, in the packet and in every ancestor of its root: a packet is read
- * through plain directories only.
+ * through plain directories only. Elsewhere this returns at once: walkPacket's lstat already refuses a symbolic-link root
+ * or member, and nothing here checks ancestor links or mount points there.
  */
 function assertNoWindowsReparse(root: string): void {
     if (process.platform !== "win32") return
     const script = "$ErrorActionPreference='Stop'; $root=[IO.Path]::GetFullPath([Environment]::GetEnvironmentVariable('ICM_PACKET_VERIFY_ROOT')); for($q=[IO.Path]::GetDirectoryName($root);$q;$q=[IO.Path]::GetDirectoryName($q)){if([IO.File]::GetAttributes($q) -band [IO.FileAttributes]::ReparsePoint){throw ('Packet ancestor reparse point: '+$q)}}; $stack=[Collections.Generic.Stack[string]]::new(); $stack.Push($root); while($stack.Count){$p=$stack.Pop(); $a=[IO.File]::GetAttributes($p); if($a -band [IO.FileAttributes]::ReparsePoint){throw ('Packet reparse point: '+$p)}; if($a -band [IO.FileAttributes]::Directory){foreach($c in [IO.Directory]::EnumerateFileSystemEntries($p)){$stack.Push($c)}}}"
-    try {
-        execFileSync("pwsh", ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")],
-            { env: { ...process.env, ICM_PACKET_VERIFY_ROOT: root }, stdio: ["ignore", "ignore", "pipe"] })
-    } catch (error) {
-        throw new Error(`Windows no-reparse check failed: ${String((error as { stderr?: Buffer }).stderr ?? error).trim()}`)
+    const args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")]
+    // PowerShell 7 (pwsh) where it is installed; otherwise Windows PowerShell 5.1, which Windows includes. Both run the
+    // check above the same way. Only a shell that cannot be started moves on to the next one.
+    const shells = ["pwsh", join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe")]
+    for (const [index, shell] of shells.entries()) {
+        try {
+            execFileSync(shell, args, { env: { ...process.env, ICM_PACKET_VERIFY_ROOT: root }, stdio: ["ignore", "ignore", "pipe"] })
+            return
+        } catch (error) {
+            if ((error as { code?: string }).code === "ENOENT") {
+                if (index < shells.length - 1) continue
+                throw new Error(`Windows no-reparse check failed: it needs PowerShell, and neither ${shells.join(" nor ")} could be started`)
+            }
+            throw new Error(`Windows no-reparse check failed: ${String((error as { stderr?: Buffer }).stderr ?? error).trim()}`)
+        }
     }
 }
 
@@ -122,7 +142,9 @@ export function sealPacket(input: {
 }): ExternalManifest {
     const { files, inPacket, inPacketSha256 } = describePacket(input.packet)
     assertInPacketAgrees(inPacket, files, input.sourceCommit)
-    if (inPacket.bun !== PACKET_BUN_VERSION) throw new Error(`The packet was built with Bun ${inPacket.bun}; seal only a Bun ${PACKET_BUN_VERSION} build`)
+    // An official receipt records the qualified build runtime too; a packet built on another Bun can be installed, not sealed.
+    if (inPacket.bun !== PACKET_BUN_VERSION)
+        throw new Error(`The packet was built with Bun ${inPacket.bun}; an official seal covers only a Bun ${PACKET_BUN_VERSION} build`)
     return {
         schema: EXTERNAL_SCHEMA,
         sourceCommit: input.sourceCommit,
@@ -142,11 +164,15 @@ export function sealPacket(input: {
     }
 }
 
-/** Verify: the packet holds exactly the manifest's files, byte for byte, and the in-packet MANIFEST.json agrees. Read-only. */
+/**
+ * Verify: the packet holds exactly the manifest's files, byte for byte, and the in-packet MANIFEST.json agrees. Read-only.
+ * The seal's runtime record is reported as recorded evidence, not compared with this script's pin: which Bun sealed a
+ * manifest changes no byte or binding checked here, and a packet sealed under another pin verifies the same way.
+ */
 export function verifyPacket(rootArg: string, manifest: ExternalManifest, options: { reparse?: boolean } = {}) {
     const root = resolve(rootArg)
     if (manifest.schema !== EXTERNAL_SCHEMA || !/^[0-9a-f]{40}$/.test(manifest.sourceCommit) || !/^[0-9a-f]{64}$/i.test(manifest.lockSha256)
-        || manifest.runtime?.version !== PACKET_BUN_VERSION || manifest.runtime.sha256?.toUpperCase() !== PACKET_BUN_SHA256
+        || typeof manifest.runtime?.version !== "string" || !manifest.runtime.version || !/^[0-9a-f]{64}$/i.test(String(manifest.runtime.sha256))
         || !Array.isArray(manifest.files) || !manifest.files.length)
         throw new Error("Invalid packet identity/runtime manifest")
     const expected = new Set<string>(), folded = new Set<string>()
@@ -178,7 +204,9 @@ export function verifyPacket(rootArg: string, manifest: ExternalManifest, option
     // The identity reported is the verified file's own, and the external descriptor must agree with it.
     if (descriptor.schema !== inPacket.schema || descriptor.sourceCommit !== inPacket.sourceCommit || descriptor.hostPin !== inPacket.hostPin)
         throw new Error(`The external manifest's ${IN_PACKET} descriptor disagrees with the packet's ${IN_PACKET}`)
-    return { root, sourceCommit: inPacket.sourceCommit as string, hostPin: inPacket.hostPin as string, files: observed.length, bytes, links: 0 }
+    return { root, sourceCommit: inPacket.sourceCommit as string, hostPin: inPacket.hostPin as string, files: observed.length, bytes, links: 0,
+        builtWithBun: (inPacket.bun ?? null) as string | null,
+        sealedWith: { bun: manifest.runtime.version, sha256: manifest.runtime.sha256 } }
 }
 
 /**
@@ -208,20 +236,35 @@ export function parseExternalManifest(raw: Uint8Array): ExternalManifest {
     return value.manifest ?? value
 }
 
-function runningBun(): { version: string; executable: string; sha256: string } {
+/**
+ * seal's runtime rule. An official packet's receipt records the runtime that sealed it, so maintainers seal on the pinned
+ * runtime and the receipt is evidence of that qualification. It is not a requirement for using or verifying a packet.
+ */
+export function assertSealRuntime(version: string | undefined, digest: string): void {
+    if (version !== PACKET_BUN_VERSION || digest.toUpperCase() !== PACKET_BUN_SHA256)
+        throw new Error(`seal records the runtime that sealed an official packet as qualification evidence, so it runs only on `
+            + `${PACKET_BUN_EXECUTABLE}; this is ${version ? `Bun ${version}` : "not Bun"}, SHA-256 ${digest.toUpperCase()}. `
+            + `Verifying a packet needs no particular Bun.`)
+}
+
+function sealRuntime(): { version: string; executable: string; sha256: string } {
     const version = (globalThis as { Bun?: { version: string } }).Bun?.version
-    if (!version) throw new Error(`Run with ${PACKET_BUN_EXECUTABLE}`)
     const digest = sha256(readFileSync(process.execPath)).toUpperCase()
-    if (version !== PACKET_BUN_VERSION || digest !== PACKET_BUN_SHA256)
-        throw new Error(`Run with ${PACKET_BUN_EXECUTABLE}; this is Bun ${version}, SHA-256 ${digest}`)
-    return { version, executable: process.execPath, sha256: digest }
+    assertSealRuntime(version, digest)
+    return { version: version!, executable: process.execPath, sha256: digest }
+}
+
+/** The runtime running verify, for its report: evidence of what verified, not a condition on it. */
+function verifyingRuntime(): string {
+    const bun = (globalThis as { Bun?: { version: string } }).Bun?.version
+    return bun ? `Bun ${bun}` : `Node ${process.versions.node}`
 }
 
 const isMain = typeof process.argv[1] === "string" && resolve(process.argv[1]).replaceAll("\\", "/").endsWith("external-manifest.ts")
 if (isMain) {
     const [mode, a, b, flag, expected] = process.argv.slice(2)
     if (mode === "seal" && a && b) {
-        const bun = runningBun()
+        const bun = sealRuntime()
         const packet = resolve(a), out = resolve(b)
         const checkout = resolve(import.meta.dirname, "..", "..")
         const git = (...args: string[]) => execFileSync("git", ["-C", checkout, ...args], { encoding: "utf8" }).trim()
@@ -241,8 +284,7 @@ if (isMain) {
         writeFileSync(out, text, { flag: "wx" })
         console.log(JSON.stringify({ sealed: out, sha256: sha256(Buffer.from(text)), sourceCommit: manifest.sourceCommit, files: manifest.files.length, bytes }))
     } else if (mode === "verify" && a && b && (flag === undefined || (flag === "--expect-sha256" && expected))) {
-        runningBun()
-        console.log(JSON.stringify(verifyExternal(a, b, expected)))
+        console.log(JSON.stringify({ ...verifyExternal(a, b, expected), verifiedWith: verifyingRuntime() }))
     } else {
         console.error("usage: external-manifest.ts seal <packet dir> <external manifest> | verify <external manifest> <packet dir> [--expect-sha256 <hex>]")
         process.exit(2)
