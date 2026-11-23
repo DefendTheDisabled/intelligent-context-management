@@ -135,6 +135,16 @@ writes, by the best-supported label for each, in estimated dollars:
 - a provider-reported end-user binding mismatch signal, not an established account switch: 19.01;
 - unresolved: 519.65.
 
+**Cache-read share.** Cache reads were 97.51% of input tokens: 37,621,542,843 of 38,581,412,665, where
+input tokens are cache reads plus cache writes (958,921,857) plus uncached input (947,965), summed over
+all 101,169 responses, the requests right after applications included. By model: Claude Opus 5.5,
+97.61%; Claude Sonnet 5.5, 96.95%; Claude Fable 5.1 and 5.2 together, 96.12%; Claude Opus 5's two
+responses read nothing from the cache. Computed for each response
+and weighted equally, the median share was 99.54%. This is a share of tokens, not the fraction of
+requests that read anything from the cache, and its denominator includes cache writes. Reads are 51.8%
+of the estimated cost but 97.5% of the tokens because a cache read is priced at a small fraction of a
+cache write (on Claude Opus 5.5, $0.20 per million tokens against $5 or $8).
+
 **Applications.** 601 of the 639 (94.1%) were followed by a first rewrite. On those requests the cache
 read had a median of 64,473 tokens (10th to 90th percentile 61,736 to 68,879; at most 71,599), about
 the size of the tool definitions and system prompt, and the median write about 183,000 tokens. By ICM's
@@ -180,8 +190,12 @@ separately rather than attributed to ICM's design.
   `compact`. It is not a sample of other users, models or modes.
 - **No comparison.** There is no measurement of what the same work would have cost without ICM, or under
   compaction. OpenCode's default compaction also changes the conversation after the system prompt, so the
-  request after it can need to write the condensed conversation to the cache; that cost was not measured
-  here.
+  request after it can need to write the condensed conversation to the cache. If the compacted context
+  no longer contains something the agent needs, the agent must recover it elsewhere, for example by
+  re-reading a file or repeating a search, or work without it, and recovery can spend more tokens. An
+  agent using ICM can face the same choice if it releases something it later needs. None of these costs
+  was measured here, and the replay study under [Benchmarks](../README.md#benchmarks) did not measure
+  whether agents would re-read or what it would cost.
 - **Estimates, not bills.** List prices at the expected lifetime for each agent role, as above.
 - **Classification, not causes.** The categories classify each write by cache counts, timing and the
   metadata available. A gap at least as long as the expected cache lifetime is consistent with expiry,

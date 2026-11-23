@@ -326,18 +326,35 @@ These items use the terms set out under [Core concepts](#core-concepts).
   | Other near-full cache writes, such as a new session's first request | 10.9% |
   | Uncached input | <0.1% |
 
-  The near-full writes after applications came to 8.8% of the estimated input cost, 1.7 percentage
-  points of it on the comparable follow-up requests. These are gross write costs, not the extra cost
-  relative to a warm cache. The repeat writes' cause is unknown, so they can be neither attributed to
-  ICM's design nor ruled out as a consequence of it. By ICM's own count, the median application freed
-  47% of the preceding context, leaving a smaller context for the work that follows. OpenCode's default
-  compaction also changes the conversation after the system prompt, so the request after it can need
-  to write the condensed conversation to the cache. We did not measure that cost, or what the same work
-  would have cost without ICM. These figures describe one workload, our own heavy multi-agent use. They
-  are estimates at Anthropic's published list prices and at the cache lifetime the harness is expected
-  to request for each agent role (one hour or five minutes), not bills or subscription quota, and the
-  categories classify writes by cache counts, timing and the metadata available rather than
-  establishing their causes. See:
+  Counted in tokens rather than cost, 97.5% of the input to those requests (cache reads, cache writes
+  and uncached input together) was read from the cache, the requests right after applications
+  included; reads are a smaller share of the cost because a cache read is priced at a small fraction
+  of a cache write. The near-full writes after applications came to 8.8% of the estimated input cost,
+  1.7 percentage points of it on the comparable follow-up requests. These are gross write costs, not
+  the extra cost relative to a warm cache. The repeat writes' cause is unknown, so they can be neither
+  attributed to ICM's design nor ruled out as a consequence of it. By ICM's own count, the median
+  application freed 47% of the preceding context, leaving a smaller context for the work that follows.
+
+  Compaction has costs of its own. OpenCode's default compaction also changes the conversation after
+  the system prompt, so the request after it can need to write the condensed conversation to the
+  cache. If the compacted context no longer contains something the agent needs, the agent must recover
+  it elsewhere, for example by re-reading a file or repeating a search, or work without it, and
+  recovery can spend more tokens. An agent using ICM can face the same choice if it releases something
+  it later needs; the difference is who decides what stays. In OpenCode's default compaction, a
+  separate model request writes the summary, and OpenCode uses an estimated token budget to choose
+  which recent exchanges, if any, to keep as text; with ICM's deliberate edits, the agent doing the
+  work chooses what to keep. At the third and sixth points of the replay study under
+  [Benchmarks](#benchmarks), a reader without tools scored higher on selected pertinent questions from
+  ICM's context than from either tested compaction variant in all four sessions. We expect that to
+  reduce re-reading, but the study did not measure whether agents would re-read or what it would cost.
+  Neither the study nor this count measured those recovery costs, the cost of compaction's cache
+  writes, or what the same work would have cost without ICM.
+
+  These cache figures describe one workload, our own heavy multi-agent use. The costs are estimates at
+  Anthropic's published list prices and at the cache lifetime the harness is expected to request for
+  each agent role (one hour or five minutes), not bills or subscription quota, and the categories
+  classify writes by cache counts, timing and the metadata available rather than establishing their
+  causes. See:
   [Cache cost in our own use, November 2026](docs/field-cache-cost-2026-11.md) for the method and
   limits.
 - **Claude's preserved thinking.** On Claude models with Anthropic's
