@@ -210,8 +210,11 @@ checked before a bare model ID, and neither matches a later model released under
 no matching rule, `mode` applies. For Claude on a route that enforces Anthropic's prefix check, we
 recommend `compact`
 ([Choosing a mode](https://github.com/DefendTheDisabled/intelligent-context-management/blob/main/docs/modes.md#modes)).
-When you add or upgrade a Claude model, add each of its IDs you will use to those rules, or it runs
-under `mode` instead; `acf models` lists the `provider/model` IDs OpenCode offers
+When you add or upgrade a Claude model, add to those rules every ID that can serve your requests: the
+IDs you select, aliases included, and any fallback model you configure. A request whose serving model
+has no rule uses `mode`, or an agent's own mode, which can itself be `compact`; `compact` also needs
+stored notice delivery, the default. `acf models` lists the `provider/model` IDs available where you
+run it, not which one will serve a request
 ([Per-agent and per-model settings](https://github.com/DefendTheDisabled/intelligent-context-management/blob/main/docs/configuration.md#per-agent-and-per-model-settings)).
 `disabledAgents` names subagents by the agent name defined in OpenCode's configuration; sessions run
 by a listed subagent use native compaction, and a primary session with the same agent name is still

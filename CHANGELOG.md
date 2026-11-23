@@ -17,17 +17,20 @@ descriptions and schemas, notices, injected text and refusals are unchanged from
 thresholds and checkpoint intervals can differ; without such a key, configuration applies as in 3.0.2.
 `icm-cmd version` reports 3.0.3.
 
-Field evidence for this release is 3.0.2's, from daily use. The two fixes below are qualified by their
-unit tests and by our release qualification run (A6) on the acf-opencode release tag, with Bun 1.4.4.
+Field evidence for this release is 3.0.2's, from daily use. The two fixes below are covered by their own
+tests, and the release packet is qualified by our release qualification run (A6) on the acf-opencode
+release tag, with Bun 1.4.4.
 
 - **An unknown key in an `agentOverrides` entry no longer discards the entry.** A misspelled key, or one
   from a newer ICM, at the top of an entry or inside its `thresholds` or `accumulationInterval`, made ICM
   ignore that agent's whole entry in that file: the agent lost the mode, thresholds and checkpoint
   intervals the entry set, and took those of an earlier file or the global settings. ICM now leaves out
-  only the unknown key, reports it once among the file's unknown keys in its configuration warning, as it
-  does for unknown keys elsewhere, and applies the entry's other settings. An entry with a forbidden key
-  (`__proto__`, `constructor` or `prototype`), a mode, threshold or interval of the wrong type or out of
-  range, or thresholds out of order is still ignored whole.
+  only the unknown key and applies the entry's other settings, and warns about the file's unknown keys as
+  it does for unknown keys elsewhere. The entry is still ignored whole for a forbidden key (`__proto__`,
+  `constructor` or `prototype`), a `mode` other than the four modes, a `thresholds` or
+  `accumulationInterval` that is not an object or holds a value of the wrong type or out of range, or
+  thresholds out of order. A malformed `compactThreshold` is still skipped, leaving that value inherited,
+  without discarding the entry.
 - **The packet's external-manifest verifier runs on any Bun that can run it.** `external-manifest.ts
   verify`, which checks a copied packet against its external manifest, required the Bun 1.4.4 Windows
   x64 executable, though comparing bytes does not need it, so it could not run on Linux, macOS or another
@@ -35,12 +38,18 @@ unit tests and by our release qualification run (A6) on the acf-opencode release
   1.3.14, 1.4.2 and 1.4.4 on Windows and with 1.3.14 and 1.4.4 on Linux), checks every file and binding
   as before, and reports the Bun the seal recorded (`sealedWith`), the Bun the packet was built with
   (`builtWithBun`) and the runtime that verified it (`verifiedWith`). A manifest whose seal recorded
-  another runtime is verified and reported rather than refused. On Windows, its reparse-point check uses
-  Windows PowerShell when PowerShell 7 (`pwsh`) is not installed. Sealing still runs only on the
+  another runtime is verified and reported rather than refused. It verifies bytes, not where they are
+  read from. On Windows it refuses reparse points in the packet and in its parent folders, and uses
+  Windows PowerShell for that check when PowerShell 7 (`pwsh`) is not installed. Elsewhere it refuses a
+  symbolic link inside the packet or as its root, but does not check the parent folders for links or
+  the packet for mount points: verify the packet through a path you trust, and read its pass as
+  verified bytes, not as a guarantee about where they are stored. Sealing still runs only on the
   maintainers' pinned Bun 1.4.4 executable: an official packet's receipt records it as evidence of the
   release's qualification, not as a requirement for installing, running or verifying a packet.
-- **Documentation: new Claude models and `compact`.** When you add or upgrade a Claude model, add each of
-  its IDs you use to your `compact` rules; a model ID with no rule runs under `mode` instead
+- **Documentation: Claude models and `compact`.** When you add or upgrade a Claude model, add to your
+  `compact` rules every ID that can serve your requests: the IDs you select, aliases included, and any
+  fallback model you configure. `acf models` lists the IDs available, not which one will serve a request.
+  A request whose serving ID has no rule uses the agent's or the global mode
   ([docs/configuration.md](docs/configuration.md#per-agent-and-per-model-settings), INSTALL.md step 5).
 
 ## [3.0.2] — not published on its own

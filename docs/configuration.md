@@ -170,12 +170,16 @@ enrolled them. `auto` resolves to optimize or cyclic by the current model's cont
 enforce Anthropic's
 [prefix check](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks),
 an edit to earlier context invalidates the preserved thinking after it, and `compact` makes such edits
-at fewer points ([Choosing a mode](modes.md#modes)). A model ID with no rule falls back to the agent's
-or the global `mode`, for example `optimize` under `auto` for a large window, so a new Claude model
-runs outside `compact` until you add it. Add each ID you will select for it: its `provider/model` ID,
-and an alias's too if you use one. `acf models` lists the `provider/model` IDs OpenCode offers,
-which are the IDs `modelModes` keys match; a session uses the one you pick in OpenCode or name in an
-agent's `model` setting.
+at fewer points ([Choosing a mode](modes.md#modes)). ICM matches `modelModes` against the model that
+serves each request, so cover every ID that can serve yours: each `provider/model` ID you select in
+OpenCode or name in an agent's `model` setting, an alias as well as the full ID if you use both, and any
+fallback model you configure, such as a content-filter fallback in acf-opencode, which serves requests
+under its own ID. A request whose serving ID has no rule uses the agent's or the global `mode`. That
+can itself be `compact`; otherwise the new model runs outside `compact`, for example in `optimize` under
+`auto` for a large window. `compact` also needs stored notice delivery, the default: under request-only
+delivery it runs as `optimize` ([Notices](#notices)). `acf models` lists the `provider/model` IDs
+available where you run it, in the form `modelModes` keys use; it does not show which model will serve
+a given request.
 
 ```jsonc
 {
