@@ -171,11 +171,12 @@ enforce Anthropic's
 [prefix check](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks),
 an edit to earlier context invalidates the preserved thinking after it, and `compact` makes such edits
 at fewer points ([Choosing a mode](modes.md#modes)). ICM matches `modelModes` against the model that
-serves each request, so cover every ID that can serve yours: each `provider/model` ID you select in
-OpenCode or name in an agent's `model` setting, an alias as well as the full ID if you use both, and any
-fallback model you configure, such as a content-filter fallback in acf-opencode, which serves requests
-under its own ID. A request whose serving ID has no rule uses the agent's or the global `mode`. That
-can itself be `compact`; otherwise the new model runs outside `compact`, for example in `optimize` under
+serves each request, so cover every ID that can serve the requests you want kept in `compact`: each
+`provider/model` ID you select in OpenCode or name in an agent's `model` setting, an alias as well as the
+full ID if you use both, and any fallback model that also enforces the prefix check, such as a
+content-filter fallback in acf-opencode on such a route, which serves requests under its own ID. A request whose serving
+ID has no rule uses the agent's own mode if it has one, and otherwise the global `mode`. Either can
+itself be `compact`; otherwise the new model runs outside `compact`, for example in `optimize` under
 `auto` for a large window. `compact` also needs stored notice delivery, the default: under request-only
 delivery it runs as `optimize` ([Notices](#notices)). `acf models` lists the `provider/model` IDs
 available where you run it, in the form `modelModes` keys use; it does not show which model will serve

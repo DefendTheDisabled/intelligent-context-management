@@ -18,18 +18,19 @@ thresholds and checkpoint intervals can differ; without such a key, configuratio
 `icm-cmd version` reports 3.0.3.
 
 Field evidence for this release is 3.0.2's, from daily use. The two fixes below are covered by their own
-tests, and the release packet is qualified by our release qualification run (A6) on the acf-opencode
-release tag, with Bun 1.4.4.
+tests, and the release is published only after its packet passes our release qualification run (A6) on
+the acf-opencode release tag, with Bun 1.4.4.
 
 - **An unknown key in an `agentOverrides` entry no longer discards the entry.** A misspelled key, or one
   from a newer ICM, at the top of an entry or inside its `thresholds` or `accumulationInterval`, made ICM
   ignore that agent's whole entry in that file: the agent lost the mode, thresholds and checkpoint
   intervals the entry set, and took those of an earlier file or the global settings. ICM now leaves out
   only the unknown key and applies the entry's other settings, and warns about the file's unknown keys as
-  it does for unknown keys elsewhere. The entry is still ignored whole for a forbidden key (`__proto__`,
-  `constructor` or `prototype`), a `mode` other than the four modes, a `thresholds` or
-  `accumulationInterval` that is not an object or holds a value of the wrong type or out of range, or
-  thresholds out of order. A malformed `compactThreshold` is still skipped, leaving that value inherited,
+  it does for unknown keys elsewhere; an unknown key is left out whatever its value. The entry is still
+  ignored whole for a forbidden key (`__proto__`, `constructor` or `prototype`) in the entry or in its
+  `thresholds` or `accumulationInterval`, a `mode` other than the four modes, a `thresholds` or
+  `accumulationInterval` that is not an object, a recognized threshold or interval with a value of the
+  wrong type or out of range, or thresholds out of order. A malformed `compactThreshold` is still skipped, leaving that value inherited,
   without discarding the entry.
 - **The packet's external-manifest verifier runs on any Bun that can run it.** `external-manifest.ts
   verify`, which checks a copied packet against its external manifest, required the Bun 1.4.4 Windows
@@ -46,10 +47,11 @@ release tag, with Bun 1.4.4.
   verified bytes, not as a guarantee about where they are stored. Sealing still runs only on the
   maintainers' pinned Bun 1.4.4 executable: an official packet's receipt records it as evidence of the
   release's qualification, not as a requirement for installing, running or verifying a packet.
-- **Documentation: Claude models and `compact`.** When you add or upgrade a Claude model, add to your
-  `compact` rules every ID that can serve your requests: the IDs you select, aliases included, and any
-  fallback model you configure. `acf models` lists the IDs available, not which one will serve a request.
-  A request whose serving ID has no rule uses the agent's or the global mode
+- **Documentation: Claude models and `compact`.** When you add or upgrade a Claude model you want in
+  `compact`, add a rule for every ID that can serve those requests: the IDs you select, the aliases you
+  use, and any fallback model that also enforces Anthropic's prefix check. `acf models` lists the IDs
+  available, not which one will serve a request. A request whose serving ID has no rule uses the agent's
+  own mode if it has one, and otherwise the global mode
   ([docs/configuration.md](docs/configuration.md#per-agent-and-per-model-settings), INSTALL.md step 5).
 
 ## [3.0.2] — not published on its own
