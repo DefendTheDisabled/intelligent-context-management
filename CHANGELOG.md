@@ -8,7 +8,7 @@ development session.
 
 ---
 
-## [3.0.3] — not yet released
+## [3.0.3] — 2026-11-25
 
 The first public release of ICM 3.x. It carries the changes of 3.0.0, 3.0.1 and 3.0.2, which were not
 published on their own, and fixes two checks that refused valid use. The templates of its prompts, tool
