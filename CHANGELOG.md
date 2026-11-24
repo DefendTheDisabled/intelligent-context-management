@@ -8,12 +8,12 @@ development session.
 
 ---
 
-## [Unreleased] — ICM 3.x
+## [3.1.0-trial.1] — trial build, not released
 
-A display change for earlier applied `compress` calls (CP-ctx-088). The templates of ICM's prompts, tool
-descriptions and schemas, notices, injected text and refusals are unchanged from 3.0.3's; what changes is how an
-applied `compress` call appears in later model requests. `icm-cmd version` reports 3.0.3 until this release is
-numbered.
+A display change for earlier applied `compress` calls (CP-ctx-088), built for a field trial in our own use. The
+templates of ICM's prompts, tool descriptions and schemas, notices, injected text and refusals are unchanged from
+3.0.3's; what changes is how an applied `compress` call appears in later model requests. `icm-cmd version`
+reports 3.1.0-trial.1.
 
 - **Applied compress calls show `applied_as`, not text in `content.summary`.** A qualifying applied `compress`
   call shows its input without `content.summary`, with `"applied_as": "bN"` as its last key naming the block it
