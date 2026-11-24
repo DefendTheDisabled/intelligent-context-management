@@ -816,13 +816,13 @@ describe("CP-ctx-079 C4 — confined daily-leaf races", () => {
 describe("CP-ctx-079 C5 — truthful recorded status and reader", () => {
     for (const [pin, overlay, producer, env] of [
         [
-            "a69608d2a80152a20810079a74a2218d81dd64d6",
+            "2ab6de287b8058f023650cec78d3aa645794c433",
             "cp054-source-overlay.mjs",
             "cp054-v6-producer.ts",
             { CP054_TEST_OVERLAY: "v6" },
         ],
         [
-            "aa4b993957c07a62a20b4212595a21808f4e6a87",
+            "030fa7de2529e108c8616af1754a028efb0f9d64",
             "cp058-bound-v6-overlay.mjs",
             "cp058-bound-v6-producer.ts",
             { CP058_BOUND_V6_OVERLAY: "1" },

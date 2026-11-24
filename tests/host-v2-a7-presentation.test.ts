@@ -319,7 +319,7 @@ async function ordinaryRegion(t: Fixture, text: string, immutable: boolean, call
         commit: { kind: "tool-call", messageId: id("execute"), partId: `${id("execute")}#0`, callId: "call_execute" } } as any)
     const gitRoot = process.env.ICM_V1_ORACLE_GIT_ROOT || fileURLToPath(new URL("../", import.meta.url))
     const compile = immutable ? compileRecordChange : sourceFunctions(execFileSync("git",
-        ["show", "8d1c9475:lib/host/v2/records/compile.ts"], { cwd: gitRoot, encoding: "utf8" }),
+        ["show", "81fe8981:lib/host/v2/records/compile.ts"], { cwd: gitRoot, encoding: "utf8" }),
     ["identity", "authorIdentity", "linkUnit", "compileRecordChange"], {
         exports: {}, stableCanonicalJson, buildRawMessageIndex, validateOutputAuthorityCandidateGraph,
         randomUUID, isSummaryCompaction, classifyAsyncCallbacks, asyncRegionKey, ICM_RECORD_META_VERSION: 2,
@@ -495,7 +495,7 @@ test(`R89 no-WH ordinary region fork: ${immutable ? "immutable coordinate" : "co
 })
 
 async function earlierM2Region(t: Fixture): Promise<CoreRecord> {
-    const pin = "1d766b07887be61eca5b7f3e73bca2da93d4ce84"
+    const pin = "024114b6f69d6c1a1c9b1b256ed57e958417c836"
     const gitRoot = process.env.ICM_V1_ORACLE_GIT_ROOT || fileURLToPath(new URL("../", import.meta.url))
     const source = execFileSync("git", ["show", `${pin}:lib/host/v2/floor.ts`], { cwd: gitRoot, encoding: "utf8" })
     const producer = sourceFunctions(source, ["cloneView", "suffixOf", "unlabel", "replaceIn", "replacement"], {

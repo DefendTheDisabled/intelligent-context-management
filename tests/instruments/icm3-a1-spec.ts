@@ -121,7 +121,7 @@ export function basicSpec(
 
 /** Policy and host correspondences are runner obligations, not computed expected values. */
 export const bindings = {
-    v1: "92e6c4f4528ee08ebfd58f9c5d9dd90db4ef6d8e",
+    v1: "8881b757daf91247a065de2bf4f61535c7893c4b",
     v1Host: "9d75c7495e",
     converter: "56e72bb8c8",
     stepProtection: 0,
@@ -139,7 +139,7 @@ export const bindings = {
         "Native-window selection/placement and Core kept-text selection are contract-only; the pinned v2 converter formats their independently selected inputs.",
 } as const
 
-const INPUT_PIN = "9776782bfd8b5db9e8aa3e5f8e469d88faa93a34"
+const INPUT_PIN = "b4d32ba57533f7199adafdb9a931022b9ca6a148"
 const INPUT_REPO =
     process.env.ICM_V1_ORACLE_GIT_ROOT ?? fileURLToPath(new URL("../..", import.meta.url))
 

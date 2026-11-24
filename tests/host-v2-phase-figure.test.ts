@@ -15,13 +15,13 @@ test(
         const canonical = v1PhaseOracle()
         // Opt-in cross-check only, not a runtime dependency of the v2 package. Refuse
         // a changed transitive ICM source graph, not only a changed entry module.
-        const clean = execFileSync("git", ["diff", "92e6c4f", "--", "lib"], {
+        const clean = execFileSync("git", ["diff", "8881b75", "--", "lib"], {
             cwd: canonical,
             encoding: "utf8",
         })
         assert.equal(clean, "", "external v1 source graph differs from the pinned oracle")
         // The authority is the external pinned source, not a duplicate moved inside this tree.
-        const blob = execFileSync("git", ["rev-parse", "92e6c4f:lib/messages/sync.ts"], {
+        const blob = execFileSync("git", ["rev-parse", "8881b75:lib/messages/sync.ts"], {
             cwd: canonical,
             encoding: "utf8",
         }).trim()

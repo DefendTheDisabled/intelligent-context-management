@@ -35,7 +35,7 @@ import {
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..")
 const OUTPUT = join(ROOT, "tests/fixtures/icm3-a1.json")
-const BASE = "797aa2af4ab2852eba9da02531a79adfffa46e5d"
+const BASE = "8ab416e66fada228b09b50621317e617b07e08c5"
 const C0 = JSON.parse(readFileSync(join(ROOT, "c0-pin.json"), "utf8")).commit as string
 type Step = Record<string, any> & { op: string }
 export type A1Export = {

@@ -10,180 +10,180 @@
     },
     "pins": [
         {
-            "commit": "92e6c4f4528ee08ebfd58f9c5d9dd90db4ef6d8e",
+            "commit": "8881b757daf91247a065de2bf4f61535c7893c4b",
             "use": "ICM 2.x (v1) reference: the pinned v1 oracle, the v1 generator's newest pin and the A1 parity spec",
             "sites": {
-                "tests/v1-phase-oracle.ts": ["92e6c4f4528ee08ebfd58f9c5d9dd90db4ef6d8e"],
-                "tests/README.md": ["92e6c4f4528ee08ebfd58f9c5d9dd90db4ef6d8e"],
-                "tests/host-v2-phase-figure.test.ts": ["92e6c4f"],
-                "tests/host-v2-records.test.ts": ["92e6c4f"],
-                "tests/host-v2-a3-v1.ts": ["92e6c4f4528ee08ebfd58f9c5d9dd90db4ef6d8e"],
-                "tests/host-v2-activation.test.ts": ["92e6c4f4528ee08ebfd58f9c5d9dd90db4ef6d8e"],
-                "tests/host-v2-nec-sweep.test.ts": ["92e6c4f4528ee08ebfd58f9c5d9dd90db4ef6d8e"],
-                "tests/host-v2-qat-notes.test.ts": ["92e6c4f4528ee08ebfd58f9c5d9dd90db4ef6d8e"],
-                "tests/instruments/icm3-pinned-v1.ts": ["92e6c4f4528ee08ebfd58f9c5d9dd90db4ef6d8e"],
-                "tests/instruments/icm3-a1-v1.ts": ["92e6c4f4528ee08ebfd58f9c5d9dd90db4ef6d8e"],
-                "tests/instruments/icm3-a1-spec.ts": ["92e6c4f4528ee08ebfd58f9c5d9dd90db4ef6d8e"],
-                "tests/fixtures/icm3-a1.json": ["92e6c4f4528ee08ebfd58f9c5d9dd90db4ef6d8e"],
-                "tests/fixtures/v1-import/generate-v1.ts": ["92e6c4f4528ee08ebfd58f9c5d9dd90db4ef6d8e"],
-                "tests/fixtures/v1-import/**/*.json": ["92e6c4f4528ee08ebfd58f9c5d9dd90db4ef6d8e"],
-                "scripts/m1f-summary-representability.mjs": ["92e6c4f4528ee08ebfd58f9c5d9dd90db4ef6d8e"]
+                "tests/v1-phase-oracle.ts": ["8881b757daf91247a065de2bf4f61535c7893c4b"],
+                "tests/README.md": ["8881b757daf91247a065de2bf4f61535c7893c4b"],
+                "tests/host-v2-phase-figure.test.ts": ["8881b75"],
+                "tests/host-v2-records.test.ts": ["8881b75"],
+                "tests/host-v2-a3-v1.ts": ["8881b757daf91247a065de2bf4f61535c7893c4b"],
+                "tests/host-v2-activation.test.ts": ["8881b757daf91247a065de2bf4f61535c7893c4b"],
+                "tests/host-v2-nec-sweep.test.ts": ["8881b757daf91247a065de2bf4f61535c7893c4b"],
+                "tests/host-v2-qat-notes.test.ts": ["8881b757daf91247a065de2bf4f61535c7893c4b"],
+                "tests/instruments/icm3-pinned-v1.ts": ["8881b757daf91247a065de2bf4f61535c7893c4b"],
+                "tests/instruments/icm3-a1-v1.ts": ["8881b757daf91247a065de2bf4f61535c7893c4b"],
+                "tests/instruments/icm3-a1-spec.ts": ["8881b757daf91247a065de2bf4f61535c7893c4b"],
+                "tests/fixtures/icm3-a1.json": ["8881b757daf91247a065de2bf4f61535c7893c4b"],
+                "tests/fixtures/v1-import/generate-v1.ts": ["8881b757daf91247a065de2bf4f61535c7893c4b"],
+                "tests/fixtures/v1-import/**/*.json": ["8881b757daf91247a065de2bf4f61535c7893c4b"],
+                "scripts/m1f-summary-representability.mjs": ["8881b757daf91247a065de2bf4f61535c7893c4b"]
             }
         },
         {
-            "commit": "7e205dda270af24d618387d0dc4a01bf8f492ee3",
+            "commit": "94626833d7fb41a5ec0d83e8f1ff194618033747",
             "use": "v1 execute-management text compared by the epoch-observation test",
             "sites": {
-                "tests/host-v2-epoch-observation.test.ts": ["7e205dda"]
+                "tests/host-v2-epoch-observation.test.ts": ["94626833"]
             }
         },
         {
-            "commit": "d2d3d1334ca2cfa86923950e2085732c90e0cb5d",
+            "commit": "5d9cbe07274511759881372f6f05069194e3a3c8",
             "use": "v1 generator pin (oldest v7 sidecar build)",
             "sites": {
-                "tests/fixtures/v1-import/generate-v1.ts": ["d2d3d1334ca2cfa86923950e2085732c90e0cb5d"],
-                "tests/fixtures/v1-import/**/*.json": ["d2d3d1334ca2cfa86923950e2085732c90e0cb5d"]
+                "tests/fixtures/v1-import/generate-v1.ts": ["5d9cbe07274511759881372f6f05069194e3a3c8"],
+                "tests/fixtures/v1-import/**/*.json": ["5d9cbe07274511759881372f6f05069194e3a3c8"]
             }
         },
         {
-            "commit": "54e39f494f2f6b59ce1933a9db2274dd296e62db",
+            "commit": "11ad92c95866c8817df79b636e473fac5d819e48",
             "use": "v1 generator pin (middle v7 sidecar build)",
             "sites": {
-                "tests/fixtures/v1-import/generate-v1.ts": ["54e39f494f2f6b59ce1933a9db2274dd296e62db"],
-                "tests/fixtures/v1-import/**/*.json": ["54e39f494f2f6b59ce1933a9db2274dd296e62db"]
+                "tests/fixtures/v1-import/generate-v1.ts": ["11ad92c95866c8817df79b636e473fac5d819e48"],
+                "tests/fixtures/v1-import/**/*.json": ["11ad92c95866c8817df79b636e473fac5d819e48"]
             }
         },
         {
-            "commit": "f864e26c4ef984e808eb0d48c7ca5152a4076bbb",
+            "commit": "b042c0958a7cd03abd37e3dc7ac033c75a25e0dc",
             "use": "v1 generator pin (v3 sidecar build)",
             "sites": {
-                "tests/fixtures/v1-import/generate-v1.ts": ["f864e26c4ef984e808eb0d48c7ca5152a4076bbb"],
-                "tests/fixtures/v1-import/**/*.json": ["f864e26c4ef984e808eb0d48c7ca5152a4076bbb"]
+                "tests/fixtures/v1-import/generate-v1.ts": ["b042c0958a7cd03abd37e3dc7ac033c75a25e0dc"],
+                "tests/fixtures/v1-import/**/*.json": ["b042c0958a7cd03abd37e3dc7ac033c75a25e0dc"]
             }
         },
         {
-            "commit": "a69608d2a80152a20810079a74a2218d81dd64d6",
+            "commit": "2ab6de287b8058f023650cec78d3aa645794c433",
             "use": "v6 sidecar build: v1 generator pin, CP-054 source overlay and the module-edge audit baseline",
             "sites": {
-                "tests/fixtures/v1-import/generate-v1.ts": ["a69608d2a80152a20810079a74a2218d81dd64d6"],
-                "tests/cp054-source-overlay.mjs": ["a69608d2a80152a20810079a74a2218d81dd64d6"],
-                "tests/cp079-log-maintenance.test.ts": ["a69608d2a80152a20810079a74a2218d81dd64d6"],
-                "scripts/audit-module-edges.mjs": ["a69608d2a80152a20810079a74a2218d81dd64d6"]
+                "tests/fixtures/v1-import/generate-v1.ts": ["2ab6de287b8058f023650cec78d3aa645794c433"],
+                "tests/cp054-source-overlay.mjs": ["2ab6de287b8058f023650cec78d3aa645794c433"],
+                "tests/cp079-log-maintenance.test.ts": ["2ab6de287b8058f023650cec78d3aa645794c433"],
+                "scripts/audit-module-edges.mjs": ["2ab6de287b8058f023650cec78d3aa645794c433"]
             }
         },
         {
-            "commit": "aa4b993957c07a62a20b4212595a21808f4e6a87",
+            "commit": "030fa7de2529e108c8616af1754a028efb0f9d64",
             "use": "bound-v6 build loaded by the CP-058 L6c overlay",
             "sites": {
-                "tests/cp058-bound-v6-overlay.mjs": ["aa4b993957c07a62a20b4212595a21808f4e6a87"],
-                "tests/cp058-l6c-bound-domain.test.ts": ["aa4b993957c07a62a20b4212595a21808f4e6a87"],
-                "tests/cp079-log-maintenance.test.ts": ["aa4b993957c07a62a20b4212595a21808f4e6a87"]
+                "tests/cp058-bound-v6-overlay.mjs": ["030fa7de2529e108c8616af1754a028efb0f9d64"],
+                "tests/cp058-l6c-bound-domain.test.ts": ["030fa7de2529e108c8616af1754a028efb0f9d64"],
+                "tests/cp079-log-maintenance.test.ts": ["030fa7de2529e108c8616af1754a028efb0f9d64"]
             }
         },
         {
-            "commit": "54a33bc501432fd05e9ce9aa59f51a9639a79545",
+            "commit": "7b563afb34ee7ee72b36db5b5660e4ebece1432c",
             "use": "pre-L2 reader and writer loaded by the persisted-population tests",
             "sites": {
-                "tests/cp058-persisted-populations.test.ts": ["54a33bc501432fd05e9ce9aa59f51a9639a79545"]
+                "tests/cp058-persisted-populations.test.ts": ["7b563afb34ee7ee72b36db5b5660e4ebece1432c"]
             }
         },
         {
-            "commit": "01ed4385f3eb8fcfff526ac47222b5fbfe06c85d",
+            "commit": "c8c06249c468a184526f46057a81668be6a5ebd8",
             "use": "first rollback reader loaded by the persisted-population tests",
             "sites": {
-                "tests/cp058-persisted-populations.test.ts": ["01ed4385f3eb8fcfff526ac47222b5fbfe06c85d"]
+                "tests/cp058-persisted-populations.test.ts": ["c8c06249c468a184526f46057a81668be6a5ebd8"]
             }
         },
         {
-            "commit": "b2cd574f0cb5b2a21f34dc8d3ae933708dc621d3",
+            "commit": "5dd75414cd3183f9d6aa0baf0d64e98c2de41092",
             "use": "second rollback reader, and the CP-066 prompt-contract base",
             "sites": {
-                "tests/cp058-persisted-populations.test.ts": ["b2cd574f0cb5b2a21f34dc8d3ae933708dc621d3"],
-                "tests/cp066-prompt-contract.test.ts": ["b2cd574f0cb5b2a21f34dc8d3ae933708dc621d3"]
+                "tests/cp058-persisted-populations.test.ts": ["5dd75414cd3183f9d6aa0baf0d64e98c2de41092"],
+                "tests/cp066-prompt-contract.test.ts": ["5dd75414cd3183f9d6aa0baf0d64e98c2de41092"]
             }
         },
         {
-            "commit": "9acf6b142dd4f7a7b34fdcd0b9045fa8d272e7c6",
+            "commit": "61aa993a1b64495e68df2d43254431864b3dd2c6",
             "use": "CP-070 prompt-contract base; also named in the changelog",
-            "sites": { "tests/cp070-prompt-contract.test.ts": ["9acf6b1"], "CHANGELOG.md": ["9acf6b1"] }
+            "sites": { "tests/cp070-prompt-contract.test.ts": ["61aa993"], "CHANGELOG.md": ["61aa993"] }
         },
         {
-            "commit": "26308a64412395ad1c261d46c025a14c7a6c997e",
+            "commit": "5c87dc50cc8a2b35298948b940fd1d9ecc9b13cd",
             "use": "changelog reference: GPT-successor overflow routing",
-            "sites": { "CHANGELOG.md": ["26308a6"] }
+            "sites": { "CHANGELOG.md": ["5c87dc5"] }
         },
         {
-            "commit": "58f85ece8ac0f932f041564640f59bff8bfc80fd",
+            "commit": "264967ea5cfa3ce60eed78d4aafb019db35e221c",
             "use": "changelog reference: subagent support, phase 1",
-            "sites": { "CHANGELOG.md": ["58f85ec"] }
+            "sites": { "CHANGELOG.md": ["264967e"] }
         },
         {
-            "commit": "be683b27231b3b98c9229f55ae4fd37963a64283",
+            "commit": "a7305128ed4f4f9b2dfaeaea8590d8215acc20ff",
             "use": "changelog reference: subagent support, validation fixes",
-            "sites": { "CHANGELOG.md": ["be683b2"] }
+            "sites": { "CHANGELOG.md": ["a730512"] }
         },
         {
-            "commit": "6656526f7a823662035f30371cb8e8a949fcf632",
+            "commit": "bb9d6cb2990773d90e1ebe0706dbdcd16b8118e2",
             "use": "changelog reference: sunset counter change",
-            "sites": { "CHANGELOG.md": ["6656526"] }
+            "sites": { "CHANGELOG.md": ["bb9d6cb"] }
         },
         {
-            "commit": "2f53cbffa82a5df4aec7b4e117528c881393b02d",
+            "commit": "b229ccacb0202f44589ba30c51c55170f339fa1d",
             "use": "CP-073 retirement base",
-            "sites": { "tests/cp073-retirement.test.ts": ["2f53cbf"] }
+            "sites": { "tests/cp073-retirement.test.ts": ["b229cca"] }
         },
         {
-            "commit": "87688caf3ced4c88130a82fed00659fe36de846a",
+            "commit": "c2cfa132acaf54c21d9b3e34b04b78a60bb92fc2",
             "use": "CP-077 applied-call placeholder base",
-            "sites": { "tests/cp077-applied-call-placeholders.test.ts": ["87688ca"] }
+            "sites": { "tests/cp077-applied-call-placeholders.test.ts": ["c2cfa13"] }
         },
         {
-            "commit": "8b5a11ae2e3e99ee34881f752d5292b2a70a6b9f",
+            "commit": "29f09c532261e5a213cd378ebb53eae2e75f2637",
             "use": "CP-077 applied-call placeholder 'before' source",
-            "sites": { "tests/cp077-applied-call-placeholders.test.ts": ["8b5a11ae"] }
+            "sites": { "tests/cp077-applied-call-placeholders.test.ts": ["29f09c53"] }
         },
         {
-            "commit": "e1f8797754b2cfbd13ac1fc4f95f41691e112c66",
+            "commit": "b5101addd15b2fad83eec2edb04ba03bb8270271",
             "use": "pre-Part-C build read by the ordinary-body integration test",
-            "sites": { "tests/ordinary-body-integration.test.ts": ["e1f8797754b2cfbd13ac1fc4f95f41691e112c66"] }
+            "sites": { "tests/ordinary-body-integration.test.ts": ["b5101addd15b2fad83eec2edb04ba03bb8270271"] }
         },
         {
-            "commit": "6a50df99d23f843ab499d403caed148a4059e953",
+            "commit": "81d9a175697e8db4c2eef5a8869344ae49027408",
             "use": "prompt-optimization contract base",
-            "sites": { "tests/prompt-optimization-contract.test.ts": ["6a50df99d23f843ab499d403caed148a4059e953"] }
+            "sites": { "tests/prompt-optimization-contract.test.ts": ["81d9a175697e8db4c2eef5a8869344ae49027408"] }
         },
         {
-            "commit": "8d1c94752fe2c2844c576f46bbb86f60ec65ac46",
+            "commit": "81fe89819f9eea87b438768c2fab4395b3720ef2",
             "use": "records compiler source compared by the A7 presentation test",
-            "sites": { "tests/host-v2-a7-presentation.test.ts": ["8d1c9475"] }
+            "sites": { "tests/host-v2-a7-presentation.test.ts": ["81fe8981"] }
         },
         {
-            "commit": "1d766b07887be61eca5b7f3e73bca2da93d4ce84",
+            "commit": "024114b6f69d6c1a1c9b1b256ed57e958417c836",
             "use": "floor source compared by the A7 presentation test",
-            "sites": { "tests/host-v2-a7-presentation.test.ts": ["1d766b07887be61eca5b7f3e73bca2da93d4ce84"] }
+            "sites": { "tests/host-v2-a7-presentation.test.ts": ["024114b6f69d6c1a1c9b1b256ed57e958417c836"] }
         },
         {
-            "commit": "567cc26ab6d31a005124792dfcc92aab2f96b135",
+            "commit": "14f5f12d24447ffc9eff17a1f9dc37c16a95b17f",
             "use": "phase-B host fixture read by the held-projection test",
-            "sites": { "tests/host-v2-held-projection.test.ts": ["567cc26a"] }
+            "sites": { "tests/host-v2-held-projection.test.ts": ["14f5f12d"] }
         },
         {
-            "commit": "af42d1ea2f5d80a80f3c2da7ce7c363d6da24aa2",
+            "commit": "d0292231cdef432120251edfae1b7b3ae3059b71",
             "use": "system prompt base for the instruction-refresh test",
-            "sites": { "tests/host-v2-instruction-refresh.test.ts": ["af42d1ea"] }
+            "sites": { "tests/host-v2-instruction-refresh.test.ts": ["d0292231"] }
         },
         {
-            "commit": "797aa2af4ab2852eba9da02531a79adfffa46e5d",
+            "commit": "8ab416e66fada228b09b50621317e617b07e08c5",
             "use": "A1 packet source commit: the export's base and the packet's recorded source",
             "sites": {
-                "tests/instruments/icm3-a1-export.ts": ["797aa2af4ab2852eba9da02531a79adfffa46e5d"],
-                "tests/fixtures/icm3-a1.json": ["797aa2af4ab2852eba9da02531a79adfffa46e5d"]
+                "tests/instruments/icm3-a1-export.ts": ["8ab416e66fada228b09b50621317e617b07e08c5"],
+                "tests/fixtures/icm3-a1.json": ["8ab416e66fada228b09b50621317e617b07e08c5"]
             }
         },
         {
-            "commit": "9776782bfd8b5db9e8aa3e5f8e469d88faa93a34",
+            "commit": "b4d32ba57533f7199adafdb9a931022b9ca6a148",
             "use": "A1 frozen input packet",
-            "sites": { "tests/instruments/icm3-a1-spec.ts": ["9776782bfd8b5db9e8aa3e5f8e469d88faa93a34"] }
+            "sites": { "tests/instruments/icm3-a1-spec.ts": ["b4d32ba57533f7199adafdb9a931022b9ca6a148"] }
         }
     ]
 }

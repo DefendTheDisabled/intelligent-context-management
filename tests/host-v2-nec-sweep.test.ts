@@ -13,7 +13,7 @@ import { CorePreInstallRefusal } from "../lib/host/v2/records/errors"
 import { decodeIcmV2State } from "../lib/host/v2/state"
 import { v1OracleSkip, v1PhaseOracle } from "./v1-phase-oracle"
 
-const V1_PIN = "92e6c4f4528ee08ebfd58f9c5d9dd90db4ef6d8e"
+const V1_PIN = "8881b757daf91247a065de2bf4f61535c7893c4b"
 // v1's decline text is an immutable blob at V1_PIN, read from this repository's own history; only
 // v1Session runs v1 code, and it needs the oracle checkout.
 const REPO = fileURLToPath(new URL("..", import.meta.url))

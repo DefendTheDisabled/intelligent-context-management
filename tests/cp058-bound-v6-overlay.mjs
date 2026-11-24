@@ -31,7 +31,7 @@ import ts from "typescript"
 import { GENERATOR, generatorDrift } from "./generator-pin.mjs"
 
 /** L5's landed tip — the last commit before L6a/L6b removed the twin and moved the bound domain. */
-const version = "aa4b993957c07a62a20b4212595a21808f4e6a87"
+const version = "030fa7de2529e108c8616af1754a028efb0f9d64"
 const root = fileURLToPath(new URL("../", import.meta.url))
 
 if (process.env.CP058_BOUND_V6_OVERLAY !== "1") {

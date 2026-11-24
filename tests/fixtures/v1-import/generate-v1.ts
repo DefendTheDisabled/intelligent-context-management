@@ -30,12 +30,12 @@ export const FORMAT = "icm.v1-import-fixture/1"
 
 /** The census's v7 writer shapes (CENSUS.md), plus the historical v3 writer S3/S3b start from. */
 export const PINS = {
-    d2d3d133: "d2d3d1334ca2cfa86923950e2085732c90e0cb5d",
-    "54e39f49": "54e39f494f2f6b59ce1933a9db2274dd296e62db",
-    "92e6c4f4": "92e6c4f4528ee08ebfd58f9c5d9dd90db4ef6d8e",
-    f864e26c: "f864e26c4ef984e808eb0d48c7ca5152a4076bbb",
+    d2d3d133: "5d9cbe07274511759881372f6f05069194e3a3c8",
+    "54e39f49": "11ad92c95866c8817df79b636e473fac5d819e48",
+    "92e6c4f4": "8881b757daf91247a065de2bf4f61535c7893c4b",
+    f864e26c: "b042c0958a7cd03abd37e3dc7ac033c75a25e0dc",
     /** The pinned v6 producer cp054-source-overlay.mjs runs (CP-ctx-054, the day of the v7 cutover). */
-    a69608d2: "a69608d2a80152a20810079a74a2218d81dd64d6",
+    a69608d2: "2ab6de287b8058f023650cec78d3aa645794c433",
 } as const
 export type Pin8 = keyof typeof PINS
 export const V7_PINS: Pin8[] = ["d2d3d133", "54e39f49", "92e6c4f4"]

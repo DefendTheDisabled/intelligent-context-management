@@ -19,7 +19,7 @@ import { execFileSync } from "node:child_process"
 import { realpathSync } from "node:fs"
 import { resolve } from "node:path"
 
-export const V1_ORACLE_PIN = "92e6c4f4528ee08ebfd58f9c5d9dd90db4ef6d8e"
+export const V1_ORACLE_PIN = "8881b757daf91247a065de2bf4f61535c7893c4b"
 
 export const V1_ORACLE_REQUIRED =
     `set ICM_V1_PHASE_ORACLE to an untouched v1 checkout at ${V1_ORACLE_PIN} ` +

@@ -278,7 +278,7 @@ describe("CP-ctx-073: current prompt contract independently of historical invers
             const source = read(file)
             assert.match(source.split("\n")[0], file.endsWith("system.md") ? CP080_PROVENANCE : CP073_PROVENANCE)
             const current = payload(source)
-            const base = spawnSync("git", ["show", `2f53cbf:${file}`], {
+            const base = spawnSync("git", ["show", `b229cca:${file}`], {
                 cwd: ROOT,
                 encoding: "utf8",
             })

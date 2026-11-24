@@ -1,7 +1,7 @@
 {
   "format": "icm.v1-import-fixture/1",
   "scenario": "child",
-  "pin": "92e6c4f4528ee08ebfd58f9c5d9dd90db4ef6d8e",
+  "pin": "8881b757daf91247a065de2bf4f61535c7893c4b",
   "persistedVersion": 7,
   "generator": "tests/fixtures/v1-import/generate-v1.ts",
   "session": {

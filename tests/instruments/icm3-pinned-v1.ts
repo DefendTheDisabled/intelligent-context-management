@@ -9,7 +9,7 @@ import { createCompressTool } from "../../lib/tools/compress"
 import { bindPreparedQueue } from "../../lib/state/bind"
 import { applyManagement } from "../../lib/messages/apply-management"
 
-export const V1_PIN = "92e6c4f4528ee08ebfd58f9c5d9dd90db4ef6d8e"
+export const V1_PIN = "8881b757daf91247a065de2bf4f61535c7893c4b"
 export type PinnedV1Engine = Record<string, any>
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..")
 // The controls copy has no Git metadata. Only immutable blob reads use its

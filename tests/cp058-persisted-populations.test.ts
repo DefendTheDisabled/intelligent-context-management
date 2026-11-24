@@ -48,7 +48,7 @@ import type { WithParts } from "../lib/state/types.js"
 const ROOT = fileURLToPath(new URL("..", import.meta.url))
 
 /** The branch base: the last commit before L2b moved selection. */
-const PRE_L2_COMMIT = "54a33bc501432fd05e9ce9aa59f51a9639a79545"
+const PRE_L2_COMMIT = "7b563afb34ee7ee72b36db5b5660e4ebece1432c"
 
 const IDENTITY = {
     providerId: "anthropic",
@@ -995,8 +995,8 @@ describe("CP-ctx-058 L6c — §5.6 populations, real writers and real readers", 
  */
 describe("CP-ctx-068 T22 - rollback readers admit a modern sidecar carrying anchor and hold", () => {
     const ROLLBACK_READERS = [
-        "01ed4385f3eb8fcfff526ac47222b5fbfe06c85d",
-        "b2cd574f0cb5b2a21f34dc8d3ae933708dc621d3",
+        "c8c06249c468a184526f46057a81668be6a5ebd8",
+        "5dd75414cd3183f9d6aa0baf0d64e98c2de41092",
     ]
     async function written(descriptor: OrdinaryBodyCounterDescriptor | null, registry: any) {
         const { state, epoch, messages } = await buildArmedState(descriptor, registry)

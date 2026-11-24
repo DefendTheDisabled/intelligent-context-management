@@ -6,7 +6,7 @@ import ts from "typescript"
 import madge from "madge"
 
 const paths = [...new Set(execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "server.ts", "tui.ts", "rpc.ts", "lib/*.ts", "lib/**/*.ts"], { encoding: "utf8" }).trim().split(/\r?\n/))]
-const baselinePaths = new Set(execFileSync("git", ["ls-tree", "-r", "--name-only", "a69608d2a80152a20810079a74a2218d81dd64d6"], { encoding: "utf8" }).trim().split(/\r?\n/))
+const baselinePaths = new Set(execFileSync("git", ["ls-tree", "-r", "--name-only", "2ab6de287b8058f023650cec78d3aa645794c433"], { encoding: "utf8" }).trim().split(/\r?\n/))
 const known = new Set(paths)
 const resolveEdge = (file, target) => {
     if (!target.startsWith(".")) return undefined
@@ -28,7 +28,7 @@ function graph(read, runtime) {
         return [file, [...new Set(edges)]]
     }))
 }
-const baseline = (path) => baselinePaths.has(path) ? execFileSync("git", ["show", `a69608d2a80152a20810079a74a2218d81dd64d6:${path}`], { encoding: "utf8", maxBuffer: 4 * 1024 * 1024 }) : ""
+const baseline = (path) => baselinePaths.has(path) ? execFileSync("git", ["show", `2ab6de287b8058f023650cec78d3aa645794c433:${path}`], { encoding: "utf8", maxBuffer: 4 * 1024 * 1024 }) : ""
 const current = (path) => readFileSync(path, "utf8")
 // Confusable positive/negative: type-only use of an ordinary import must also erase.
 const probe = ts.transpileModule('import { A } from "./a"; import { b } from "./b"; export const value: A = b()', { compilerOptions: { module: ts.ModuleKind.ESNext } }).outputText

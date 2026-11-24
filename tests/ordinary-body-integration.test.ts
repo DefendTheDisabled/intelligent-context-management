@@ -82,7 +82,7 @@ const IDENTITY = {
     apiModelId: "claude-opus-5",
 }
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
-const PRE_C_COMMIT = "e1f8797754b2cfbd13ac1fc4f95f41691e112c66"
+const PRE_C_COMMIT = "b5101addd15b2fad83eec2edb04ba03bb8270271"
 const noopLogger: any = {
     debug() {},
     info() {},

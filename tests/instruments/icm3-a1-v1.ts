@@ -13,7 +13,7 @@ import type { CaseSpec, InputRow } from "./icm3-a1-spec"
 import { forkInput, forkMessageID, v2Form } from "./icm3-a1-v2"
 import { A1_ROOT, ownedGitSource } from "./icm3-a1-host"
 
-export const V1_PIN = "92e6c4f4528ee08ebfd58f9c5d9dd90db4ef6d8e"
+export const V1_PIN = "8881b757daf91247a065de2bf4f61535c7893c4b"
 export const V1_ROOT = join(A1_ROOT, ".c0/a1-native/source")
 const SOURCE = process.env.ICM_V1_ORACLE_GIT_ROOT ?? A1_ROOT
 const sha = (input: Buffer | string) => createHash("sha256").update(input).digest("hex")

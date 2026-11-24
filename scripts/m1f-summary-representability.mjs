@@ -12,7 +12,7 @@ import { fixtureRows } from "../.c0/packages/core/test/acf/context/suite.ts"
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 const oracle = process.argv[2]
 if (!oracle) throw new Error("Supply the read-only canonical v1 repository path")
-const v1Pin = "92e6c4f4528ee08ebfd58f9c5d9dd90db4ef6d8e"
+const v1Pin = "8881b757daf91247a065de2bf4f61535c7893c4b"
 // Read-only comparison of tracked source/package content. Installed dependencies,
 // tsx configuration and ignored/generated files are not certified by this check.
 execFileSync(
