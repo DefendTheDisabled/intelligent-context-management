@@ -4,43 +4,48 @@ ICM is a context-management plugin for [OpenCode](https://github.com/anomalyco/o
 agent doing the work decide what stays in its context window, the active workspace it reasons from.
 In every session it manages (by default all of them, subagents included), it replaces OpenCode's
 native compaction. ICM requires [acf-opencode](https://github.com/DefendTheDisabled/acf-opencode), a
-fork of OpenCode v2, and does not work with other coding agents, such as Claude Code, Cursor or Codex.
+fork of OpenCode v2 with a *context subsystem* through which a context-management plugin manages
+sessions in place of compaction, and does not work with other coding agents, such as Claude Code,
+Cursor or Codex.
 
 **Compaction is the wrong approach to managing context to continue work.** Context management
 shouldn't be an event that happens to the agent. It should be a task that agents intelligently plan
 and perform.
 
 In OpenCode v2.2.5's native compaction, with default settings, a separate summarization request
-condenses the conversation into one summary, which then replaces everything in context except a text
-transcript of the most recent exchanges (the stored session history keeps the originals). The next
-compaction is recursive: it summarizes that summary again, with the recent text kept beside it and
-the conversation since, without reopening the originals. So with each generation, detail from the
-original history can only fall away, unless it is re-read or restated. Sean P. Smith, who conceived
-ICM, calls this generational loss.
+condenses the conversation into one summary, which then replaces the older conversation in the model's
+input, except a text transcript of the most recent exchanges (the stored session history keeps the
+originals). The next compaction is recursive: it summarizes that summary again, with the recent text
+kept beside it and the conversation since (shortened if they do not fit), without reopening the
+originals. So with each generation, detail from the original history can only fall away, unless it is
+re-read or restated. Sean P. Smith, who conceived ICM, calls this generational loss.
 
 With ICM, the agent manages its own context as part of doing the work: deciding what it still needs is
-part of working the problem. On its own initiative, or at points that ICM sets, it assesses what its
-context holds against the work ahead, then decides, item by item, what to keep as it is, what to
-reduce to exact passages or a distillation, which finished stretches of work to replace with a
-synthesis it writes, and what to remove, using ICM's `extract-distill`, `compress` and `prune` tools.
-Choosing well requires
-understanding what has been done and what comes next, so each pass can refine the agent's
-understanding of the problem rather than erode it. With ICM a session runs as work → manage → work;
-with automatic compaction it runs as work → compact → recover, as the agent re-reads or re-derives what
-it needs that the summary left out. A stretch of work followed by applied management is one
+part of working the problem. On its own initiative, at an *assessment checkpoint* in the modes that
+schedule them, or when context reaches ICM's management-phase threshold, it assesses what its context
+holds against the work ahead. Then it decides, item by item, what to keep as it is, what to reduce to
+exact passages or a distillation, which finished stretches of work to replace with a synthesis it
+writes, and what to remove, using ICM's `extract-distill`, `compress` and `prune` tools. These edits
+change what the model is sent, not the saved session history. Choosing well requires understanding
+what has been done and what comes next, so each pass can refine the agent's understanding of the
+problem rather than erode it. With ICM a session runs as work → manage → work; with automatic
+compaction it runs as work → compact → recover, where the agent re-reads or re-derives what it needs
+if the compacted context left it out. A stretch of work followed by applied management is one
 *management cycle*.
 
-ICM itself selects content to take out of context in only one case, *overflow protection*: if the
-next request risks exceeding the model's input limit, it first tries to apply any usable *staged
-queue*, edits the agent has chosen but not yet applied. If more room is needed, it can withhold
-eligible recent tool output, which stays in OpenCode's storage behind a notice saying how to retrieve
-it; ICM then tells the agent what it did.
+ICM itself selects content to take out of context in only one case, *overflow protection*: if the next
+request risks exceeding the model's input limit, it first tries to apply any usable *staged queue*,
+edits the agent has staged but not yet applied. If more room is needed, it can withhold eligible tool
+outputs or background subagents' results, ranked by how safely they can be recovered. Each withheld
+item stays in OpenCode's storage behind a notice saying how to get it back, and ICM tells the agent
+what it did.
 
 In a [replay study](#benchmarks) of four recorded sessions, a fresh Claude Opus 5.5 model, given only
 each context and no tools, scored 88–94% on selected questions about earlier session material from
-ICM's context after three and after six management cycles, against 29–63% from compaction's context
-under two settings (averaged by the working agent's model family), a measure of what was answerable
-from context, not of task performance.
+ICM's context after three and after six management cycles, against 29–63% from the context left by an
+earlier OpenCode build's compaction, forced at the same points under two settings (averaged by the
+working agent's model family), a measure of what was answerable from context, not of task
+performance.
 
 ICM is a component of the [Agentic Collaboration Framework (ACF)](https://github.com/DefendTheDisabled/agentic-collaboration-framework),
 a framework for AI agents that work together on long, complex projects; beyond acf-opencode, it needs
@@ -64,6 +69,9 @@ context of the agents that build it.
 The idea behind it: context is the agent's active workspace, to be refined by the agent that uses it,
 not overhead to be minimized. It is where the agent builds its working model of the problem.
 
+The *working model* is the agent's current understanding of the problem: what it has established, what
+depends on what, and what it has to decide next.
+
 ### Capability, not capacity
 
 ICM manages context for what the agent can do with it. Its working definition: **context is optimized
@@ -71,8 +79,10 @@ when its composition maximizes the agent's cognitive capability for the work ahe
 same for code, research or legal analysis, though what passes it differs: could the agent do its best
 on the work ahead with exactly this context, nothing added, nothing removed? Freed space is a
 by-product. A context that fills 60% of the context window, all of it useful to the work, is better
-optimized than one cut to 30% that lost what the work needed. So ICM sets no utilization target. When
-room does run short, the agent recovers what it needs by giving up what serves the work least.
+optimized than one cut to 30% that lost what the work needed. So ICM sets no utilization target, no
+size to shrink context to: its management-phase threshold decides when management opens, not how much
+to remove. When room does run short, the agent recovers what it needs by giving up what serves the work
+least.
 
 ### More than context management
 
@@ -85,12 +95,13 @@ records is fixed and whether the next step relies on the log. Choosing what to k
 extract, what to summarize and what is noise takes that understanding. In ICM, context management is
 active orientation to the work: a calibration of the agent's cognition and understanding, in which it
 checks what it knows against what the work needs. The assessment is worth doing even when nothing
-should change.
+should change: it confirms what the next decision depends on, and can surface a missing premise or a
+finding still to be made.
 
 ICM is designed to make this a loop. Understanding the work helps the agent decide what to keep;
 deciding deepens the understanding; and well-chosen edits give the next stretch of work, and the next
-assessment, a better starting point. Over a session the context window becomes a state the agent
-refines in cycles, in Sean's words from his notes for this README "like the initial draft of a
+assessment, a better starting point. Over a session the context window's contents become a state the
+agent refines in cycles, in Sean's words from his notes for this README "like the initial draft of a
 hypothesis constructively refined into a PhD thesis." ICM's founding thesis is that this loop makes
 agents more capable at their tasks; [Design philosophy](#design-philosophy) states where that thesis
 stands.
@@ -99,70 +110,72 @@ stands.
 
 Sean models ICM's cycle on allostatic loading in physical training. A calibrated load, followed by
 recovery, leads to adaptation and greater capability; overtraining instead forces recovery back to
-baseline, with no adaptation. Automatic compaction is the overtraining: it injures the work, and the
-agent spends its next stretch recovering what the summary dropped. Context management is constructive
-refinement. In a *work phase*, context accumulates on purpose, because a full context gives the agent
-the most to judge relevance from. A *management phase*, the only time ICM's management tools run, is
-meant to turn that load into higher-signal context, so that each stretch of work can start from a
-better base.
+baseline, with no adaptation. In an agent session, the load is the context that accumulates during
+work, recovery is the management phase, and adaptation is a better-organized context, and
+understanding, to work from. In Sean's analogy, automatic compaction is the overtraining: it injures
+the work, and when the work needs what the compacted context no longer holds, the agent spends its
+next stretch recovering it. Context management is constructive refinement. In a *work phase*, context
+accumulates on purpose, because the material in view gives the agent the most to judge relevance from. A
+*management phase*, the only time the agent can use ICM's management tools, is meant to turn that load
+into higher-signal context, so that each stretch of work can start from a better base.
 
-When management happens depends on ICM's [mode](docs/modes.md), and which mode to use depends
-largely on the model and how its provider serves it. In every mode, ICM can open a management phase
-when estimated context reaches a *management-phase threshold*, by default 90% of *usable capacity*:
-the model's input window (the smaller of its input limit and context window, or whichever is known)
-less OpenCode's compaction reserve, which OpenCode's `compaction.buffer` setting can override. In
-every mode overflow protection works, and the agent can open a management phase itself, within limits
-the mode sets. Opening a phase doesn't choose an edit; the agent still decides whether to change
-anything. The modes differ as follows:
+A *mode* decides when ICM invites or opens management; it does not change the tools or what they do.
+In every mode, ICM can open a management phase when its estimate of the context reaches the
+*management-phase threshold*, by default 90% of *usable capacity*, the model's input window less
+OpenCode's compaction reserve ([how it is set](docs/configuration.md#opencode-settings)); the agent can
+open one itself with the `icm-cmd init-management` shell command, within limits its mode sets; and
+overflow protection works. Opening a phase doesn't choose an edit; the agent still decides whether to
+change anything. Which mode to use depends largely on the model and how its provider serves it:
 
 - `optimize` is designed for the best agent performance. It offers *assessment checkpoints* after a
   configured amount of accumulated work, measured in tokens: the agent assesses its context during the
-  work phase, then opens a management phase or simply carries on.
+  work phase, then opens a management phase or simply carries on. Checkpoints let it refine its context
+  as understanding forms, before capacity forces management.
 - `compact`, which despite its name is not compaction, is designed to compensate for the loss of
-  preserved thinking on Claude routes that enforce Anthropic's prefix check, where an edit that
-  changes the content before a replayed thinking block invalidates it. See:
-  [What it costs](#what-it-costs). Its *Structured Context Renewal* has the agent prepare its whole
-  working context in one deliberate pass, with the same management tools (see: *Conservation over
-  loss*), and carry forward what its earlier
-  reasoning built, aiming to change earlier context at fewer points. Its scheduled checkpoints come
-  less often than in `optimize` by default, and the agent can open a management phase at any time
-  during work.
+  preserved thinking on Claude routes that enforce Anthropic's prefix check (see:
+  [What it costs](#what-it-costs)). It aims to change earlier context on fewer occasions: its
+  scheduled checkpoints come less often than in `optimize` by default, though the agent can open a
+  management phase at any time during work, and capacity can still require further passes. In each
+  pass, its *Structured Context Renewal* has the agent review its whole working context and stage
+  selective edits with the same management tools.
 - `cyclic`, the mode ICM uses when none is configured, has no scheduled checkpoints by default.
 
-ICM never selects `compact` by itself ([Choosing a mode](docs/modes.md#modes)).
+ICM never selects `compact` by itself: an `auto` setting chooses only between `optimize` and `cyclic`,
+by the size of the model's context window ([Modes, thresholds and phases](docs/modes.md)).
 
 Refinement has a natural end, the *optimization-plateau*: the point the agent reaches when every
-further edit would cost more useful context than it adds.
+further edit would cost more useful context than it adds in organization or room for the work.
 
 ### Conservation over loss
 
-Every edit to context loses some detail, and the losses compound. So ICM ranks its three management
-tools that edit context from most to least conservative, and the agent uses the least lossy one that
-serves. Each tool stages its edit, and the agent applies the staged edits together. See: *Stage, then
-execute*, under [What ICM introduces](#what-icm-introduces).
+Every edit to context loses some detail, and repeated edits of the same material compound the loss.
+So ICM ranks its three tools that edit context by how much of the original each can keep, from most to
+least, and the agent uses the least lossy one that serves. Each tool stages its edit, and the agent
+applies the staged edits together (see: *Stage, then execute*, under
+[What ICM introduces](#what-icm-introduces)). [Management tools](docs/tools.md) gives each tool's exact
+rules.
 
 - **`extract-distill`** replaces the content of one tool output, or of a subagent's result returned as
   an asynchronous Task callback (the message that delivers a background subagent's result from
-  OpenCode's Task tool), with exact passages, a distillation the agent writes, or both. For an
-  exact passage the agent names the text it starts and ends with, and ICM copies everything between,
-  boundaries included. From sixty pages already in a tool output, the agent can keep the ten that
-  matter verbatim while writing only their boundaries. The tool call stays in place, and an edited
-  Task callback keeps its task record, outcome and link to the subagent's session.
-- **`compress`** replaces a contiguous range of messages (the agent's text and reasoning, its tool
-  calls and their outputs) with a synthesis the agent writes, a *compressed block*. The agent
-  designates which messages in the range, or which individual tool outputs, to preserve. The compress
-  operation keeps those verbatim and carries them beside the block. Messages the user wrote are
-  protected by default, and carried through the same way (see: *Judgment before permission*, under
-  [What ICM introduces](#what-icm-introduces)).
-- **`prune`** replaces the content of a tool output or Task callback that has nothing left to
-  contribute with a short stub, and can remove a compressed block outright. Genuine noise can go
-  straight here.
+  OpenCode's Task tool), with exact passages ICM copies verbatim between start and end text the agent
+  names, a distillation the agent writes, or both. From sixty pages already in a tool output, the agent
+  can keep the ten that matter verbatim while writing only their boundaries. The tool call stays in
+  place; for a Task callback, so does the task record, including its outcome and the link to the
+  subagent's session.
+- **`compress`** replaces a contiguous range of messages with a synthesis the agent writes, a
+  *compressed block*. In the operation's `preserve` list the agent designates which messages in the
+  range, Task callback messages included, or which individual synchronous tool outputs, the compress
+  operation keeps verbatim and carries into the managed context. Messages the user wrote are protected
+  by default, so compress carries them through the same way.
+- **`prune`** replaces the content of an ordinary successful tool output, or of a Task callback, that
+  has nothing left to contribute with a short stub, keeping the tool call or the task record, and can
+  remove a compressed block outright. Genuine noise can go straight here.
 
-Deliberate edits change only what the agent targets; everything else stays as it was. Overflow
-protection can also withhold eligible tool outputs or Task callback bodies, leaving the originals in
-storage. ICM changes the *managed context*, what the model receives, not the session history, which
-stays raw in OpenCode's storage. ICM makes no content judgments of its own: it does not deduplicate,
-purge errors or prune on a schedule.
+The agent's deliberate edits change only the items it names, each only as far as its operation
+allows; everything else stays as it was, apart from a short placeholder a fully applied `compress` or
+`extract-distill` call can show for text that now lives in its result. ICM changes the *managed
+context*, what the model receives, not the session history, which stays raw in OpenCode's storage. ICM
+makes no content judgments of its own: it does not deduplicate, purge errors or prune on a schedule.
 
 ### What this lets an agent do
 
@@ -180,7 +193,8 @@ purge errors or prune on a schedule.
   agent uses `compress` to replace the inquiry's messages with a short compressed block and moves on,
   with earlier context untouched. See: *Conservation over loss*, above.
 - **Give subagents the same discipline.** ICM manages subagent sessions too, unless you exclude them
-  in ICM's settings ([Configuration](docs/configuration.md)).
+  by name in ICM's settings; excluded subagents keep native compaction
+  ([ICM on acf-opencode](docs/acf-opencode.md#how-icm-runs-inside-acf-opencode)).
 
 ## Context optimization versus compaction
 
@@ -194,18 +208,18 @@ Compaction is how today's major coding agents handle long sessions by default:
 2026. What each keeps differs (a text summary, selected original material, or opaque saved state from
 the provider); some keep the original messages stored or searchable, and Claude Code lets the user
 choose the message from which, or up to which, the conversation is summarized. In the default,
-summary-based form of OpenCode's native compaction, the harness chooses when to compact and a
-separate summarization request writes the summary. As read in its source at
-[OpenCode v2.2.5](https://github.com/anomalyco/opencode/blob/v2.2.5/packages/core/src/session/compaction.ts)
-and in acf-opencode, with default settings, the two compare as follows:
+summary-based form of OpenCode's native compaction, OpenCode chooses when to compact and a separate
+summarization request writes the summary. The compaction column below is read from the source of
+[OpenCode v2.2.5](https://github.com/anomalyco/opencode/blob/v2.2.5/packages/core/src/session/compaction.ts),
+with default settings; the ICM column is ICM on acf-opencode, with its defaults.
 
 | | OpenCode's default compaction | ICM |
 |---|---|---|
-| **Who decides when** | The harness, when the estimated input tokens reach the input window less a [configured or default reserve](INSTALL.md#4-opencodes-compaction-settings), on a provider context-length error, or at the user's request | Reaching the management-phase threshold, an applied overflow recovery, or the agent's own choice can open a management phase; in some modes, assessment checkpoints invite the agent to assess |
+| **Who decides when** | OpenCode, when the estimated input tokens reach the input window less a [configured or default reserve](INSTALL.md#4-opencodes-compaction-settings), on a provider context-length error, or at the user's request | Reaching the management-phase threshold, an applied overflow recovery, or the agent's own choice can open a management phase; in some modes, assessment checkpoints invite the agent to assess |
 | **Who decides what survives** | A separate summarization request, whose prompt says the summary is for another agent to resume the work | The agent that goes on working with the result; overflow protection can apply the agent's staged queue and, if needed, select recoverable tool output to withhold |
-| **What it works from** | The full prepared conversation, or its history before the retained exchanges, if that fits the model's input window; otherwise a text version without reasoning, whose long tool outputs can be truncated to their first and last 1,000 characters if it must be shortened | The working agent's own context, and its understanding of what the work ahead needs |
-| **What it produces** | One summary in a fixed seven-section template. The prompt asks for terse, single-line bullets that keep exact paths, commands and identifiers, and allows leaving out what the next agent can recover from the code or the listed files | Per item: kept as is, exact extraction or a distillation (`extract-distill`), a compressed block over a chosen range (`compress`), or a stub or removal (`prune`) |
-| **How much it replaces** | Everything except the most recent exchanges, about 15,000 tokens' worth by default, which are kept as a text transcript: reasoning left out, long successful tool outputs truncated to 1,250 characters | In a deliberate edit, only what the agent names; everything else stays as it was |
+| **What it works from** | The full prepared conversation, or its history before the retained exchanges, if that fits the model's input window; otherwise a text version without reasoning, whose long tool outputs can be truncated to their first and last 1,000 characters, and whose oldest exchanges can be dropped, if it must be shortened | The working agent's own context, and its understanding of what the work ahead needs |
+| **What it produces** | One summary in a fixed seven-section template, whose inapplicable sections may be left out. The prompt asks for terse, single-line bullets that keep exact paths, commands and identifiers, and allows leaving out what the next agent can recover from the code or from the relevant files the summary lists | Per item: kept as is, exact extraction or a distillation (`extract-distill`), a compressed block over a chosen range (`compress`), or a stub or removal (`prune`) |
+| **How much it replaces** | The older conversation, except the most recent exchanges, about 15,000 tokens' worth by default, which are kept as a text transcript: reasoning left out, long successful tool outputs truncated to 1,250 characters | In a deliberate edit, only what the agent names, each only as far as its operation allows |
 | **The next time** | The previous summary is summarized again with the recent text kept beside it and the conversation since; the original older messages are not reopened | A compressed block is rewritten only if the agent names it |
 
 Both approaches remove detail from context: ICM's `extract-distill`, `compress` and `prune` tools
@@ -218,20 +232,25 @@ cycles that difference compounds:
 >
 > — Sean P. Smith, who conceived ICM, in his notes for this README
 
-ICM rewrites a compressed block only when the agent names it, and keeps verbatim what still matters.
-Repeated rewriting of a compressed block can still lose detail with each pass (*summary drift*),
-which ICM's system prompt warns agents about; the replay study did not isolate this effect.
+ICM rewrites a compressed block only when the agent names it, and keeps verbatim what the agent
+designates. Repeated rewriting of a compressed block can still lose detail with each pass (*summary
+drift*), which ICM's system prompt warns agents about; the replay study did not isolate this effect.
 
 ### Superseding automatic compaction
 
-Overflow protection, described above, withholds tool output ranked by recoverability (reads and
-searches that can be re-run first), never by its content, and summarizes none of it. When it acts, it
-can open a management phase so the agent can choose its own way forward. It can still fall short of
-bringing a request under the model's input limit ([details](docs/modes.md#thresholds-and-phases)). In
-the sessions ICM manages, acf-opencode turns off native compaction in all three of its forms
-(automatic, on overflow and manual); subagents you exclude keep it. ICM is designed as a complete
-replacement for compaction, with an easy way back: if you disable or remove ICM, each session it
-managed hands over to native compaction at its next eligible use ([details](docs/acf-opencode.md)).
+Overflow protection, described above, withholds tool output ranked by how safely it can be recovered
+(outputs of tools classified as safe to re-run, such as file reads and searches, first), never by its
+content, and summarizes none of it; it can withhold output that is protected from the agent's own
+edits. When it acts, it can open a management phase so the agent can choose its own way forward. It can
+still fall short of bringing a request under the model's input limit
+([details](docs/modes.md#thresholds-and-phases)). In the sessions ICM manages, acf-opencode turns off
+native compaction in all three of its forms (automatic, on a provider's too-long rejection, and the
+manual `/compact` command, which answers that it is disabled); subagents you exclude keep it. ICM is
+designed as a complete replacement for compaction, with an easy way back: if you deliberately disable
+or remove ICM, each session it managed hands over to native compaction at its next eligible use,
+continuing from one saved copy of the managed view, while the original history remains. ICM failing to
+load does not hand a session over
+([Switching to compaction, and back](docs/acf-opencode.md#switching-to-compaction-and-back)).
 
 ### What it costs
 
@@ -240,42 +259,94 @@ These items use the terms set out under [Core concepts](#core-concepts).
 - **Context size and token cost.** Keeping more context can raise the input cost of a request, but
   that alone does not tell us which approach costs more over a whole task. [Benchmarks](#benchmarks)
   sets out both sides.
-- **The agent's own effort.** Assessing and managing take the agent's turns. In the one end-to-end case
-  study, on one long software-engineering task
-  ([§9.2 of the study](docs/benchmarks/icm-vs-compaction-replay-2026-10.md#92-swe-marathon-one-long-task-october-2026)),
-  Claude Code and three configurations of OpenCode with ICM each ran the task once in each of three
-  rounds, and Claude Code finished fastest in every round.
-- **Prompt caching and Claude's preserved thinking.** Applying a staged queue (see: *Stage, then
-  execute*, under [What ICM introduces](#what-icm-introduces)) changes earlier content.
-  The next request cannot reuse a cached prefix that spans the change; an earlier cached prefix may
-  still match, and if none does, the request is reprocessed in full. On Claude models with Anthropic's
-  [preserved thinking](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking), a
-  thinking block sent back from an earlier turn is checked against the content that preceded it when
-  it was produced (Anthropic's
+- **The agent's own effort.** Assessing and managing take extra model calls and tool calls within the
+  agent's work. In the one end-to-end case study, on one long software-engineering task run by Claude
+  Code and by three configurations of OpenCode with ICM in three rounds, 11 of the 12 runs passed all
+  1,407 protected tests and Claude Code had the shortest wall-clock run time in every round; the case
+  study does not separate ICM's own effort from other differences between the harnesses
+  ([§9.2 of the study](docs/benchmarks/icm-vs-compaction-replay-2026-10.md#92-swe-marathon-one-long-task-october-2026)).
+- **Prompt caching.** Applying a staged queue (see: *Stage, then execute*, under
+  [What ICM introduces](#what-icm-introduces)) changes earlier content. The next request cannot reuse
+  a cached prefix that spans the change; an earlier cached prefix may still match, and if none does,
+  the provider processes the whole input again rather than reading it from its cache. We counted the
+  cache writes that followed applications in our own use. From November 13 to 22, 2026, one OpenCode
+  service recorded requests to Claude models on Anthropic's API from 633 sessions (38 top-level
+  sessions, the rest subagents; mostly Claude Opus 5.5). Of the 639 applications in those sessions, all
+  in `compact`, 601 were followed by a near-full cache write: on those requests the median cache read
+  was about 64,500 tokens, consistent with reuse of only the tool definitions and system prompt, and the
+  median write about 183,000 tokens. The estimated input cost of all the recorded requests, by
+  component:
+
+  | Component | Share of estimated input cost |
+  |---|---:|
+  | Cache reads | 51.8% |
+  | Other cache writes, including added context and partial rewrites | 14.8% |
+  | Near-full cache writes on the first request after an application | 7.1% |
+  | Repeat near-full cache writes on comparable follow-up requests (cause not yet identified) | 1.7% |
+  | Near-full cache writes after a gap at least as long as the expected cache lifetime | 13.6% |
+  | Other near-full cache writes, such as a new session's first request | 10.9% |
+  | Uncached input | <0.1% |
+
+  Counted in tokens rather than cost, 97.5% of the input to those requests (cache reads, cache writes
+  and uncached input together) was read from the cache, the requests right after applications
+  included; reads are a smaller share of the cost because a cache read is priced at a small fraction
+  of a cache write. The near-full writes after applications came to 8.8% of the estimated input cost,
+  1.7 percentage points of it on the comparable follow-up requests. These are gross write costs, not
+  the extra cost relative to a warm cache. The repeat writes' cause is unknown, so they can be neither
+  attributed to ICM's design nor ruled out as a consequence of it. By ICM's own count, the median
+  application freed 47% of the preceding context, leaving a smaller context for the work that follows.
+
+  Compaction has costs of its own. OpenCode's default compaction also changes the conversation after
+  the system prompt, so the request after it can need to write the condensed conversation to the
+  cache. If the compacted context no longer contains something the agent needs, the agent must recover
+  it elsewhere, for example by re-reading a file or repeating a search, or work without it, and
+  recovery can spend more tokens. An agent using ICM can face the same choice if it releases something
+  it later needs; the difference is who decides what stays (see:
+  [Context optimization versus compaction](#context-optimization-versus-compaction)). At the third and
+  sixth points of the replay study under [Benchmarks](#benchmarks), a reader without tools scored
+  higher on selected pertinent questions from ICM's context than from either tested compaction variant
+  in all four sessions. We expect that to reduce re-reading, but neither the study nor this count
+  measured re-reading or its cost, the cost of compaction's cache writes, or what the same work would
+  have cost without ICM.
+
+  These cache figures describe one workload, our own heavy multi-agent use. The costs are estimates at
+  Anthropic's published list prices and assumed cache lifetimes, not bills or subscription quota, and
+  the categories classify writes rather than establishing their causes.
+  [Cache cost in our own use, November 2026](docs/field-cache-cost-2026-11.md) gives the method and
+  the full limits.
+- **Claude's preserved thinking.** On Claude models with Anthropic's
+  [preserved thinking](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking),
+  when acf-opencode sends eligible earlier thinking blocks back with later requests, a supporting API
+  checks each against the content that preceded it when it was produced (Anthropic's
   [prefix check](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks)),
-  so an edit to that earlier content invalidates the thinking blocks after it. On the Anthropic
-  Messages and Bedrock Converse protocols, acf-opencode by default sets the request's
-  `prefix_mismatch_behavior` parameter to `drop_block` when thinking is on and the model is recognized
-  as supporting thinking-block binding (normally Claude 5.1 or later), so a supporting API drops the
-  invalid blocks rather than rejecting the request for that mismatch, but the model loses that earlier
-  reasoning. Compensating for that loss is what `compact`
-  ([described above](#work-then-manage-then-work)) is designed for, and we, ICM's developers, run
-  these models in it. If Anthropic removes or fixes preserved thinking, we will revisit which mode we
-  set for those models, with the aim of moving them back to `optimize`. Anthropic documents this
-  binding; we know of no equivalent documented binding for the other models we run, though that is
-  not proof that they keep all earlier reasoning. Sean holds that preserved thinking puts Claude
-  models at a disadvantage under ICM relative to other models: he expects GPT-6.2 Sol in `optimize` to
-  gain more from ICM than Claude Opus 5.5 in `compact`. That is his expectation; it has not yet been
-  quantitatively measured.
-- **Some slower requests.** On an ordinary request, ICM's own work takes far less time than ICM 2.x's
-  did on OpenCode v1. Requests on which overflow protection acts, the request after a staged queue
-  is applied and the first request after a restart take longer; see [Performance](#performance).
-- **Judgment can err.** An agent can release something it later needs; it can re-read a file or re-run
-  a command, and OpenCode keeps the full session history. ICM's automatic checks on each edit
-  validate what the edit may act on, not whether the agent's synthesis keeps everything the work
-  needs. ICM itself
-  makes mistakes too; field use reveals them, its guards and prompts are refined continually, and the
-  [CHANGELOG](CHANGELOG.md) records the fixes.
+  so applying a staged queue that edits that earlier content invalidates each replayed thinking block
+  that follows the edit. On routes where acf-opencode recognizes support for dropping invalid blocks,
+  with thinking on (normally Claude 5.1 or later), it by default asks the API to drop them rather than
+  reject the request for that mismatch; the model loses the dropped reasoning
+  ([Choosing a mode](docs/modes.md#modes)). `compact` ([described above](#work-then-manage-then-work))
+  is designed to compensate for that loss, though it does not restore the dropped blocks. We, ICM's
+  developers, run these models in `compact`. If Anthropic removes or fixes preserved thinking, we will
+  revisit which mode we set for those models, with the aim of moving them back to `optimize`. Anthropic
+  documents this binding; we know of no equivalent documented binding for the other models we run,
+  though that is not proof that they keep all earlier reasoning. Sean holds that preserved thinking
+  puts Claude models at a disadvantage under ICM relative to other models: he expects GPT-6.2 Sol in
+  `optimize` to attain greater performance gains from ICM, relative to compaction, than Claude Opus 5.5
+  in `compact` does. That is his expectation; it has not yet been quantitatively measured.
+- **Some slower requests.** In synthetic measurements, ICM's own work took far less time than ICM
+  2.x's did on OpenCode v1 on an ordinary request, but more on the request after a staged queue is
+  applied and on requests where overflow protection acted. Preparing the first request after a restart
+  also took longer than two replayed ICM 2.x hook baselines, which are not matched restart runs. These
+  measurements show slower requests on particular paths, not that ICM 3.x is slower overall. Sean
+  accepted the disclosed costs as a trade-off for the new context subsystem, which records applied
+  edits without rewriting the original history, keeps the model's view consistent across history
+  loads, undo, forks and restarts, and lets ICM check the assembled request for overflow before
+  encoding. See [Performance](#performance).
+- **Judgment can err.** An agent can release something it later needs. It can re-read a file or re-run
+  a command, and OpenCode keeps the full session history; a result that cannot be reproduced, such as
+  a command's output at an earlier moment, may then be recoverable only from that stored history.
+  ICM's automatic checks on each edit validate what the edit may act on, not whether the agent's
+  synthesis keeps everything the work needs. ICM itself makes mistakes too; field use reveals them, its
+  checks and prompts are refined continually, and the [CHANGELOG](CHANGELOG.md) records the fixes.
 - **A forked host.** ICM 3.x requires acf-opencode and does not run on stock OpenCode.
 
 ### Where ICM stands
@@ -289,19 +360,23 @@ Sean puts it this way, in his notes for this README:
 > complete context management system available. If you are sure that there is better, let me know.
 
 That is his belief, not a measured ranking. Our own November 2026 review of public coding agents,
-provider APIs, context-management plugins and research found close relatives.
-[CTXAgent](https://github.com/MatthiasHBusch/CTXAgent) lets the working agent choose when to compact,
-keep selected items and stub handled results, and gives it a recall tool.
-[opencode-acp](https://github.com/ranxianglei/opencode-acp) and
-[Magic Context](https://github.com/cortexkit/magic-context) also let the agent choose what to compress
-or drop, and can expand it again. [DCP (Dynamic Context Pruning)](https://github.com/Tarquinen/opencode-dynamic-context-pruning),
-the plugin ICM was forked from, lets the agent choose ranges to summarize. In the public
-implementations reviewed, we did not find ICM's combination: assessment before the agent is told which
-items it may change; exact extraction alongside agent-written synthesis, decided item by item; edits
-applied together as one staged queue; overflow protection ranked by recoverability; and a host
-subsystem through which all of this replaces compaction. No head-to-head comparison with another
-context-management system has been run. If you know of a system that does this better, open an issue
-with the evidence.
+provider APIs, context-management plugins and research found close relatives: systems in which the
+working agent, not the harness alone, decides what to compress or drop.
+[CTXAgent](https://github.com/MatthiasHBusch/CTXAgent) lets the working agent choose when to compact
+an old part of the conversation into its own handoff note while keeping items it names, replace tool
+results it has finished with by short stubs with its own notes, and call a recall tool that returns
+archived tool results. [opencode-acp](https://github.com/ranxianglei/opencode-acp) lets the agent
+select ranges to compress and later decompress them.
+[Magic Context](https://github.com/cortexkit/magic-context) lets it mark items to drop and expand the
+original user and assistant transcript again; its historian and scheduler manage summarization.
+[DCP (Dynamic Context Pruning)](https://github.com/Tarquinen/opencode-dynamic-context-pruning), the
+plugin ICM was forked from, lets the agent choose ranges of messages to summarize. In the public
+implementations reviewed, we did not find ICM's combination: assessment before the agent is shown any
+list of items it may edit; exact extraction alongside agent-written synthesis, decided item by item;
+edits applied together as one staged queue; overflow protection ranked by recoverability; and a host
+subsystem whose session ownership turns native compaction off for the sessions the plugin manages. No
+head-to-head comparison with another context-management system has been run. If you know of a system
+that combines these, or handles one of them better, open an issue with the evidence.
 
 ## What ICM introduces
 
@@ -312,23 +387,25 @@ These items use the terms set out under [Core concepts](#core-concepts).
   Only in a management phase do eligible items become actionable, and protected items (by default,
   the user's own messages and any stored session-start notice, such as the project-state snapshot from
   SAMS, the Stateful Agentic Modeling System that is ACF's state system) only after the agent promotes
-  them for that phase with the `icm-cmd promote` shell command. The design traces to ICM's first live
-  management cycle, in February 2026. The agent was renaming code across ICM's own files and had
-  loaded eleven source files for the edits. Twice before, the agent had not managed its context in
-  time, and Sean had undone those turns with OpenCode's `/undo` command; he had also lowered the
+  them for that phase with the `icm-cmd promote` shell command. Promotion lifts protection, not the
+  default four-step hold on new outputs or a protected-file pattern you configure
+  ([Protection](docs/configuration.md#protection)). The design traces to ICM's first live management
+  cycle, in February 2026. The agent was renaming code across ICM's own files and had loaded eleven
+  source files for the edits. Twice before, the agent had not managed its context before running short
+  of room, and Sean had undone those turns with OpenCode's `/undo` command; he had also lowered the
   threshold at which ICM opened a management phase from 96% to 94%, then 90%. When a phase finally
   opened, OpenCode's display, which uses a different base from ICM's threshold, read about 82%, and an
   urgent notice appeared alongside a list of the outputs the agent could prune. In about 105 seconds
   the agent made six management calls, one of which failed, with shrinking gaps between them and
   little recorded reasoning after the first; afterwards the display read about 24%. The agent had
   dropped from context the source-file contents it still needed for its next edits, then compressed a
-  range that held the summaries it had just written. An internal evaluation by ICM's development
+  range that held the distillations it had just written. An internal evaluation by ICM's development
   agents graded the cycle C− ("pressure-driven clearance, not circumspect curation") and named among
   its causes the pressure the agent was under, the urgent wording of ICM's notices, and no assessment
   between operations. ICM no longer injects a list of editable targets. At an assessment checkpoint it
   asks the agent to judge what the work needs without supplying that list; in a management phase the
   agent can use the `icm-cmd enumerate` shell command to inspect items and their protection. When
-  capacity opens a phase directly, ICM's prompt still has the agent assess before it edits.
+  capacity or overflow opens a phase directly, ICM's prompt still has the agent assess before it edits.
 - **Restraint by structure, not by prohibition.** Sean saw the other side of his premise, that
   managing context is a task, early, in his notes of February 2026: "when managing context is a task,
   the studious task performer is going to attend to it, perhaps a bit too zealously". He also judged
@@ -338,37 +415,37 @@ These items use the terms set out under [Core concepts](#core-concepts).
   agents narrate their context management in chat, nearly a paragraph in one turn, and he judged that
   a new prohibition on narration would likely spill over into the agents' other work. The episode
   argued against adding a prohibition; the risk he had named, over-eager management, ICM meets by
-  structure instead: the management tools refuse to run outside a management phase, which limits when
-  the agent can edit its context. The agent can
-  open a phase with `icm-cmd init-management` in its shell when its mode permits; the
-  management-phase threshold or an applied overflow recovery can also open one.
-- **Stage, then execute.** The `extract-distill`, `compress` and `prune` tools validate and stage their
-  edits without applying them; the agent normally applies the whole staged queue in one batch with the
-  `execute-management` tool, so earlier content changes once rather than on several separate requests,
-  each of which could break reuse of the cached prefix. Overflow protection can apply a staged queue
-  early. A queue still staged when the phase closes is discarded.
-- **Context management as a host subsystem.** In acf-opencode, OpenCode's core runtime stores ICM's
-  decisions as a non-destructive overlay on the unchanged session history and presents the managed
-  context wherever history is loaded for the model, consistently through undo, forks and restarts. On
-  ordinary requests it can skip loading message bodies that are not in the managed context. ICM
-  registers as the context-management owner, the plugin that sets the policy: its `owns` predicate
-  decides which sessions ICM manages, and five owner hooks, which acf-opencode calls at fixed points,
-  carry the policy out. The subsystem is built to serve other context-management plugins as well.
+  structure instead: the management tools refuse to run outside a management phase, the agent's own
+  openings are limited by its mode, and its edits take effect only when the staged queue is applied.
+- **Stage, then execute.** The `extract-distill`, `compress` and `prune` tools stage their edits without
+  applying them. The agent normally applies them with the `execute-management` tool, which commits
+  the staged edits it accepts as one batch: if the batch is refused, no edits apply. Earlier content therefore changes once rather
+  than on several separate requests, each of which could break reuse of the cached prefix. Overflow
+  protection can apply a staged queue before the agent executes it. A queue still staged when its phase
+  closes is discarded, not applied ([how a phase closes](docs/modes.md#thresholds-and-phases)).
+- **Context management as a host subsystem.** In acf-opencode, OpenCode's core runtime stores each
+  applied ICM decision as a record that refers to the unchanged original messages, and builds the
+  managed context from those records wherever history is loaded for the model, consistently through
+  undo, forks and restarts. ICM registers as the context-management owner and decides which sessions
+  it manages and what the records say; OpenCode stores the records and applies them. The subsystem is
+  built to serve other context-management plugins as well, with one registered owner per *Location*,
+  OpenCode v2's runtime for one project. See:
+  [How ICM runs inside acf-opencode](docs/acf-opencode.md#how-icm-runs-inside-acf-opencode).
 - **Token counting per model.** ICM has to know what an edit will free, and whether the next request
-  will fit, before the provider reports. The token usage the provider reports anchors ICM's count;
-  between reports ICM counts text locally, with tokenizers verified against the provider's own counts
-  for the models and providers we have measured, and estimates for the rest
-  ([Supported models](docs/models.md)). When the agent removes earlier reasoning and ICM classifies
-  the serving provider and model as Anthropic-family from their IDs, or cannot identify them, ICM
-  counts no tokens as freed for that reasoning, because it cannot establish whether the provider was
-  counting it.
+  will fit, before the provider reports. A usable reading of the input usage the provider reports
+  anchors ICM's estimate of the context. ICM counts the changes since that reading locally, and can
+  estimate the whole context when no usable reading applies, with tokenizers verified against the
+  provider's own counts for the models and providers we have measured, and estimates for the rest.
+  When the agent removes earlier reasoning on a route ICM identifies as Anthropic-family, or cannot
+  identify, ICM counts no tokens as freed for that reasoning. See: [Supported models](docs/models.md).
 - **Notices stored in the conversation.** By default, ICM's routine notices (status, phase changes and
-  directions to the agent) are stored as ordinary messages and first seen on the next model call.
+  directions to the agent) are stored as ordinary messages, normally first seen on the next model call.
   *Request-only* delivery instead injects a notice into a request without storing it in the session
-  history, so later requests do not replay it. On Claude models with preserved thinking, if a
-  request-only notice disappears from before a thinking block that is sent back, that block fails the
-  prefix check (see: [What it costs](#what-it-costs)); on GPT models, request-only notices can reduce
-  prompt-cache reuse. Request-only delivery of routine notices requires the user's explicit opt-in.
+  history, so later requests do not replay it. On Claude routes that enforce Anthropic's prefix check,
+  a thinking block sent back fails that check if a notice in its original prefix is missing from the
+  later request (see: [What it costs](#what-it-costs)); on GPT models, request-only notices can reduce
+  prompt-cache reuse. Request-only delivery of routine notices requires the user's explicit opt-in for
+  each model, and `compact` is then unavailable for that model ([Notices](docs/configuration.md#notices)).
 
 ## Design philosophy
 
@@ -409,11 +486,11 @@ These principles decide what ICM does now and what it will do next.
 
 ## Benchmarks
 
-**We found no public benchmark we could run for what ICM is for.** ICM is built for long, judgment-heavy work: tasks long enough to fill the context window many times over, that span several disciplines, whose answers cannot be checked automatically, and where deciding when the work is done, and done well, is itself a judgment. No public benchmark we found measures how context management affects agents on such work. The nearest, AA-Briefcase in Artificial Analysis's [Intelligence Index v5](https://artificialanalysis.ai/articles/artificial-analysis-intelligence-index-v5) (October 2026), uses multi-week projects, but its official tasks are private and [run independently in Artificial Analysis's own harness](https://artificialanalysis.ai/methodology/intelligence-benchmarking#aa-briefcase), so the published evaluation neither compares ACF or ICM nor tests how context carries from one task to the next. On some tasks, Claude Code or another harness may well be faster and cheaper; on complex, long-horizon work, ACF and ICM could prove much better than other harnesses, or worse, and no public benchmark yet answers that. So we measured what we could: what an agent's context still holds after repeated management, compared with compaction.
+**We found no public benchmark we could run for what ICM is for.** ICM is built for long, judgment-heavy work: tasks long enough to fill the context window many times over, that span several disciplines, whose answers cannot be checked automatically, and where deciding when the work is done, and done well, is itself a judgment. No public benchmark we found measures how context management affects agents on such work. The nearest evaluation we found, AA-Briefcase in Artificial Analysis's [Intelligence Index v5](https://artificialanalysis.ai/articles/artificial-analysis-intelligence-index-v5) (October 2026), uses multi-week projects, but its official tasks are private and [run independently in Artificial Analysis's own harness](https://artificialanalysis.ai/methodology/intelligence-benchmarking#aa-briefcase), so the published evaluation neither compares ACF or ICM nor tests how context carries from one task to the next. On some tasks, Claude Code or another harness may well be faster and cheaper; on complex, long-horizon work, ACF and ICM could prove much better than other harnesses, or worse, and no public benchmark yet answers that. So we measured what we could: what an agent's context still holds after repeated management, compared with compaction.
 
-**How we tested it.** We replayed four recorded sessions in which agents using a then-recent ICM build worked on parts of ACF other than ICM, two by Claude Opus 5.5 in `compact` mode and two by GPT-6.1 Sol in `optimize` mode. At each of the six points where the agent had managed its context, we forced the compaction of an earlier OpenCode build (see Scope) to run on a copy of the same history, in two compaction arms: one with that build's default verbatim tail of recent messages, and one with a larger tail, to bring the compacted context's size closer to ICM's. Each later compaction updated its own arm's previous summary. At the 1st, 3rd and 6th points, a fresh Claude Opus 5.5 reader with tools disabled answered selected questions from each context, about material the session's later work depended on. GPT-6.1 Sol agents wrote the questions; blind audits checked the answer keys against the session history, and fresh GPT sessions graded the answers alongside rule-based scoring.
+**How we tested it.** We replayed four recorded sessions, using the recorded sequence of the work rather than re-running the agents. In them, agents using a then-recent ICM build worked on parts of ACF other than ICM, two by Claude Opus 5.5 in `compact` mode and two by GPT-6.1 Sol in `optimize` mode. ICM's context at each point was the recorded context after the agent's management, without its reasoning. At each of the six points where the agent had managed its context, we forced the compaction of an earlier OpenCode build (see Scope) to run on a reconstruction of the same history from its text and tool calls, in two compaction arms: one with that build's default verbatim tail of recent messages, and one with a larger tail, to bring the compacted context's size closer to ICM's. Each later compaction updated its own arm's previous summary. At the 1st, 3rd and 6th points, a fresh Claude Opus 5.5 reader with tools disabled answered selected questions from each context, about material the session's later work depended on. GPT-6.1 Sol agents wrote the questions; blind audits checked the answer keys against the session history, and fresh GPT sessions graded the answers alongside rule-based scoring.
 
-**What we found.** After three and after six management cycles, markedly more of the pertinent material was answerable, without re-reading, from ICM's context than from compaction's, in all four sessions and against both compaction arms. The table gives the study's recorded scores as averages for each model family over its two sessions. Sizes are thousands of estimated tokens (characters ÷ 4) and include each session's 33–46K-token start-of-session state, which was kept out of compaction and given unchanged to every context.
+**What we found.** After three and after six management cycles, markedly more of the pertinent material was answerable, without re-reading, from ICM's context than from compaction's, in all four sessions and against both compaction arms. The table gives the study's recorded scores as averages for each model family over its two sessions. Sizes are gross, in thousands of estimated tokens (characters ÷ 4), ranging over the family's two sessions; they include each session's 33–46K-token start-of-session state, which was kept out of compaction and given unchanged to every context.
 
 | Family | Point | Agent using ICM | Compaction, default tail | Compaction, larger tail |
 |---|---|---|---|---|
@@ -422,13 +499,13 @@ These principles decide what ICM does now and what it will do next.
 | GPT | 3rd of 6 | 88.1% (175–229K) | 28.6% (43–45K) | 53.6% (125–134K) |
 | GPT | 6th of 6 | 93.0% (255–260K) | 40.9% (43–52K) | 43.4% (67–125K) |
 
-Every session-level lead held when a fresh GPT model re-graded edge-case answers without labels identifying their source context, and when scoring was deliberately tilted in compaction's favour; the smallest was 19.4 percentage points. These checks do not address the choice of questions. Two methods audits, by a GPT and a Claude model not involved in the study, found no invalidating defect in this bounded replay, and a further fresh GPT model checked the revised scores. All the documented reviews were by AI models; no human has re-scored the study.
+At the 3rd and 6th points, every session-level lead (ICM's score minus one compaction arm's, in one session) held when a fresh GPT model re-graded edge-case answers without labels identifying their source context, and when scoring was deliberately tilted in compaction's favour; the smallest was 19.4 percentage points. These checks do not address the choice of questions. Two methods audits, by a GPT and a Claude model not involved in the study, found no invalidating defect in this bounded replay, and a further fresh GPT model checked the revised scores. All the documented reviews were by AI models; no human has re-scored the study.
 
-**What we expect it means for your work.** What the agent judges it needs can stay in its context, and in this study the pertinent material largely did, so we expect better task performance on long work that depends on earlier findings: less re-reading, and fewer decisions made without what was learned earlier. That is an inference: the effect of that retention on task performance has not yet been quantitatively measured. At the later replay points ICM's contexts were larger, and the study did not measure spend. Default summary-based compaction lets context grow until its threshold or OpenCode's manual `/compact` command, then adds a summarization request, and recovery work when the agent needs what the summary left out: re-reading files, re-running commands and re-deriving findings. ICM spends tokens on assessment and management, and an applied edit can cause reprocessing. We have not measured which approach uses more tokens or costs more over the long, complex work ICM is built for. By our inference, work on long tasks also suffers when it is carried out from context never curated to the task.
+**What we expect it means for your work.** What the agent judges it needs can stay in its context, and in this study the pertinent material largely did, so we expect better task performance on long work that depends on earlier findings: less re-reading, and fewer decisions made without what was learned earlier. That is an inference: the effect of that retention on task performance has not yet been quantitatively measured. At the later replay points ICM's contexts were larger, and the study did not measure spend. Default summary-based compaction lets context grow until its threshold or OpenCode's manual `/compact` command, then adds a summarization request, and recovery work when needed material is absent from the compacted context: re-reading files, re-running commands and re-deriving findings. ICM spends tokens on assessment and management, and an applied edit can cause reprocessing. We have not measured which approach uses more tokens or costs more over the long, complex work ICM is built for. By our inference, work on long tasks also suffers when it is carried out from context never curated to the task.
 
 **Scope.** This exploratory replay measured what was answerable from context, not task performance. Its limits, each set out in the [study report](docs/benchmarks/icm-vs-compaction-replay-2026-10.md#5-what-this-shows-what-we-expect-it-means-and-its-scope), with the full method, sensitivities and a separate end-to-end case study:
 - four sessions, chosen by the study's author, not at random, from sessions that passed a filter that did not look at outcomes, before this replay produced any results; one had already been used in an earlier pilot;
-- an earlier OpenCode build, which capped each tool output sent to the summarizer at 2,000 characters; both compaction arms used its stock prompt on a copy of the history without the session's reasoning, while the working agent made ICM's edits with its reasoning available;
+- an earlier OpenCode build, which capped each tool output sent to the summarizer at 2,000 characters; both compaction arms used its stock prompt on that reconstruction, without the session's reasoning, while the working agent made ICM's edits with its reasoning available;
 - no test of naturally triggered compaction in a live session, where it can receive the session's reasoning;
 - a question mix that deliberately favoured early material and detail beyond the first 2,000 characters of a tool output, which the earlier build's cap kept from its summarizer;
 - larger contexts, which may explain part of the lead: in the three cases at the 1st of the six replay points where compaction with the larger tail came within 15% of ICM's [net context size](docs/benchmarks/icm-vs-compaction-replay-2026-10.md#45-size-and-the-first-point-where-compaction-tied-or-won), it won once, tied once and nearly tied once;
@@ -438,34 +515,36 @@ Every session-level lead held when a fresh GPT model re-graded edge-case answers
 
 ### Performance
 
-Measured in November 2026 on synthetic 20,000-message sessions with a mock model, on one Windows machine. Figures are milliseconds of ICM's own part of the request, not total request latency, unless marked; [Performance in detail](docs/performance.md) gives the method and fuller figures.
+Measured in November 2026 on synthetic 20,000-message sessions with a mock model in place of a provider, so no provider time is included, on one Windows machine. Figures are milliseconds of ICM's own part of the request, not total request latency, unless marked; [Performance in detail](docs/performance.md) gives the method and fuller figures.
 
 | Request | ICM 3.x on acf-opencode | ICM 2.x on OpenCode v1 |
 |---|---|---|
 | An ordinary request (median) | 21 | 834 |
 | A request that opens a management phase (95th percentile) | 844 | 762 |
 | The request after the agent applies its staged queue (median; 95th percentile) | 765; 1,668 | 654; 711 |
-| A request on which overflow protection acts | 2,193 | 929 |
+| A request on which overflow protection acts (median) | 2,193 | 929 |
 | The first request after a restart (median; for ICM 3.x, wall-clock time to prepare the request) | 2,913 | 2,459 or 554, see below |
 
-For the first request after a restart, the replay of ICM 2.x's hooks gives two baselines. 2,459 ms is its request hooks plus its handling of the user's message, for work that a user's message starts; ICM 3.x takes about 1.2× that. 554 ms is the hooks alone, the comparator for a tool loop that acf-opencode resumes by itself; OpenCode v1 did not resume such loops, so this is not a measured v1 resume. ICM 3.x takes about 5.3× that. In one synthetic restart of 100 sessions at once, with a warmed OS file cache, the median first request took 42.7 seconds, against 11.2 seconds with a context-management plugin whose hooks do nothing; making that fast is deferred.
+For the first request after a restart, the replay of ICM 2.x's hooks gives two baselines. 2,459 ms is its request hooks plus its handling of the user's message, for work that a user's message starts; ICM 3.x takes about 1.2× that. 554 ms is the hooks alone, the comparator for an eligible suspended tool loop that acf-opencode resumes automatically after a restart; OpenCode v1 did not resume such loops, so this is not a measured v1 resume. ICM 3.x takes about 5.3× that. In one synthetic restart of 100 sessions at once, with a warmed OS file cache, the median first request took 42.7 seconds, against 11.2 seconds for the same sessions with a context-management plugin whose hooks do nothing; making that fast is deferred.
 
 These slower figures are for particular events, not every request, and they buy what the subsystem provides: each decision is kept as a record over the unchanged session history, applied wherever history is loaded, and carried through undo, forks and restarts. Sean accepted that trade, and expects further gains from multi-core execution in OpenCode and from implementing OpenCode and ICM in Rust; those are expectations, not commitments.
 
 ## Get started
 
 - **acf-opencode**
-  [`v2.2.5-acf.1`](https://github.com/DefendTheDisabled/acf-opencode/releases/tag/v2.2.5-acf.1) or
-  later ([all releases](https://github.com/DefendTheDisabled/acf-opencode/releases)). ICM runs only on
-  acf-opencode; on stock OpenCode v2 it reports itself inactive.
+  [`v2.2.5-acf.1`](https://github.com/DefendTheDisabled/acf-opencode/releases/tag/v2.2.5-acf.1) or a
+  later release that keeps the interfaces ICM relies on
+  ([all releases](https://github.com/DefendTheDisabled/acf-opencode/releases)). ICM runs only on
+  acf-opencode; on stock OpenCode v2 it reports itself inactive and installs no management tools
+  ([INSTALL.md](INSTALL.md#6-restart-and-check)).
 - **Tested build:** each ICM release's notes name the acf-opencode release and the Bun version used to
   test that ICM release. See the
   [latest release](https://github.com/DefendTheDisabled/intelligent-context-management/releases/latest),
   or the notes for the version you install.
 - **To build ICM:** Git, Node.js with npm, and Bun 1.4.2 or later. ICM installs as a self-contained
   package, which ICM calls a *packet*, built from source for now.
-- **Platforms:** developed and used daily on Windows. Linux has been tested in part, and macOS has not
-  been qualified.
+- **Platforms:** developed and used daily on Windows. Linux has been tested in part
+  ([coverage](docs/acf-opencode.md#host-builds-bun-and-platforms)), and macOS has not been qualified.
 - **Models:** in daily use, as of November 2026, with Claude Opus, Sonnet and Fable 5.x, GPT-6.x and
   DeepSeek V4.1 Flash. Gemini is not supported. See [Supported models](docs/models.md).
 
@@ -474,37 +553,50 @@ upgrading and removing it. Two OpenCode settings matter: `compaction.buffer`, th
 subtracts from the input window to give usable capacity, on which ICM's thresholds are based, and
 `compaction.auto`, which should stay on, its default, so that sessions ICM does not manage keep
 automatic native compaction. With no mode configured, ICM uses `cyclic`. For Claude on a route that
-enforces Anthropic's prefix check, we recommend setting `compact` in ICM's settings file, `icm.jsonc`,
-under
-`contextAwareness.modelModes`, with an exact `provider/model` key
+enforces Anthropic's prefix check (for example, Claude 5.1 or later through Anthropic's API or Amazon
+Bedrock), we recommend setting `compact` in ICM's settings file, `icm.jsonc`, under
+`contextAwareness.modelModes`, with an exact `provider/model` key. Keys do not match other model IDs,
+so map each serving model ID you want in `compact`, including aliases and later versions you use
 ([Choosing a mode](docs/modes.md#modes)). ICM's diagnostics are off by default.
 
 **Documentation:**
 - [Modes, thresholds and phases](docs/modes.md): when the agent manages its context, and which mode
   suits which model.
-- [Management tools](docs/tools.md) and [commands](docs/commands.md) (`/icm` and `icm-cmd`).
+- [Management tools](docs/tools.md) and [commands](docs/commands.md) (`/icm`, typed in chat, and
+  `icm-cmd`, run in the managed session's shell).
 - [Configuration](docs/configuration.md): settings, protection, diagnostics and log retention.
 - [Supported models](docs/models.md): how each model's text is counted.
 - [ICM on acf-opencode](docs/acf-opencode.md): how ICM replaces native compaction, and switching back.
 - [ICM versus compaction: an exploratory replay study](docs/benchmarks/icm-vs-compaction-replay-2026-10.md).
-- [Performance in detail](docs/performance.md), [tests](tests/README.md) and the [CHANGELOG](CHANGELOG.md).
+- [Performance in detail](docs/performance.md), [cache cost in our own use](docs/field-cache-cost-2026-11.md),
+  [tests](tests/README.md) and the [CHANGELOG](CHANGELOG.md).
 
 ## Roadmap
 
 **ICM in ACF.** ACF maintains the agents' understanding of their work at two levels: in an agent's
 context during a session (ICM), and in each project's recorded state across sessions (SAMS, ACF's
 state system). The two are designed to form a loop. Optimizing context improves the agent's
-understanding of its work; agents deliberately record what they learn as project state; later sessions
-start from that state, and reason and manage their context from a stronger start. ICM works alongside
-SAMS, another state or memory system, or none.
+understanding of its work; agents deliberately record what they learn as project state; a later
+session can start with a selected snapshot of that state and search for more as needed, and so reason
+and manage its context from a stronger start. ICM works alongside SAMS, another state or memory
+system, or none.
 
-**Context management as the standard.** acf-opencode makes context management a first-class part of
-OpenCode, as compaction is: the fork's core runtime supplies the shared machinery, the context subsystem,
-and a plugin decides how context is managed. The subsystem is meant as a home for context-management
-plugins, with ICM the first, and is designed for 50 or more concurrent agents. Our goal is for context
+**Context management as the standard.** We built a context subsystem into acf-opencode for engineering
+reasons. As a plain plugin, ICM 2.x on OpenCode v1 applied its decisions by rewriting each request's
+messages in a plugin hook; the ordinary-request row under [Performance](#performance) compares the two.
+Making the same approach work on OpenCode v2 was inefficient and had intrinsic problems: a plugin hook
+had no host-coordinated records of ICM's decisions and could not present them consistently across
+every place OpenCode loads history for the model, or across undo, forks and restarts, and ICM's
+message-transform hook did not see the fully assembled model request before encoding. Even the v1
+arrangement was suboptimal. So acf-opencode makes context management a first-class part of OpenCode,
+as compaction is: the fork's core runtime supplies the shared machinery, the context subsystem, and a
+plugin decides how context is managed. The subsystem is meant as a home for context-management
+plugins, with ICM the first, and is designed for 50 or more concurrent agents in one OpenCode service;
+synthetic tests have exercised 50 sessions in one process, not 50 real agents. Our goal is for context
 management to replace automatic compaction as the standard way agents work through long sessions.
 
-ICM is part of a larger plan. ACF's first release publishes all but the last of these parts together:
+ICM is part of a larger plan. ACF's first release brings out all but the last of these parts on the
+same day:
 
 - **acf-opencode**, the OpenCode v2 fork ACF runs on, with the context subsystem ICM relies on, the
   built-in Interlink tool, which sends messages between permitted sessions on the same OpenCode
@@ -513,9 +605,9 @@ ICM is part of a larger plan. ACF's first release publishes all but the last of 
   release names the one it was tested with.
 - **ICM**, this repository: context management by the agent doing the work, replacing compaction in
   the sessions it manages.
-- **SAMS**, the Stateful Agentic Modeling System, ACF's state system: agents record what they learn as
-  project state, and later sessions, primary or subagent, start from that state and search it. Its code
-  and documentation are in its
+- **SAMS**, the Stateful Agentic Modeling System, ACF's state system, in which agents record what they
+  learn as project state for later sessions to start from and search. Its code and documentation are
+  in its
   [repository](https://github.com/DefendTheDisabled/stateful-agentic-modeling-system). See: *ICM in
   ACF*, above.
 - **ISC**, InterSession Coordination: a shared plan, message log and machine queue for sessions working
@@ -538,10 +630,10 @@ ICM began as a fork of [Dynamic Context Pruning (DCP)](https://github.com/Tarqui
 v2.0.0 by Daniel Smolsky ([tarquinen](https://github.com/Tarquinen)) and contributors. DCP's tools,
 command system, configuration infrastructure and plugin architecture are the foundation ICM was built
 on. ICM's redesign added the conservation-first approach, management phases and modes, extraction,
-overflow protection and notices stored in the conversation, and replaced DCP's automatic pruning strategies with
-deliberate management by the agent. An audit of ICM 3.x's code before publication found that about
-3.5% of its runtime code, and about 1% of the repository's text overall, still derives from DCP; none
-of ICM's prompts does. DCP's attribution and licence are in
+overflow protection and notices stored in the conversation, and replaced DCP's automatic pruning
+strategies with deliberate management by the agent. An audit of ICM 3.x's code before publication
+found that about 3.5% of its runtime code, and about 1% of the repository's audited text, still
+derives from DCP; none of ICM's prompts does. DCP's attribution and licence are in
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Contributing
@@ -550,11 +642,12 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## For agents
 
-If ICM manages your session, your context is yours to curate, and ICM's system prompt tells you how:
-assess at assessment checkpoints, where "keep working" is a valid answer; manage only inside a
-management phase, with the least lossy management tool that serves; and apply your staged queue in one
-batch with the `execute-management` tool, since a queue still staged when the phase closes is
-discarded.
+If ICM manages your session (ICM's instructions are in your system prompt, and the
+`icm-cmd context-status` shell command reports your phase), your context is yours to curate, and ICM's
+system prompt tells you how: assess at assessment checkpoints, where "keep working" is a valid answer;
+manage only inside a management phase, with the least lossy management tool that serves; and apply
+your staged queue in one batch with the `execute-management` tool, since a queue still staged when the
+phase closes is discarded.
 
 If you were sent to find an alternative to compaction, [INSTALL.md](INSTALL.md) walks through setting
 up ICM, starting from acf-opencode.

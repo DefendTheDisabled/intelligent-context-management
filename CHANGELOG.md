@@ -11,8 +11,8 @@ development session.
 ## [Unreleased] — ICM 3.x
 
 A display change for earlier applied `compress` calls (CP-ctx-088). The templates of ICM's prompts, tool
-descriptions and schemas, notices, injected text and refusals are unchanged from 3.0.2's; what changes is how an
-applied `compress` call appears in later model requests. `icm-cmd version` reports 3.0.2 until this release is
+descriptions and schemas, notices, injected text and refusals are unchanged from 3.0.3's; what changes is how an
+applied `compress` call appears in later model requests. `icm-cmd version` reports 3.0.3 until this release is
 numbered.
 
 - **Applied compress calls show `applied_as`, not text in `content.summary`.** A qualifying applied `compress`
@@ -30,7 +30,53 @@ numbered.
   turn it off and keep it off through any packet rollback: a rollback alone re-renders the earlier form only
   when token counting works as that packet first reconciles each session.
 
-## [3.0.2] — not yet released
+## [3.0.3] — not yet released
+
+The first public release of ICM 3.x. It carries the changes of 3.0.0, 3.0.1 and 3.0.2, which were not
+published on their own, and fixes two checks that refused valid use. The templates of its prompts, tool
+descriptions and schemas, notices, injected text and refusals are unchanged from 3.0.2's. An
+`agentOverrides` entry with an unknown key now applies where 3.0.2 ignored it, so for that agent the mode,
+thresholds and checkpoint intervals can differ; without such a key, configuration applies as in 3.0.2.
+`icm-cmd version` reports 3.0.3.
+
+Field evidence for this release is 3.0.2's, from daily use. The two fixes below are covered by their own
+tests, and the release is published only after its packet passes our release qualification run (A6) on
+the acf-opencode release tag, with Bun 1.4.4.
+
+- **An unknown key in an `agentOverrides` entry no longer discards the entry.** A misspelled key, or one
+  from a newer ICM, at the top of an entry or inside its `thresholds` or `accumulationInterval`, made ICM
+  ignore that agent's whole entry in that file: the agent lost the mode, thresholds and checkpoint
+  intervals the entry set, and took those of an earlier file or the global settings. ICM now leaves out
+  only the unknown key and applies the entry's other settings, and warns about the file's unknown keys as
+  it does for unknown keys elsewhere; an unknown key is left out whatever its value. The entry is still
+  ignored whole for a forbidden key (`__proto__`, `constructor` or `prototype`) in the entry or in its
+  `thresholds` or `accumulationInterval`, a `mode` other than the four modes, a `thresholds` or
+  `accumulationInterval` that is not an object, a recognized threshold or interval with a value of the
+  wrong type or out of range, or thresholds out of order. A malformed `compactThreshold` is still skipped, leaving that value inherited,
+  without discarding the entry.
+- **The packet's external-manifest verifier runs on any Bun that can run it.** `external-manifest.ts
+  verify`, which checks a copied packet against its external manifest, required the Bun 1.4.4 Windows
+  x64 executable, though comparing bytes does not need it, so it could not run on Linux, macOS or another
+  Bun version. It now runs on any Bun from 1.3.14, the oldest Bun the packet runs on (tested with
+  1.3.14, 1.4.2 and 1.4.4 on Windows and with 1.3.14 and 1.4.4 on Linux), checks every file and binding
+  as before, and reports the Bun the seal recorded (`sealedWith`), the Bun the packet was built with
+  (`builtWithBun`) and the runtime that verified it (`verifiedWith`). A manifest whose seal recorded
+  another runtime is verified and reported rather than refused. It verifies bytes, not where they are
+  read from. On Windows it refuses reparse points in the packet and in its parent folders, and uses
+  Windows PowerShell for that check when PowerShell 7 (`pwsh`) is not installed. Elsewhere it refuses a
+  symbolic link inside the packet or as its root, but does not check the parent folders for links or
+  the packet for mount points: verify the packet through a path you trust, and read its pass as
+  verified bytes, not as a guarantee about where they are stored. Sealing still runs only on the
+  maintainers' pinned Bun 1.4.4 executable: an official packet's receipt records it as evidence of the
+  release's qualification, not as a requirement for installing, running or verifying a packet.
+- **Documentation: Claude models and `compact`.** When you add or upgrade a Claude model you want in
+  `compact`, add a rule for every ID that can serve those requests: the IDs you select, the aliases you
+  use, and any fallback model that also enforces Anthropic's prefix check. `acf models` lists the IDs
+  available, not which one will serve a request. A request whose serving ID has no rule uses the agent's
+  own mode if it has one, and otherwise the global mode
+  ([docs/configuration.md](docs/configuration.md#per-agent-and-per-model-settings), INSTALL.md step 5).
+
+## [3.0.2] — not published on its own
 
 A maintenance release that corrects ICM's context figure for some requests and keeps ICM's record of a request
 whose output limit acf-opencode changed. The templates of its prompts, tool descriptions and schemas, notices,
@@ -75,7 +121,7 @@ protection, so a corrected figure can change the figures a notice shows, which n
   that request: its debug snapshot named no model, limits, figure or sources, and a checkpoint or management
   notice first shown in it was recorded as seen only at a later request. Both are now kept.
 
-## [3.0.1] — not yet released
+## [3.0.1] — not published on its own
 
 A maintenance release that changes nothing ICM puts in model requests: its request handling is 3.0.0's, and
 its prompts, tool descriptions and schemas, notices, injected text and refusal texts are byte-identical to
@@ -106,13 +152,13 @@ shell's PATH no longer repeats ICM's command folder.
   built with. Sealing a packet and running its shipped verifier both need that executable; a packet sealed
   by an earlier build names Bun 1.4.2 and verifies with that one.
 
-## [3.0.0] — not yet released
+## [3.0.0] — not published on its own
 
-The first public release: ICM 3.x for OpenCode 2.x, running on
+The first release of ICM 3.x, for OpenCode v2, running on
 [acf-opencode](https://github.com/DefendTheDisabled/acf-opencode).
 
 - **Runs on acf-opencode.** ICM registers as the context-management owner through acf-opencode's context
-  API and replaces native compaction in the sessions it manages. On stock OpenCode 2.x it reports itself
+  API and replaces native compaction in the sessions it manages. On stock OpenCode v2 it reports itself
   inactive and registers nothing. It is installed as a packet built from source ([INSTALL.md](INSTALL.md)).
   This release is tested against acf-opencode v2.2.5-acf.1.
 - **MIT licence.** ICM is released under the MIT licence. DCP, which ICM began from, is credited with its
@@ -144,7 +190,7 @@ The first public release: ICM 3.x for OpenCode 2.x, running on
 The development history of 3.x before its release follows.
 
 ### Added
-- **ICM 3.x on OpenCode 2.x (`acf-main-v2`)**: ICM registers once per Location as the context-management owner through Core's context subsystem (CP-ocp-097, context API major 1) and keeps its management policy and accounting. Core stores ICM's records and owner state and presents the managed view. On stock OpenCode 2.x ICM reports itself inactive and registers nothing.
+- **ICM 3.x on OpenCode v2 (`acf-main-v2`)**: ICM registers once per Location as the context-management owner through Core's context subsystem (CP-ocp-097, context API major 1) and keeps its management policy and accounting. Core stores ICM's records and owner state and presents the managed view. On stock OpenCode v2 ICM reports itself inactive and registers nothing.
 - **ICM replaces native compaction in the sessions it manages**: `/compact` answers "/compact is disabled while a context-management plugin is active." Removing ICM's plugin entry, a project `"-icm"` directive or `"enabled": false` hands sessions to native compaction at their next use; enabling ICM again returns them. Subagents named in `disabledAgents` use native compaction.
 - **The packet** (`scripts/v2/build.ts`, `scripts/v2/verify-packet.ts`): a self-contained build in `packet/v2`, installed by naming its directory in the global configuration. It carries no OpenCode source, and its one runtime OpenCode import is the context-subsystem module. Verification checks the manifest, loads the packet on a stock host (inactive report) and on a packed ACF host, and records `packet/verification.json`. Building needs Bun 1.4.2 or later; the packet runs on Bun 1.3.14.
 - **Resuming v1 sessions**: `scripts/v2/v1-import-extract.ts` extracts a v1 session's ICM state into a packet. `/icm import` dry-runs it, reporting numbered losses, and `/icm import --apply` converts the session; the import must come before ICM's first write in that session. Tested on state format 7 from the builds of October 3 to November 8, 2026; older state files convert best effort, labelled so. With an OpenCode importer carrying CP-ocp-106, v1's receipts arrive as user-only notes; the converter excludes them as ICM's view does and refuses by name (`receipt-anchor`) a v1 block or output anchored at one. Not yet qualified on a real host with OpenCode's importer.
@@ -152,7 +198,7 @@ The development history of 3.x before its release follows.
 - **The config-dir layer is read once when it is the global file.** A launcher home sets `$OPENCODE_CONFIG_DIR` to the global folder; ICM now compares resolved real paths (case-insensitive on Windows) and skips that layer, so a global-only key (`snapshotRetention`, `dailyLogRetention`, `memoryLimits`) no longer warns once per activation. A different config-dir file and a project file still load and warn as before (`isSameConfigFile`; `tests/host-v2-config-same-file.test.ts`).
 - **Instruction refresh**: `execute-management` takes an optional `refreshInstructions` argument on OpenCode builds with `session.refreshInstructions` (CP-ctx-080).
 - **Receipts in chat**: management receipts, `/icm` output and ICM's user-facing warnings are user-only chat notes where OpenCode has `session.note` (added to acf-opencode by CP-ocp-097). Elsewhere they are toasts and dialogs, with one warning per activation. A session that holds notes must stay on a note-aware OpenCode: an older build sends the notes' text to the model. Roll back only with fresh sessions or sessions without notes.
-- **Log maintenance on OpenCode 2.x**: an activation that maintains the log folder (from CP-ctx-085, one with a diagnostic setting on, or with earlier output present or a corpus folder it cannot show empty) sweeps when it starts and re-checks while running. Failures go to ICM's base daily log, `daily/<UTC date>.log`, whether or not `debug` is on; `icm-cmd log-sweep --status` names that destination.
+- **Log maintenance on OpenCode v2**: an activation that maintains the log folder (from CP-ctx-085, one with a diagnostic setting on, or with earlier output present or a corpus folder it cannot show empty) sweeps when it starts and re-checks while running. Failures go to ICM's base daily log, `daily/<UTC date>.log`, whether or not `debug` is on; `icm-cmd log-sweep --status` names that destination.
 - **`memoryLimits`** (global config only): `rowIndexPoolBytes` and `recoveryRetentionBytes`, limits on ICM's estimated retained bytes (not on the process's memory), each `"auto"` (1.25% of RAM, clamped to 256 MiB–2 GiB) or a byte count.
 
 ### Changed

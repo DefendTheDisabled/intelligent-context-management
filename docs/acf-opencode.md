@@ -27,23 +27,47 @@ them. [INSTALL.md](../INSTALL.md) covers installing, upgrading and uninstalling.
   conformance and earlier command-line and packaging checks, not end-to-end qualification of this
   release. macOS has not been qualified.
 
+## What the packet check covers
+
+`bun scripts/v2/verify-packet.ts` ([INSTALL.md](../INSTALL.md#2-get-the-icm-packet)) runs no
+OpenCode and calls no model. It checks the packet manifest's file inventory and hashes, and that the
+manifest's declared host pin matches `c0-pin.json`, the acf-opencode commit whose context interface
+this ICM build was checked against; confirms that the packet's only runtime module import from
+OpenCode is the context-subsystem module; simulates a stock host, where ICM must report itself
+inactive and leave no management registrations active; and probes the exports of OpenCode's plugin
+package at the pinned commit, read with `git show` from the clone `ICM_HOST_REPO` names, changing
+nothing there. It stops at the first failing check and writes `packet/verification.json` on success.
+It does not establish full compatibility with the OpenCode you are running.
+
 ## How ICM runs inside acf-opencode
 
-ICM registers once per Location as the context-management owner, through acf-opencode's context
-subsystem. OpenCode then calls ICM's `owns` predicate and its five owner hooks, each within a time
-budget OpenCode sets:
+ICM registers once per Location (OpenCode v2's runtime for one project) as the context-management
+owner, the plugin that sets the policy, through acf-opencode's context subsystem. Only one owner can
+register in a Location: the first to register is the owner, and a second plugin that tries is
+refused rather than displacing it. OpenCode then calls ICM's `owns` predicate and its five owner
+hooks, each within a time budget OpenCode sets:
 
 - **`owns`** decides whether ICM manages a session. It declines subagents named in
   `contextAwareness.disabledAgents`, which then use native compaction.
 - **`preRender`** prepares the request's managed presentation before OpenCode renders it.
 - **`project`** estimates the request's size for capacity and overflow decisions.
-- **`floor`**, after every other producer, offers overflow withholding when the request would not fit.
-- **`prepared`** observes the final request.
+- **`floor`** offers overflow recovery on the assembled model request, before it is encoded, when
+  ICM projects that the request crosses its safety trigger below the model's input limit. Changes a
+  later HTTP hook makes to the encoded request are outside this check.
+- **`prepared`** observes the final request before it is encoded.
 - **`lifecycle`** reacts to fork, revert, import and reconcile events.
 
 OpenCode stores ICM's management records and owner state, presents the managed view at every
-model-facing history loader, and keeps the raw history intact. ICM registers its four tools through
-OpenCode's tool registry and `/icm` as a native command.
+model-facing history loader, and keeps the raw history intact. Each record refers to the original
+messages, which stay unchanged; the records stay consistent when a session is undone, forked or
+restarted, and undoing past an application reverts it. On the ordinary managed path, OpenCode can
+skip loading the bodies of messages wholly omitted from the managed view. ICM registers its four
+tools through OpenCode's tool registry and `/icm` as a native command.
+
+ICM has no position requirement in the `plugins` list. Plugins that edit the conversation run in
+list order; ICM accounts for messages other plugins add, wherever in the conversation they appear.
+When OpenCode reloads its plugins after a change, it keeps the unchanged entries before the first
+changed one and restarts active plugins from that entry onward.
 
 **Cache-aware placement.** A provider can reuse cached input only as far as the request is unchanged,
 so ICM keeps what changes rarely ahead of what changes often. This makes reuse possible; it does not

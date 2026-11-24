@@ -89,8 +89,9 @@ ratios.
 The slower figures are for particular events, not every request. What the subsystem provides is what
 lets ICM's decisions persist and apply everywhere: OpenCode's core keeps each decision as a record
 over the unchanged session history, applies it wherever history is loaded for the model, keeps it
-consistent through undo, forks and restarts, and checks the final request for overflow after every
-other part of OpenCode has added to it. Sean accepted the slower events for those benefits and has
+consistent through undo, forks and restarts, and checks the assembled model request for overflow
+before it is encoded (changes a later HTTP hook makes to the encoded request are outside that check).
+Sean accepted the slower events for those benefits and has
 since judged ICM 3.x's performance good enough for daily use. He expects further gains from multi-core
 execution in OpenCode and from implementing OpenCode and ICM in Rust; those are expectations, not
 commitments.

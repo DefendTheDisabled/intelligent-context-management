@@ -32,6 +32,10 @@ cannot see an import whose path is computed at run time; CI runs the selection i
 with no `.c0/`, so such a file fails there instead of passing unnoticed. `node scripts/test-public.mjs
 --list` prints the selection without running it.
 
+`tests/host-v2-external-manifest.test.ts` runs the packet's shipped verifier under Node in every run.
+To run it under Bun executables as well, list them in `ICM_TEST_VERIFIER_BUNS`, separated as in `PATH`
+(`;` on Windows, `:` elsewhere); unset, those runs are skipped.
+
 ## The full suite: `npm test` and `npm run typecheck`
 
 The rest of the suite, and the type check, compile against a pinned export of acf-opencode's
