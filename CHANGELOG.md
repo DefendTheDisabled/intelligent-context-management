@@ -8,7 +8,7 @@ development session.
 
 ---
 
-## [3.0.4] — not yet released
+## [3.0.4] — 2026-11-26
 
 The first public release of ICM 3.x. It carries the changes of 3.0.0, 3.0.1, 3.0.2 and 3.0.3, which were
 not published on their own, and makes `compact` ICM's default on recognized Claude and GPT routes whose
