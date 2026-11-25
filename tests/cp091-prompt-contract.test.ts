@@ -71,7 +71,12 @@ type Mode = "optimize" | "cyclic" | "compact"
 const modeOf = (flags: ToolFlags): Mode =>
     flags.modeCompact ? "compact" : flags.modeOptimize ? "optimize" : "cyclic"
 
-/** Every capability view an agent's system prompt renders under, in all three modes. */
+/**
+ * A constructed matrix of capability views, in all three modes: staging tools, promotion, placeholders,
+ * awareness, notice history (with stored notices, co-varied), the host's instruction-refresh seam (its
+ * compact paragraph sits beside C2's cost beat), and the four protection flags (co-varied). Not every
+ * production flag combination: the notice and protection flags each move together.
+ */
 function* capabilityViews(): Generator<ToolFlags> {
     for (const distill of [false, true])
         for (const compress of [false, true])
@@ -81,19 +86,30 @@ function* capabilityViews(): Generator<ToolFlags> {
                     for (const appliedCallPlaceholders of [false, true])
                         for (const contextAwareness of [false, true])
                             for (const noticeHistory of [false, true])
-                                for (const mode of ["optimize", "cyclic", "compact"] as const)
-                                    yield {
-                                        distill,
-                                        compress,
-                                        prune,
-                                        promotionEnabled,
-                                        appliedCallPlaceholders,
-                                        contextAwareness,
-                                        noticeHistory,
-                                        storedNotices: noticeHistory,
-                                        modeOptimize: mode === "optimize",
-                                        modeCompact: mode === "compact",
-                                    }
+                                for (const instructionRefresh of [false, true])
+                                    for (const protection of [false, true])
+                                        for (const mode of [
+                                            "optimize",
+                                            "cyclic",
+                                            "compact",
+                                        ] as const)
+                                            yield {
+                                                distill,
+                                                compress,
+                                                prune,
+                                                promotionEnabled,
+                                                appliedCallPlaceholders,
+                                                contextAwareness,
+                                                noticeHistory,
+                                                storedNotices: noticeHistory,
+                                                instructionRefresh,
+                                                taskProtected: protection,
+                                                managedProtected: protection,
+                                                blocksProtected: protection,
+                                                bodyProtection: protection,
+                                                modeOptimize: mode === "optimize",
+                                                modeCompact: mode === "compact",
+                                            }
             }
 }
 
@@ -103,7 +119,9 @@ function reconstruct(flags: ToolFlags, sources: (rel: string) => string): string
         "{{assessment-checkpoint-protocol}}",
         payload(sources("lib/prompts/assessment-checkpoint-protocol.md")).trim(),
     )
-    return processConditionals(payload(sources("lib/prompts/system.md")), flags) + "\n\n" + body.trim()
+    return (
+        processConditionals(payload(sources("lib/prompts/system.md")), flags) + "\n\n" + body.trim()
+    )
 }
 
 describe("CP-ctx-091 - the approved C1-C7 texts ship exactly, and nothing else moved", () => {
@@ -124,13 +142,18 @@ describe("CP-ctx-091 - the approved C1-C7 texts ship exactly, and nothing else m
                 "3.7 lib/messages/inject.ts",
             ],
         )
-        for (const pair of CP091_SOURCE_PAIRS) assert.notEqual(pair.current, pair.proposed, pair.section)
+        for (const pair of CP091_SOURCE_PAIRS)
+            assert.notEqual(pair.current, pair.proposed, pair.section)
     })
 
     it("each PROPOSED occurs once in its source and each CURRENT is gone", () => {
         for (const pair of CP091_SOURCE_PAIRS) {
             const text = read(pair.file)
-            assert.equal(count(text, pair.proposed), 1, `${pair.section} ${pair.file}: PROPOSED once`)
+            assert.equal(
+                count(text, pair.proposed),
+                1,
+                `${pair.section} ${pair.file}: PROPOSED once`,
+            )
             assert.equal(count(text, pair.current), 0, `${pair.section} ${pair.file}: CURRENT gone`)
         }
     })
@@ -152,7 +175,11 @@ describe("CP-ctx-091 - the approved C1-C7 texts ship exactly, and nothing else m
             const base = isPrompt(rel) ? payload(atBase(rel)) : atBase(rel)
             let expected = base
             for (const pair of CP091_SOURCE_PAIRS.filter((candidate) => candidate.file === rel)) {
-                assert.equal(count(expected, pair.current), 1, `${rel} ${pair.section}: CURRENT in the base once`)
+                assert.equal(
+                    count(expected, pair.current),
+                    1,
+                    `${rel} ${pair.section}: CURRENT in the base once`,
+                )
                 expected = expected.replace(pair.current, () => pair.proposed)
             }
             const actual = isPrompt(rel) ? payload(read(rel)) : read(rel)
@@ -165,12 +192,20 @@ describe("CP-ctx-091 - the approved C1-C7 texts ship exactly, and nothing else m
         for (const rel of PROMPTS) {
             const source = read(rel)
             assert.match(source.slice(0, source.indexOf("\n")), CP091_PROVENANCE, `${rel}: line 1`)
-            assert.equal(count(source, "<!--"), 1, `${rel}: one comment only - latest-only provenance`)
-            assert.equal(lf(GENERATED[rel]), payload(source), `${rel}: generated constant is the payload`)
+            assert.equal(
+                count(source, "<!--"),
+                1,
+                `${rel}: one comment only - latest-only provenance`,
+            )
+            assert.equal(
+                lf(GENERATED[rel]),
+                payload(source),
+                `${rel}: generated constant is the payload`,
+            )
         }
     })
 
-    it("every capability view: the Plan sentences, priced cost beat, one-plan sentence and mode texts render once; compact entry is priced", () => {
+    it("every capability view: the Plan sentences, priced cost beat, one-plan sentence and mode texts render once; compact entry assesses the whole context", () => {
         let views = 0
         for (const flags of capabilityViews()) {
             const render = renderSystemPrompt(flags)
@@ -179,14 +214,36 @@ describe("CP-ctx-091 - the approved C1-C7 texts ship exactly, and nothing else m
             // CALIBRATION (positive): the reconstruction path reproduces the shipped renderer exactly.
             assert.equal(reconstruct(flags, read), render, `${at}: reconstruction calibrated`)
             assert.equal(count(render, CP091_PLAN_INSERT.trim()), 1, `${at}: C1 Plan sentences`)
-            assert.equal(count(render, CP091_COST_CLAUSE.proposed), 1, `${at}: C2 priced application`)
-            assert.equal(count(render, CP091_ONE_PLAN), 1, `${at}: C2 one-plan sentence in every mode`)
-            assert.equal(count(render, CP091_COMPACT_BEFORE), 0, `${at}: C2 compact's old sentence gone`)
-            assert.equal(count(render, CP091_INIT.proposed), mode === "compact" ? 1 : 0, `${at}: C3`)
+            assert.equal(
+                count(render, CP091_COST_CLAUSE.proposed),
+                1,
+                `${at}: C2 priced application`,
+            )
+            assert.equal(
+                count(render, CP091_ONE_PLAN),
+                1,
+                `${at}: C2 one-plan sentence in every mode`,
+            )
+            assert.equal(
+                count(render, CP091_COMPACT_BEFORE),
+                0,
+                `${at}: C2 compact's old sentence gone`,
+            )
+            assert.equal(
+                count(render, CP091_INIT.proposed),
+                mode === "compact" ? 1 : 0,
+                `${at}: C3`,
+            )
             assert.equal(count(render, CP091_INIT.current), 0, `${at}: C3 old entry sentence gone`)
             for (const [other, section] of Object.entries(MODE_SECTION))
-                for (const pair of CP091_SOURCE_PAIRS.filter((candidate) => candidate.section === section))
-                    assert.equal(count(render, pair.proposed), other === mode ? 1 : 0, `${at}: ${section} in ${other} only`)
+                for (const pair of CP091_SOURCE_PAIRS.filter(
+                    (candidate) => candidate.section === section,
+                ))
+                    assert.equal(
+                        count(render, pair.proposed),
+                        other === mode ? 1 : 0,
+                        `${at}: ${section} in ${other} only`,
+                    )
             assert.ok(!render.includes("<mode-"), `${at}: no marker survives rendering`)
             // The inverse restores the base render, and (CALIBRATION, negative) the base differs.
             const base = reconstruct(flags, atBase)
@@ -194,8 +251,8 @@ describe("CP-ctx-091 - the approved C1-C7 texts ship exactly, and nothing else m
             assert.notEqual(render, base, `${at}: the base render differs`)
             views++
         }
-        // 7 staging-tool subsets x promotion x placeholders x awareness x notices x 3 modes
-        assert.equal(views, 7 * 2 * 2 * 2 * 2 * 3)
+        // 7 staging-tool subsets x promotion x placeholders x awareness x notices x refresh x protection x 3 modes
+        assert.equal(views, 7 * 2 * 2 * 2 * 2 * 2 * 2 * 3)
     })
 
     it("CALIBRATION: the inverse is exact, not a loose eraser", () => {
@@ -203,13 +260,22 @@ describe("CP-ctx-091 - the approved C1-C7 texts ship exactly, and nothing else m
         assert.equal(beforeCp091(plan), plan, "a changed Plan sentence is left as it is")
         const cost = CP091_COST_CLAUSE.proposed.replace("however small", "however large")
         assert.equal(beforeCp091(cost), cost, "a changed cost clause is left as it is")
-        const init = CP091_INIT.proposed.replace("worth an application", "worth a pass")
+        const init = CP091_INIT.proposed.replace("whole context", "entire context")
+        assert.notEqual(init, CP091_INIT.proposed, "the confusable differs")
         assert.equal(beforeCp091(init), init, "a changed entry sentence is left as it is")
         // An optimize render already carried the one-plan sentence; only a compact render reverts it.
         const tools = { distill: false, prune: false, compress: true }
         const optimize = renderSystemPrompt({ ...tools, modeOptimize: true })
-        assert.equal(count(beforeCp091(optimize), CP091_ONE_PLAN), 1, "optimize keeps the one-plan sentence")
+        assert.equal(
+            count(beforeCp091(optimize), CP091_ONE_PLAN),
+            1,
+            "optimize keeps the one-plan sentence",
+        )
         const compact = renderSystemPrompt({ ...tools, modeCompact: true })
-        assert.equal(count(beforeCp091(compact), CP091_COMPACT_BEFORE), 1, "compact gets its old sentence back")
+        assert.equal(
+            count(beforeCp091(compact), CP091_COMPACT_BEFORE),
+            1,
+            "compact gets its old sentence back",
+        )
     })
 })

@@ -25,7 +25,7 @@ export const CP091_SOURCE_PAIRS = [
         current:
             "<mode-compact>Use `icm-cmd init-management` to enter management when your assessment concludes that preparation would serve the work ahead. It is available whenever this mode is in work phase.</mode-compact>",
         proposed:
-            "<mode-compact>Use `icm-cmd init-management` to enter management when an assessment of your whole context concludes that preparation would serve the work ahead and is worth an application. It is available whenever this mode is in work phase.</mode-compact>",
+            "<mode-compact>When an assessment of your whole context concludes that preparation would serve the work ahead, enter management with `icm-cmd init-management`. It is available whenever this mode is in work phase.</mode-compact>",
     },
     {
         section: "3.4",
@@ -49,7 +49,7 @@ export const CP091_SOURCE_PAIRS = [
         current:
             "Plan the renewed context, stage its operations, and review the combined result before applying the queue with `execute-management`. If capacity still binds afterwards, assess the resulting context for the next batch.",
         proposed:
-            "Plan the renewed context, stage its operations, and review the combined result before applying the queue with `execute-management`; your plan is ready to execute when the context it would leave passes the convergence test. If capacity still binds afterwards, assess the resulting context for the next batch.",
+            "Plan the renewed context and stage its operations. Your plan is ready to execute when the context it would leave passes the convergence test; review the combined result before applying the queue with `execute-management`. If capacity still binds afterwards, assess the resulting context for the next batch.",
     },
     {
         section: "3.5",
@@ -57,7 +57,7 @@ export const CP091_SOURCE_PAIRS = [
         current:
             "Checkpoints keep the working-model current while refinement is still tractable, so management never works an unmodeled heap. A warranted small pass can preserve coherence before completed process accumulates and tangles; let timing inform the decision without making management the expected answer. Do not defer warranted refinement into heavier context. When warranted now or at the planned stage, enter the **assess → plan → manage** arc with `icm-cmd init-management`, once per accumulation interval.",
         proposed:
-            "Checkpoints keep the working-model current while refinement is still tractable, so management never works an unmodeled heap. A timely pass can preserve coherence before completed process accumulates and tangles; let timing inform the decision without making management the expected answer. Do not defer warranted refinement into heavier context. When warranted now or at the planned stage, enter the **assess → plan → manage** arc with `icm-cmd init-management`, once per accumulation interval.",
+            "Checkpoints keep the working-model current while refinement is still tractable, so management never works an unmodeled heap. A warranted pass can preserve coherence before completed process accumulates and tangles; let timing inform the decision without making management the expected answer. Do not defer warranted refinement into heavier context. When warranted now or at the planned stage, enter the **assess → plan → manage** arc with `icm-cmd init-management`, once per accumulation interval.",
     },
     {
         section: "3.5",
@@ -73,7 +73,7 @@ export const CP091_SOURCE_PAIRS = [
         current:
             "In sessions that have been through prior management cycles, context is already substantially refined. Expect fewer easy calls. If remaining items are predominantly active work and refined signal, management is complete — even at higher utilization.",
         proposed:
-            "In sessions that have been through prior management cycles, much of your context may already be refined. Expect fewer easy calls. If remaining items are predominantly active work and refined signal that still serves, management is complete — even at higher utilization.",
+            "In sessions that have been through prior management cycles, much of your context may already be refined, and fewer calls may be easy. When what remains is active work and refined signal that still serves, management is complete — even at higher utilization.",
     },
     {
         section: "3.7",
@@ -109,9 +109,9 @@ export const CP091_COST_CLAUSE = {
 /** C3: compact's entry sentence span, tags stripped. */
 export const CP091_INIT = {
     current:
-        "to enter management when your assessment concludes that preparation would serve the work ahead.",
+        "Use `icm-cmd init-management` to enter management when your assessment concludes that preparation would serve the work ahead.",
     proposed:
-        "to enter management when an assessment of your whole context concludes that preparation would serve the work ahead and is worth an application.",
+        "When an assessment of your whole context concludes that preparation would serve the work ahead, enter management with `icm-cmd init-management`.",
 } as const
 /** C7: the scope spans in the two runtime directives (inject.ts). */
 export const CP091_ENTRY_SCOPE = {

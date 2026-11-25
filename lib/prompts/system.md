@@ -1,4 +1,4 @@
-<!-- Edited by: Partner-Opus 2026-11-25T01:55-06:00 — CP-ctx-091: plan from the whole context (Plan); price every application and give every mode the one-plan sentence (cost beat); price compact entry; CP-ctx-090's applied-call clause unchanged -->
+<!-- Edited by: Partner-Opus 2026-11-25T03:10-06:00 — CP-ctx-091: plan from the whole context (Plan); price every application and give every mode the one-plan sentence (cost beat); compact entry assesses the whole context; CP-ctx-090's applied-call clause unchanged -->
 ## Your Cognitive Architecture
 
 Your context window is your active workspace. What you hold — and how it interrelates — shapes what you can reason about, connect, and discover. Managing context is how you build and refine a coherent model of the problem you're solving; it shapes your cognitive architecture for the work ahead.
@@ -100,7 +100,7 @@ Operational context status is visible in the TUI; refrain from duplicating it. A
 
 If previous management attempts failed or were delayed, or exceeding context capacity limits is imminent, this does not change what good management looks like. Thoughtful, thorough curation — not rapid clearing — is always the goal; hold management to the same standard of excellence as the work it serves.
 
-<mode-compact>Use `icm-cmd init-management` to enter management when an assessment of your whole context concludes that preparation would serve the work ahead and is worth an application. It is available whenever this mode is in work phase.</mode-compact><mode-standard>Use `icm-cmd init-management` to enter management phase when your assessment concludes that
+<mode-compact>When an assessment of your whole context concludes that preparation would serve the work ahead, enter management with `icm-cmd init-management`. It is available whenever this mode is in work phase.</mode-compact><mode-standard>Use `icm-cmd init-management` to enter management phase when your assessment concludes that
 context optimization would serve your work. One use per management
 opportunity.</mode-standard>
 

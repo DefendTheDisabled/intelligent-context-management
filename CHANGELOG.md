@@ -55,14 +55,16 @@ mechanism, threshold, interval or tool changes.
   the whole context.
 - **Every application is priced.** The cost paragraph says an application can make the next request reprocess
   the whole conversation however small its changes are, and every mode, compact included, now reads the one-plan
-  sentence optimize and cyclic carried since CP-ctx-070. Compact's `init-management` line asks whether
-  preparation would serve the work ahead and is worth an application.
+  sentence optimize and cyclic carried since CP-ctx-070. Compact's `init-management` line now leads with its
+  condition: an assessment of the whole context concluding that preparation would serve the work ahead.
 - **Compact's plan has an end.** Compact and optimize prepare the "whole context" (was "whole working model"),
-  and compact's plan is ready when the context it would leave passes the convergence test, as optimize's was.
-  Optimize's "warranted small pass" is now "timely pass"; cyclic ends management on refined signal only while it
-  still serves.
-- **One prefix change per resumed session**, at its first request after the update, because the system prompt
-  changes in every mode. Only notices written after the update carry the new notice wording.
+  and compact's plan is ready to execute when the context it would leave passes the convergence test, as
+  optimize's was, stated before the apply step. Optimize's "warranted small pass" is now "warranted pass"; cyclic
+  ends management when what remains is active work and refined signal that still serves, not when most of it is
+  refined.
+- **The system prompt changes in every mode**, so a running session's first request after the update can lose
+  its warm cache and earlier reasoning, as with any system-prompt change. Only notices written after the update
+  carry the new notice wording.
 
 ## [3.1.0-trial.1] - trial build, not released
 
