@@ -301,7 +301,6 @@
                         "max-task-performance",
                         "max-coding-performance"
                     ],
-                    "default": "cyclic",
                     "description": "Management mode. 'cyclic' (default): capacity-threshold management cycles. 'optimize': model-driven quality assessment with accumulation checkpoints. 'auto': selects mode based on model context limit. 'active': deprecated, maps to cyclic. Legacy names accepted for backward compatibility."
                 },
                 "thresholds": {

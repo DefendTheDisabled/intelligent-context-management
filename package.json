@@ -1,7 +1,7 @@
 {
     "$schema": "https://json.schemastore.org/package.json",
     "name": "@defendthedisabled/intelligent-context-management",
-    "version": "3.0.3",
+    "version": "3.0.4",
     "private": true,
     "type": "module",
     "description": "OpenCode plugin for intelligent, threshold-activated context window management with conservation-first philosophy",

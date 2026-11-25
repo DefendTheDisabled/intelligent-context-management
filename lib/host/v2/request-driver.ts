@@ -46,6 +46,8 @@ export interface IcmV2ContextEvent {
     readonly assistantMessageID?: SessionMessage.ID
     readonly agent: Agent.ID
     readonly model: Model.Ref
+    /** The model ID Core sends to the provider (`session.context`, model-request.ts). */
+    readonly apiModelID?: string
     readonly notices?: PreRenderFacts["notices"]
     readonly tools: Parameters<typeof observeManagementTools>[0]["tools"]
     messages: Message[]
@@ -524,8 +526,15 @@ export function createIcmV2RequestDriver(options: {
             return
         }
         if (drafts.get(entry)?.id !== id)
-            resolveRequestMode(state, options.config, undefined, (message, detail) =>
-                logger(event.sessionID).warn(message, detail),
+            resolveRequestMode(
+                state,
+                options.config,
+                undefined,
+                (message, detail) => logger(event.sessionID).warn(message, detail),
+                {
+                    apiModelId: event.apiModelID,
+                    debug: (message, detail) => logger(event.sessionID).debug(message, detail),
+                },
             )
         const stored = event.notices?.requestOnly !== "allow" || !Array.isArray(event.tail)
         if (!event.notices) await absent(event.sessionID, "notices")

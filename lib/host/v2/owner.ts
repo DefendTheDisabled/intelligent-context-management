@@ -224,6 +224,8 @@ export function createIcmV2Owner(
                             agentName: facts.agent,
                             modelId: facts.model.id,
                             variant: undefined,
+                            providerId: facts.model.providerID,
+                            apiModelId: facts.apiModelID,
                         },
                     )
                     initializedPolicies.add(entry)

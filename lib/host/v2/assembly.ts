@@ -281,7 +281,11 @@ export async function assembleIcmV2Driver(
                     Object.assign(fallback.requestContext, { requestOnly: event.notices?.requestOnly,
                         servingModel: { providerID: event.model.providerID, modelID: event.model.id } })
                     observeManagementTools(event, fallback, config)
-                    resolveRequestMode(fallback, config)
+                    // The request's own API model ID chooses the mode as on the ordinary path
+                    // (CP-ctx-089); the request-only compact warning goes to the session log.
+                    resolveRequestMode(fallback, config, undefined,
+                        (message, detail) => logger.forSession(event.sessionID).warn(message, detail),
+                        { apiModelId: event.apiModelID })
                     const text = renderIcmSystemPrompt(fallback, config, { instructionRefresh: instructionRefresh !== undefined })
                     if (text !== undefined) event.system.push({ type: "text", text })
                     return
