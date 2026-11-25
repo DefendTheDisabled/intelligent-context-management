@@ -70,6 +70,7 @@ describe("CP-ctx-089 selector: documented reasoning binding by provider and back
             ["anthropic", "opus-5-5", undefined], // an alias alone is not coverage
             ["anthropic", "claude-opus-5-5", "claude-opus-5"], // the API ID names the backing model
             ["anthropic", "claude-opus-5-5", "my-gateway-model-7"], // a present API ID is not overridden
+            ["anthropic", "claude-opus-5-5", ""], // a supplied API ID decides even when empty
             ["openrouter", "anthropic/claude-opus-5-5", "anthropic/claude-opus-5-5"],
             ["google-vertex", "claude-opus-5-5@20261101", undefined],
             ["", "claude-opus-5-5", "claude-opus-5-5"],
@@ -249,6 +250,19 @@ describe("CP-ctx-089 request refresh: the request's own API model ID", () => {
         assert.equal(modeApi.resolveRequestMode(state, config, undefined, () => {}, { apiModelId: "claude-opus-5-5" }), "optimize")
         assert.equal(state.enrolledContextAwareness.configuredMode, "compact")
     })
+    it("uses the request's own agent for the mode, keeping the enrolled numeric policy", () => {
+        const config = configApi.deepCloneConfig(configApi.defaultConfig)
+        config.contextAwareness.agentOverrides = { "state-manager": { mode: "cyclic" } }
+        const state = stateFor("openai", "gpt-6.2-sol")
+        state.agentName = "partner"
+        const select = (agentName?: string) =>
+            modeApi.resolveRequestMode(state, config, undefined, () => {}, { apiModelId: "gpt-6.2-sol", agentName })
+        assert.equal(select(), "compact", "the cached agent has no mode of its own")
+        const interval = state.enrolledContextAwareness.accumulationInterval
+        assert.equal(select("state-manager"), "cyclic")
+        assert.equal(state.enrolledContextAwareness.modeSource, "agentOverride")
+        assert.equal(state.enrolledContextAwareness.accumulationInterval, interval)
+    })
     it("writes one debug witness at first selection and on change only", () => {
         const config = configApi.deepCloneConfig(configApi.defaultConfig)
         const state = stateFor("openai", "gpt-6.2-sol")
@@ -265,6 +279,8 @@ describe("CP-ctx-089 request refresh: the request's own API model ID", () => {
                 ["cyclic", "global", "gpt-6.1-sol"],
             ],
         )
+        // Scalars, because the logger drops long object fields.
+        assert.equal(seen[0]?.servingModel, "openai/gpt-6.2-sol")
     })
 })
 

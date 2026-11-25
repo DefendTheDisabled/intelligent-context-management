@@ -72,7 +72,8 @@ const versionOf = (
     route: ReasoningBindingRoute,
     parse: (id: string) => Version | undefined,
 ): Version | undefined => {
-    const id = route.apiModelId || route.modelId
+    // A supplied API ID decides even when it does not parse; only an absent one falls back.
+    const id = route.apiModelId ?? route.modelId
     return id ? parse(id) : undefined
 }
 

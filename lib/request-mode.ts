@@ -14,6 +14,8 @@ type Sink = (message: string, details?: Record<string, unknown>) => void
 export interface RequestModeSelection {
     /** The model ID Core sends to the provider: the request's context event `apiModelID`. */
     readonly apiModelId?: string
+    /** The request's own agent (its context event's `agent`). Mode only: the pinned numeric policy stays. */
+    readonly agentName?: string
     /** Debug witness of the mode actually selected, written on first selection and on change. */
     readonly debug?: Sink
 }
@@ -36,7 +38,9 @@ export function resolveRequestMode(
     const preferences = state.requestContext.servingModel
         ? resolveEnrolledContextAwarenessPolicy(
               config.contextAwareness,
-              state.agentName!,
+              // The request's own agent where the caller has it: `state.agentName` is bound by the
+              // accounting preparation, which a request can skip until after its mode is chosen.
+              selection?.agentName ?? state.agentName!,
               serving?.modelID,
               serving?.providerID,
               // The request's own API model ID, never a cached one: the same configured ID can name
@@ -58,7 +62,8 @@ export function resolveRequestMode(
     let mode = preferences.configuredMode
     if (mode === "compact" && effectiveDelivery(state.requestContext) !== "refuse") {
         mode = "optimize"
-        // The process's one warning goes to a sink that records it; a caller without one leaves it owed.
+        // One warning attempt per process, made only through a caller-supplied sink; a caller
+        // without one leaves it owed. Whether the sink records it is the sink's (a log level).
         if (!warnedRequestOnlyCompact && warn) {
             warnedRequestOnlyCompact = true
             warn("Compact requires stored delivery; using optimize for request-only delivery", {
@@ -78,12 +83,14 @@ export function resolveRequestMode(
         selection?.debug &&
         (mode !== previousMode || preferences.modeSource !== enrolled.modeSource)
     ) {
+        // Scalars only: the logger drops object fields whose JSON is 50 characters or longer.
         selection.debug("Mode selected", {
             mode,
             configuredMode: preferences.configuredMode,
             modeSource: preferences.modeSource,
-            servingModel: serving,
+            servingModel: serving ? `${serving.providerID ?? ""}/${serving.modelID ?? ""}` : null,
             apiModelId: selection.apiModelId ?? null,
+            agent: selection.agentName ?? state.agentName ?? null,
         })
     }
     return mode
