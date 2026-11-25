@@ -6,6 +6,7 @@ import { sendToast } from "./host/notifications"
 import type { EnrolledContextAwarenessPolicy, ManagementMode, SessionState } from "./state/types"
 import { parseCompactThreshold, type CompactThreshold } from "./compact-threshold"
 import type { Logger } from "./logger"
+import { reasoningBindingFamily } from "./reasoning-binding"
 
 /** Host-neutral config-loading input; these are API options, not icm.jsonc keys. */
 export interface ConfigInput {
@@ -155,7 +156,10 @@ export type AgentContextAwarenessOverrides = Record<string, AgentContextAwarenes
 
 export interface ContextAwarenessConfig {
     enabled: boolean
-    mode: ManagementMode | "active" // "active" accepted for backward compat, resolves to "cyclic"
+    /** Absent when no layer sets it (CP-ctx-089): ICM's own default, `cyclic` except on a route
+     *  `reasoningBindingFamily` covers, which gets `compact`. An explicit value, `cyclic` included,
+     *  applies to every model. "active" is accepted for backward compat and resolves to "cyclic". */
+    mode?: ManagementMode | "active"
     thresholds: ContextAwarenessThresholds
     accumulationInterval: AccumulationInterval
     compactThreshold?: CompactThreshold
@@ -166,7 +170,7 @@ export interface ContextAwarenessConfig {
     sunsetSteps: number
     /** Step-based recency protection. 0 = disabled, >0 = steps before eligible for management. */
     stepProtection: number
-    modeAutoThreshold: number // models >= this context limit get mode-optimize
+    modeAutoThreshold: number // under auto, models >= this context limit get optimize, others cyclic; built-in compact routes excepted (CP-ctx-089)
     modelModes: Record<string, string> // per-model mode overrides
     agentModes: Record<string, string> // per-agent mode overrides
     agentOverrides: AgentContextAwarenessOverrides
@@ -1020,7 +1024,7 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
             if (!validModes.includes(contextAwareness.mode)) {
                 errors.push({
                     key: "contextAwareness.mode",
-                    expected: '"cyclic" | "optimize" | "auto" | "active"',
+                    expected: '"cyclic" | "optimize" | "compact" | "auto" | "active"',
                     actual: JSON.stringify(contextAwareness.mode),
                 })
             }
@@ -1451,7 +1455,7 @@ export const defaultConfig: PluginConfig = {
     protectedDistilledOutputs: false,
     contextAwareness: {
         enabled: true,
-        mode: "cyclic",
+        // No `mode`: unset is ICM's own default, distinct from an explicit "cyclic" (CP-ctx-089).
         thresholds: {
             advisory: 0,
             managementPhase: 90,
@@ -2185,11 +2189,22 @@ function getCanonicalLegacyMode(
     return value === "cyclic" || value === "optimize" || value === "compact" ? value : undefined
 }
 
+/**
+ * The serving route's provider and API model ID, which CP-ctx-089's built-in choice reads. Passed
+ * apart from `providerId` because a `providerId` also reorders the explicit rules (H4); enrollment
+ * supplies the route without changing CP039's enrollment order.
+ */
+export interface ModeResolutionRoute {
+    readonly providerId?: string
+    readonly apiModelId?: string | null
+}
+
 export function resolveEnrolledContextAwarenessPolicy(
     contextAwareness: ContextAwarenessConfig,
     agentName: string,
     modelId?: string,
     providerId?: string,
+    route?: ModeResolutionRoute,
 ): EnrolledContextAwarenessPolicy {
     const agentOverrides = isObjectRecord(contextAwareness.agentOverrides)
         ? contextAwareness.agentOverrides
@@ -2230,6 +2245,23 @@ export function resolveEnrolledContextAwarenessPolicy(
             configuredMode = resolveMode(contextAwareness.mode)
             modeSource = "global"
         }
+    }
+
+    // CP-ctx-089: where the choice is left to ICM — no mode set at any level, or `auto` — a route
+    // whose provider documents dropping reasoning after a prefix edit gets compact. Every explicit
+    // mode above, an explicit global `cyclic` included, wins.
+    const leftToIcm =
+        configuredMode === "auto" || (modeSource === "global" && contextAwareness.mode === undefined)
+    if (
+        leftToIcm &&
+        reasoningBindingFamily({
+            providerId: route?.providerId ?? providerId,
+            modelId,
+            apiModelId: route?.apiModelId,
+        })
+    ) {
+        configuredMode = "compact"
+        modeSource = "reasoningBinding"
     }
 
     const thresholds = Object.freeze({
@@ -2314,14 +2346,17 @@ function mergeContextAwareness(
         ? override.agentOverrides
         : undefined
 
-    // Resolve mode first — it determines threshold defaults
-    const mode = resolveMode(override.mode ?? base.mode)
-    // "auto" has no own defaults — falls back to cyclic
-    const modeDefaults = MODE_THRESHOLD_DEFAULTS[mode] ?? MODE_THRESHOLD_DEFAULTS["cyclic"]
+    // Resolve mode first — it determines threshold defaults. A mode no layer sets stays unset
+    // (CP-ctx-089): ICM's own default, which `resolveEnrolledContextAwarenessPolicy` applies.
+    const configured = override.mode ?? base.mode
+    const mode = configured === undefined ? undefined : resolveMode(configured)
+    // "auto" and an unset mode have no own defaults — they fall back to cyclic's
+    const modeDefaults =
+        (mode && MODE_THRESHOLD_DEFAULTS[mode]) ?? MODE_THRESHOLD_DEFAULTS["cyclic"]
 
     return {
         enabled: override.enabled ?? base.enabled,
-        mode,
+        ...(mode === undefined ? {} : { mode }),
         thresholds: {
             // User-explicit thresholds override mode defaults.
             // If user provides override.thresholds but not a specific key,
@@ -2568,7 +2603,9 @@ export function deepCloneConfig(config: PluginConfig): PluginConfig {
         protectedDistilledOutputs: config.protectedDistilledOutputs,
         contextAwareness: {
             enabled: config.contextAwareness.enabled,
-            mode: config.contextAwareness.mode,
+            ...(config.contextAwareness.mode === undefined
+                ? {}
+                : { mode: config.contextAwareness.mode }),
             thresholds: { ...config.contextAwareness.thresholds },
             accumulationInterval: { ...config.contextAwareness.accumulationInterval },
             compactThreshold: parseCompactThreshold(config.contextAwareness.compactThreshold),

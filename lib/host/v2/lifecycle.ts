@@ -43,9 +43,15 @@ export interface LifecycleLog {
 export function enrollColdPolicy(
     state: SessionState,
     contextAwareness: ContextAwarenessConfig,
-    facts: { readonly agent: string; readonly model: { readonly id: string } },
+    facts: {
+        readonly agent: string
+        readonly model: { readonly id: string; readonly providerID?: string }
+        readonly apiModelID?: string
+    },
 ) {
-    state.enrolledContextAwareness ??= resolveEnrolledContextAwarenessPolicy(contextAwareness, facts.agent, facts.model.id)
+    // CP-ctx-089: the route reaches only the built-in choice; the enrollment order is unchanged.
+    state.enrolledContextAwareness ??= resolveEnrolledContextAwarenessPolicy(contextAwareness, facts.agent, facts.model.id,
+        undefined, { providerId: facts.model.providerID, apiModelId: facts.apiModelID })
     return state.enrolledContextAwareness
 }
 

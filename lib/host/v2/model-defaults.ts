@@ -3,7 +3,9 @@ import type { Model } from "@opencode/schema/model"
 import type { PluginConfig } from "../../config"
 
 // The published SDK predates CP-075. This is its additive catalog field, not
-// a user-config write; the host resolves requestOnly > default > allow.
+// a user-config write. acf-opencode resolves the user's requestOnly first, and otherwise
+// refuses (CP-ocp-108, core session/notice.ts `policy`); `default: "refuse"` then only names
+// the plugin as the policy's source. Built-in compact routes (CP-ctx-089) need no entry here.
 type NoticeModel = Model.Info & {
     notices?: { default?: "allow" | "refuse" }
     settings?: { notices?: { requestOnly?: "allow" | "refuse" } }

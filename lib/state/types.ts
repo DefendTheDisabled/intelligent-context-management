@@ -54,7 +54,13 @@ export type OrdinaryEpochRelation = "same" | "refinement" | "transition" | "unes
 /** Enrollment pins numeric policy; H4 may replace only the current mode and its source. */
 export interface EnrolledContextAwarenessPolicy {
     readonly configuredMode: ManagementMode
-    readonly modeSource: "agentOverride" | "legacyAgentMode" | "modelMode" | "global"
+    /** `reasoningBinding`: ICM's built-in compact choice for a covered route (CP-ctx-089). */
+    readonly modeSource:
+        | "agentOverride"
+        | "legacyAgentMode"
+        | "modelMode"
+        | "global"
+        | "reasoningBinding"
     readonly thresholds: Readonly<{
         advisory: number
         managementPhase: number

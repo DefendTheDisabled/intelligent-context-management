@@ -301,8 +301,7 @@
                         "max-task-performance",
                         "max-coding-performance"
                     ],
-                    "default": "cyclic",
-                    "description": "Management mode. 'cyclic' (default): capacity-threshold management cycles. 'optimize': model-driven quality assessment with accumulation checkpoints. 'auto': selects mode based on model context limit. 'active': deprecated, maps to cyclic. Legacy names accepted for backward compatibility."
+                    "description": "When ICM invites or opens management. 'optimize': assessment checkpoints after a set amount of accumulated work. 'compact': designed for fewer changes to earlier context, each renewing the whole working context, for models whose provider drops earlier reasoning after such a change. 'cyclic': no scheduled checkpoints by default. 'auto': ICM chooses per model. Unset or 'auto', ICM uses 'compact' for Claude 5.1+ on the anthropic or amazon-bedrock provider and GPT-6.2+ on openai, judged by the model ID sent to the provider; otherwise unset is 'cyclic' and 'auto' chooses by modeAutoThreshold. An explicit mode applies to every model, below modelModes and agentOverrides. 'active' and older names map to 'cyclic'."
                 },
                 "thresholds": {
                     "type": "object",
@@ -464,13 +463,13 @@
                 "modeAutoThreshold": {
                     "type": "number",
                     "default": 300000,
-                    "description": "Models with context limit >= this value get mode-optimize when mode is 'auto'"
+                    "description": "With mode 'auto', the context window (OpenCode's limit.context for the model, not its input window) at or above which ICM chooses 'optimize' rather than 'cyclic'. Models ICM gives 'compact' by default are not affected."
                 },
                 "modelModes": {
                     "type": "object",
                     "additionalProperties": { "type": "string" },
                     "default": {},
-                    "description": "Serving-model mode rules: exact provider/model keys are preferred; legacy bare model IDs remain supported. Recognized values are cyclic, optimize and compact. A matching serving-model rule outranks an agent mode preference; compact requires effective stored delivery."
+                    "description": "Mode for the model serving each request. Keys are exact: a provider/model key is checked before a bare model ID, and neither matches other IDs. Values: cyclic, optimize or compact. A matching rule outranks agent and global modes and ICM's built-in compact choice: use one to keep a model out of compact, or to give compact to a route ICM does not cover. compact needs stored notice delivery; under request-only delivery it runs as optimize."
                 },
                 "agentModes": {
                     "type": "object",
@@ -491,7 +490,8 @@
                         "properties": {
                             "mode": {
                                 "type": "string",
-                                "enum": ["cyclic", "optimize", "compact", "auto"]
+                                "enum": ["cyclic", "optimize", "compact", "auto"],
+                                "description": "This agent's mode. It outranks agentModes and the global mode, not a matching modelModes rule. 'auto' leaves the choice to ICM, as the global 'auto' does, including the built-in compact choice."
                             },
                             "thresholds": {
                                 "type": "object",

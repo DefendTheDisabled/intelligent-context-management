@@ -14,7 +14,9 @@ A second display for earlier applied `compress` calls (CP-ctx-090), replacing 3.
 use. Agents copied each earlier display into new calls; this one leaves nothing in the call to copy. It changes
 three texts agents read: the system prompt's sentence about applied calls, and the refusals for a `compress` call
 missing `content` or `content.summary`. Other templates, the offered tool schemas and the other refusals are
-unchanged from 3.1.0-trial.1's. `icm-cmd version` reports 3.1.0-trial.2.
+unchanged from 3.1.0-trial.1's. It also carries CP-ctx-089, 3.0.4's mode change: where the mode is left to ICM
+(unset or `auto`), Claude 5.1+ on anthropic/amazon-bedrock and GPT-6.2+ on openai get `compact`; an explicit mode
+or rule still wins. `icm-cmd version` reports 3.1.0-trial.2.
 
 - **An applied compress call shows `{}` and a note.** A qualifying `compress` call shows its arguments as `{}`,
   and its result, in place of `Queued compress …`, as a note from ICM naming the block it was applied as, with

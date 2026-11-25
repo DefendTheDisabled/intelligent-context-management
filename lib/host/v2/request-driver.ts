@@ -46,6 +46,8 @@ export interface IcmV2ContextEvent {
     readonly assistantMessageID?: SessionMessage.ID
     readonly agent: Agent.ID
     readonly model: Model.Ref
+    /** The model ID Core sends to the provider (`session.context`, model-request.ts). */
+    readonly apiModelID?: string
     readonly notices?: PreRenderFacts["notices"]
     readonly tools: Parameters<typeof observeManagementTools>[0]["tools"]
     messages: Message[]
@@ -511,6 +513,20 @@ export function createIcmV2RequestDriver(options: {
             declare: undefined,
         })
         observeManagementTools(event, state, options.config)
+        // Every attempt chooses its own mode (CP-ctx-089 D7): Core can retry under the same row on another
+        // serving route or delivery policy. Only the mode and its source change; the row's capture, stored
+        // write and clocks below still run once per row, and the prompt and tools follow this attempt's mode.
+        resolveRequestMode(
+            state,
+            options.config,
+            undefined,
+            (message, detail) => logger(event.sessionID).warn(message, detail),
+            {
+                apiModelId: event.apiModelID,
+                agentName: event.agent,
+                debug: (message, detail) => logger(event.sessionID).debug(message, detail),
+            },
+        )
         const appendSystem = () => {
             if (!current(event.sessionID, entry, state)) return
             const system = renderIcmSystemPrompt(state, options.config, { instructionRefresh: options.instructionRefresh })
@@ -523,10 +539,6 @@ export function createIcmV2RequestDriver(options: {
             appendSystem()
             return
         }
-        if (drafts.get(entry)?.id !== id)
-            resolveRequestMode(state, options.config, undefined, (message, detail) =>
-                logger(event.sessionID).warn(message, detail),
-            )
         const stored = event.notices?.requestOnly !== "allow" || !Array.isArray(event.tail)
         if (!event.notices) await absent(event.sessionID, "notices")
         else if (event.notices.requestOnly === "allow" && !Array.isArray(event.tail))

@@ -20,12 +20,14 @@ import { decodeIcmV2State } from "../lib/host/v2/state"
 function deferred() { let resolve!: () => void; const promise = new Promise<void>((done) => resolve = done); return { promise, resolve } }
 async function harness(options: { restore?: () => Promise<void>; runtimeFailure?: boolean; toast?: () => Promise<void>; disabled?: boolean; figure?: (event: IcmV2ContextEvent) => number; beforeCapture?: () => Promise<void>; subagent?: boolean; nativeNotices?: boolean; snapshot?: Snapshot
     /** CP-ctx-080: Core's refresh seam on the host session, and the configured mode. */
-    refreshSeam?: (input: unknown) => Promise<unknown>; mode?: "optimize" | "compact" } = {}) {
+    refreshSeam?: (input: unknown) => Promise<unknown>; mode?: "optimize" | "compact" | null } = {}) {
     const config = deepCloneConfig(defaultConfig)
     config.enabled = !options.disabled
     config.snapshots = "off"
     config.contextAwareness.modelModes = {}
-    config.contextAwareness.mode = options.mode ?? "optimize"
+    // null: no mode configured, ICM's own default (CP-ctx-089).
+    if (options.mode === null) delete config.contextAwareness.mode
+    else config.contextAwareness.mode = options.mode ?? "optimize"
     config.contextAwareness.disabledAgents = ["excluded-worker"]
     config.tools.settings.appliedCallPlaceholders = false
     // Core supplies parentage to owns (Q-AS); the subagent option is the same immutable fact for preRender's lookup.
@@ -851,4 +853,31 @@ test("CP-ctx-080 I-4: the cold-failure fallback's known system text carries the 
             assert.equal(text.includes(CP080_SENTENCE), seam)
         } finally { await runtime.dispose() }
     }
+})
+test("CP-ctx-089 assembly: the cold-failure prompt chooses its mode from the event's API model ID", async () => {
+    const { MODE_COMPACT } = await import("../lib/prompts/_codegen/mode-compact.generated")
+    const { MODE_CYCLIC } = await import("../lib/prompts/_codegen/mode-cyclic.generated")
+    const promptFor = async (apiModelID: string) => {
+        const failed = await harness({ mode: null, restore: async () => { throw new Error("cold read failed") } })
+        const runtime = (await failed.setup())!
+        // The preparation and its context event share the serving model, as Core pairs them.
+        const served = { ...facts(), model: { id: "opus-5-5", providerID: "anthropic" } as ReturnType<typeof facts>["model"], apiModelID }
+        await failed.core.drive.enroll(served)
+        await assert.rejects(Promise.resolve(runtime.owner.registration.hooks.preRender(served)), /cold read failed/)
+        const event: IcmV2ContextEvent = { ...failed.makeEvent("msg_cp089_fallback"), model: served.model, apiModelID,
+            notices: { requestOnly: "refuse", source: "default" } as IcmV2ContextEvent["notices"] }
+        await failed.context(event)
+        await runtime.dispose()
+        assert.equal(event.system.length, 2)
+        return event.system[1].type === "text" ? event.system[1].text : ""
+    }
+    const covered = await promptFor("claude-opus-5-5")
+    assert.ok(covered.includes("## Structured Context Renewal"), "a covered alias renders the compact body, whose heading is its own")
+    const older = await promptFor("claude-opus-5")
+    // A line of the cyclic body that the optimize body lacks: the unset default, not some other mode.
+    const { MODE_OPTIMIZE } = await import("../lib/prompts/_codegen/mode-optimize.generated")
+    const cyclicOnly = MODE_CYCLIC.split("\n").find((line) => line.trim().length > 40 && !MODE_OPTIMIZE.includes(line.trim()) && !MODE_COMPACT.includes(line.trim()))
+    assert.ok(cyclicOnly, "the cyclic body has a line of its own")
+    assert.ok(older.includes(cyclicOnly!.trim()), "an uncovered backing model keeps the unset default")
+    assert.ok(!older.includes("## Structured Context Renewal"))
 })

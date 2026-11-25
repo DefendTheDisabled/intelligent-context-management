@@ -23,6 +23,9 @@ export function applyEnrollmentContextAwarenessPolicy(
         agentName: string
         modelId: string | undefined
         variant: string | undefined
+        /** The serving route, for CP-ctx-089's built-in choice only; the enrollment order is unchanged. */
+        providerId?: string
+        apiModelId?: string
     },
 ): EnrolledContextAwarenessPolicy {
     state.sessionId = enrollment.sessionID
@@ -34,6 +37,8 @@ export function applyEnrollmentContextAwarenessPolicy(
         contextAwareness,
         enrollment.agentName,
         enrollment.modelId,
+        undefined,
+        { providerId: enrollment.providerId, apiModelId: enrollment.apiModelId },
     )
     return state.enrolledContextAwareness
 }

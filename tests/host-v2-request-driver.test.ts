@@ -79,11 +79,17 @@ async function harness(
         projectGate?: () => Promise<void>
         /** CP-ctx-081: runs at the end of the fixture's reconcile, before the row capture samples its phase. */
         afterReconcile?: (state: ReturnType<typeof createSessionState>) => void
+        /** CP-ctx-089: leave the global mode unset (ICM's own default) instead of optimize/compact. */
+        unsetMode?: boolean
+        /** CP-ctx-089: the serving model and API model ID of the facts and context events. */
+        model?: PreRenderFacts["model"]
+        apiModelID?: string
     } = {},
 ) {
     const config = deepCloneConfig(defaultConfig)
     config.snapshots = "off"
-    config.contextAwareness.mode = options.compact ? "compact" : "optimize"
+    if (options.unsetMode) delete config.contextAwareness.mode
+    else config.contextAwareness.mode = options.compact ? "compact" : "optimize"
     config.contextAwareness.modelModes = {}
     config.contextAwareness.accumulationInterval.optimize = 1000
     config.contextAwareness.accumulationInterval.compact = 1000
@@ -100,6 +106,8 @@ async function harness(
     state.sessionId = SESSION
     const f: PreRenderFacts = {
         ...facts(),
+        ...(options.model ? { model: options.model } : {}),
+        ...(options.apiModelID === undefined ? {} : { apiModelID: options.apiModelID }),
         capacity: { ...facts().capacity, context: 1_000_000, input: 1_000_000, ceiling: 1_000_000 },
         ...(options.readingSeq === undefined
             ? {}
@@ -273,6 +281,11 @@ async function harness(
             tail?: boolean
             deferPrepared?: boolean
             tools?: IcmV2ContextEvent["tools"]
+            /** CP-ctx-089: this request's own API model ID, where it differs from the facts'. */
+            apiModelID?: string
+            /** CP-ctx-089: this request's serving model and agent, as on a same-row retry after a model switch. */
+            model?: PreRenderFacts["model"]
+            agent?: string
         } = {},
     ) => {
         if (row !== previousRow) {
@@ -312,8 +325,9 @@ async function harness(
         const event: IcmV2ContextEvent = {
             sessionID: SESSION,
             assistantMessageID: row as any,
-            agent: f.agent,
-            model: f.model,
+            agent: (input.agent ?? f.agent) as IcmV2ContextEvent["agent"],
+            model: input.model ?? f.model,
+            apiModelID: input.apiModelID ?? f.apiModelID,
             tools: input.tools ?? allOffered(),
             messages: [message, ...promoted],
             system: [originalSystem],
@@ -1992,4 +2006,100 @@ test("CP-ctx-081 T-12: project never ran gives figure none; a count that throws 
     await h.driver.hooks.prepared(failing.prepared)
     assert.deepEqual(h.snapshotCaptures[1].header.figure, { state: "failed" })
     assert.notEqual(h.snapshotCaptures[1].facts, null, "facts recorded before the count")
+})
+// CP-ctx-089: the built-in compact choice reads THIS request's API model ID from its context event.
+const OPUS_ALIAS = { id: "opus-5-5", providerID: "anthropic" } as PreRenderFacts["model"]
+
+test("CP-ctx-089 driver: an unset mode gives a covered alias compact through the event's API model ID", async () => {
+    const h = await harness({ unsetMode: true, model: OPUS_ALIAS, apiModelID: "claude-opus-5-5" })
+    await h.run("msg_cp089_a")
+    assert.equal(h.state.resolvedMode, "compact")
+    assert.equal(h.state.enrolledContextAwareness?.modeSource, "reasoningBinding")
+    const witness = h.logs.filter((line) => line.message === "Mode selected")
+    assert.equal(witness.length, 1, "one debug witness at first selection")
+    assert.equal(witness[0].data.modeSource, "reasoningBinding")
+    assert.equal(witness[0].data.apiModelId, "claude-opus-5-5")
+    await h.run("msg_cp089_b")
+    assert.equal(h.logs.filter((line) => line.message === "Mode selected").length, 1, "no witness without a change")
+})
+
+test("CP-ctx-089 driver: the event's API model ID decides, not the facts the accounting cache was bound from", async () => {
+    // The facts (and so modelLimitsFor) name Opus 5.5; this request's event names Opus 5.0 under the same alias.
+    const h = await harness({ unsetMode: true, model: OPUS_ALIAS, apiModelID: "claude-opus-5-5" })
+    // The fixture's accounting stub binds no cache; seed the stale same-tuple binding a skipped preparation leaves.
+    const stale = { providerId: "anthropic", modelId: "opus-5-5", apiModelId: "claude-opus-5-5" }
+    h.state.modelLimitsFor = stale
+    await h.run("msg_cp089_old", { apiModelID: "claude-opus-5" })
+    assert.deepEqual(h.state.modelLimitsFor, stale, "the cache still names Opus 5.5")
+    assert.equal(h.state.resolvedMode, "cyclic", "Opus 5.0 is not covered; the unset default is cyclic")
+    assert.equal(h.state.enrolledContextAwareness?.modeSource, "global")
+    await h.run("msg_cp089_new", { apiModelID: "claude-opus-5-5" })
+    assert.equal(h.state.resolvedMode, "compact")
+    const witness = h.logs.filter((line) => line.message === "Mode selected")
+    assert.deepEqual(witness.map((line) => line.data.mode), ["cyclic", "compact"])
+})
+
+test("CP-ctx-089 driver: an explicit global mode outranks the built-in choice; request-only keeps its optimize fallback", async () => {
+    const explicit = await harness({ model: OPUS_ALIAS, apiModelID: "claude-opus-5-5" })
+    await explicit.run("msg_cp089_explicit")
+    assert.equal(explicit.state.resolvedMode, "optimize")
+    assert.equal(explicit.state.enrolledContextAwareness?.modeSource, "global")
+    const allow = await harness({ unsetMode: true, model: OPUS_ALIAS, apiModelID: "claude-opus-5-5" })
+    await allow.run("msg_cp089_allow", { policy: "allow" })
+    assert.equal(allow.state.resolvedMode, "optimize", "compact needs stored delivery")
+    assert.equal(allow.state.enrolledContextAwareness?.modeSource, "reasoningBinding")
+})
+
+// CP-ctx-089 D7: Core can retry under the same row on another route or delivery policy. Every attempt chooses its own
+// mode; the row's capture and stored write still happen once.
+const RENEWAL = "## Structured Context Renewal"
+const systemText = (run: { event: IcmV2ContextEvent }) =>
+    run.event.system.map((part) => (part.type === "text" ? part.text : "")).join("\n")
+
+test("CP-ctx-089 D7: a same-row retry under request-only leaves compact for optimize, without a second capture", async () => {
+    const h = await harness({ unsetMode: true, checkpoint: true, model: OPUS_ALIAS, apiModelID: "claude-opus-5-5" })
+    const first = await h.run("msg_cp089_retry")
+    assert.equal(h.state.resolvedMode, "compact")
+    assert.ok(systemText(first).includes(RENEWAL))
+    const retry = await h.run("msg_cp089_retry", { attempt: 1, policy: "allow" })
+    assert.equal(h.state.resolvedMode, "optimize", "compact needs stored delivery on THIS attempt")
+    assert.ok(!systemText(retry).includes(RENEWAL), "no compact prompt beside request-only delivery")
+    assert.equal(h.counts().captures, 1)
+    assert.equal(h.counts().writes, 1)
+    await h.run("msg_cp089_retry", { attempt: 2, policy: "allow" })
+    assert.equal(h.counts().captures, 1)
+    assert.equal(h.counts().writes, 1)
+})
+
+test("CP-ctx-089 D7: a same-row retry on a route with an exact rule follows that rule; an unchanged retry is identical", async () => {
+    const h = await harness({ unsetMode: true, checkpoint: true, model: OPUS_ALIAS, apiModelID: "claude-opus-5-5" })
+    h.config.contextAwareness.modelModes = { "anthropic/fable-5-2": "optimize" }
+    const first = await h.run("msg_cp089_switch")
+    const same = await h.run("msg_cp089_switch", { attempt: 1 })
+    assert.deepEqual(first.request, same.request, "an unchanged retry sends the same request")
+    assert.equal(h.state.resolvedMode, "compact")
+    const switched = await h.run("msg_cp089_switch", {
+        attempt: 2,
+        model: { id: "fable-5-2", providerID: "anthropic" } as PreRenderFacts["model"],
+        apiModelID: "claude-fable-5-2",
+    })
+    assert.equal(h.state.resolvedMode, "optimize")
+    assert.equal(h.state.enrolledContextAwareness?.modeSource, "modelMode")
+    assert.ok(!systemText(switched).includes(RENEWAL))
+    assert.equal(h.counts().captures, 1)
+    assert.equal(h.counts().writes, 1)
+})
+
+test("CP-ctx-089: the request's own agent chooses the mode, not the agent the accounting cache last bound", async () => {
+    const h = await harness({ unsetMode: true, model: OPUS_ALIAS, apiModelID: "claude-opus-5-5" })
+    h.config.contextAwareness.agentOverrides = { "state-manager": { mode: "cyclic" } }
+    const interval = h.state.enrolledContextAwareness!.accumulationInterval
+    h.state.agentName = "some-other-agent"
+    await h.run("msg_cp089_agent", { agent: "state-manager" })
+    assert.equal(h.state.resolvedMode, "cyclic")
+    assert.equal(h.state.enrolledContextAwareness?.modeSource, "agentOverride")
+    assert.deepEqual(h.state.enrolledContextAwareness?.accumulationInterval, interval, "numeric policy stays pinned")
+    const witness = h.logs.filter((line) => line.message === "Mode selected").at(-1)
+    assert.equal(witness?.data.servingModel, "anthropic/opus-5-5")
+    assert.equal(witness?.data.agent, "state-manager")
 })
