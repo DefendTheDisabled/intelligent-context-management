@@ -16,6 +16,7 @@ import { getLastUserMessage } from "../lib/shared-utils.js"
 import { defaultConfig, deepCloneConfig } from "../lib/config.js"
 import { buildOrdinaryCounterEpoch } from "../lib/state/ordinary-counter-epoch.js"
 import type { ExitTier } from "../lib/state/types.js"
+import { CP091_CHECKPOINT_SCOPE } from "./cp091-prompt-fences.js"
 
 // ================================================================
 // CP-ICM-cache-injection-gating: event-gated context-status injection
@@ -2369,6 +2370,11 @@ describe("directive framing: <system-reminder> + ICM · (A7/B3)", () => {
             injected,
             /ICM · ASSESSMENT CHECKPOINT\. Metacognitive check-in/,
             "E.1 is an ICM · function-call directive",
+        )
+        assert.equal(
+            injected.split(CP091_CHECKPOINT_SCOPE.proposed).length - 1,
+            1,
+            "CP-ctx-091 C7: the checkpoint asks for the whole context",
         )
     })
 

@@ -51,6 +51,7 @@ import { MODE_CYCLIC } from "../lib/prompts/_codegen/mode-cyclic.generated"
 import { MODE_COMPACT } from "../lib/prompts/_codegen/mode-compact.generated"
 import { ASSESSMENT_CHECKPOINT_PROTOCOL } from "../lib/prompts/_codegen/assessment-checkpoint-protocol.generated"
 import { beforeCp065 } from "./cp065-prompt-fences"
+import { beforeCp091, CP091_ENTRY_SCOPE } from "./cp091-prompt-fences"
 import { createTestSessionState, TEST_ORDINARY_READING } from "./ordinary-epoch-fixture"
 
 const log: any = {
@@ -1263,6 +1264,11 @@ describe("CP065 §5.4/5.5 — manual entry and compact close", () => {
                         : "refining what you hold to strengthen your capacity for the work ahead.",
                 ),
             )
+            assert.equal(
+                texts.split(CP091_ENTRY_SCOPE.proposed).length - 1,
+                1,
+                `${mode}: CP-ctx-091 C7 names the whole context once`,
+            )
         }
     })
 })
@@ -1314,7 +1320,7 @@ describe("CP065 §8 — exact prompts and delivery variants", () => {
             "d1ecbf8462d0da58eec100ede4fd7f9e7f73bec6a5a3e59c7b8efe0efb7a64ee",
         )
         assert.equal(
-            hash(MODE_CYCLIC.trim()),
+            hash(beforeCp091(MODE_CYCLIC).trim()),
             "8795e1a06e1a2e0bc8ce5d049865d7ee3b01a9959dbfd0840a666a391e52b305",
         )
         assert.equal(
@@ -1341,8 +1347,9 @@ Your reasoning may not carry through management, even beside content you retain 
 
 Plan the renewed context, stage its operations, and review the combined result before applying the queue with \`execute-management\`. If capacity still binds afterwards, assess the resulting context for the next batch.
 `
-        assert.equal(lf(sourcePayload("mode-compact")), expected)
-        assert.equal(lf(MODE_COMPACT), expected)
+        // CP-ctx-091 C4 is the only later edit to this source.
+        assert.equal(beforeCp091(lf(sourcePayload("mode-compact"))), expected)
+        assert.equal(beforeCp091(lf(MODE_COMPACT)), expected)
         assert.equal(
             sourcePayload("assessment-checkpoint-protocol").trim(),
             ASSESSMENT_CHECKPOINT_PROTOCOL.trim(),

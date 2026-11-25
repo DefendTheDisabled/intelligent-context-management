@@ -9,6 +9,7 @@ import {
 } from "../lib/prompts/index.js"
 import { cp066Fence } from "./cp066-prompt-fences.js"
 import { CP070_C3_COMPACT_SENTENCE, CP070_C3_STANDARD_SENTENCE } from "./cp070-prompt-fences.js"
+import { beforeCp091 } from "./cp091-prompt-fences.js"
 
 // ================================================================
 // Pass 3 (CP-ICM-injection-redesign §9 Stage B step 6): the static
@@ -239,7 +240,8 @@ describe("CP-ICM-management-batch-queue prompt corpus wording", () => {
         const statusLine =
             "1. **Status** — `ICM · [context: …]` reports the latest available usage figure: each management step when available, otherwise at the configured cadence. `icm-cmd context-status` obtains a current figure."
 
-        assert.ok(rendered.includes(positionSentence), "position-hint disambiguation is exact")
+        // CP-ctx-091 C2 later priced every application in this paragraph; its contract pins the new text.
+        assert.ok(beforeCp091(rendered).includes(positionSentence), "position-hint disambiguation is exact")
         assert.ok(!rendered.includes(cp066Fence("3.1").current), "S09's beat is gone whole")
         assert.ok(!rendered.includes("**Sequence by reprocessing cost.**"), "and so is its heading")
         assert.doesNotMatch(rendered, /An item's position — its band in `<context-topology>`/)

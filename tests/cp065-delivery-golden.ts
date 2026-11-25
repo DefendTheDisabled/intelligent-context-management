@@ -6,8 +6,42 @@ import {
 } from "../lib/config"
 import { insertManagementContext } from "../lib/messages/inject"
 import { createTestSessionState } from "./ordinary-epoch-fixture"
+import { beforeCp091 } from "./cp091-prompt-fences"
+import { generateStableId } from "../lib/messages/utils"
 
 const logger: any = { info() {}, debug() {}, warn() {}, error() {} }
+
+interface Tail {
+    id: string
+    parts: Array<{ id: string; type: string; text?: string }>
+}
+/** Seed prefixes inject.ts gives request-tail messages: `icm-u1:<phase>:<cycle>:` and `icm-u2:`. */
+const TAIL_SEED_PREFIXES = [
+    "icm-u2:",
+    ...["management", "assessment", "work"].flatMap((phase) =>
+        Array.from({ length: 21 }, (_, cycle) => `icm-u1:${phase}:${cycle}:`),
+    ),
+]
+/**
+ * CP-ctx-091 C7 later changed two directive strings. Tail message and part IDs are derived from
+ * their content (`generateStableId(prefix, seed + content)`, inject.ts), so the pre-CP-091 tail is
+ * the inverted text under the IDs its seed then produced. The seed prefix is recovered by matching
+ * the actual ID - a positive calibration on every changed row - and an unrecovered seed fails.
+ */
+function beforeCp091Tail(tail: Tail): Tail {
+    const [part, ...rest] = tail.parts
+    if (!part || rest.length > 0 || typeof part.text !== "string") return tail
+    const inverted = beforeCp091(part.text)
+    if (inverted === part.text) return tail
+    const prefix = TAIL_SEED_PREFIXES.find(
+        (candidate) => generateStableId("msg_icm_summary", candidate + part.text) === tail.id,
+    )
+    if (!prefix) throw new Error(`CP-ctx-091 tail inverse: no seed reproduces ${tail.id}`)
+    return {
+        id: generateStableId("msg_icm_summary", prefix + inverted),
+        parts: [{ id: generateStableId("prt_icm_summary", prefix + inverted), type: part.type, text: inverted }],
+    }
+}
 
 /** Captured from 6006481 BEFORE stored-delivery edits. Hashes include raw rendered line endings. */
 export function requestTailGolden(render = insertManagementContext, policy?: "allow") {
@@ -122,7 +156,7 @@ export function requestTailGolden(render = insertManagementContext, policy?: "al
                     )
                     const tails = messages
                         .slice(1)
-                        .map((m) => ({
+                        .map((m) => beforeCp091Tail({
                             id: m.info.id,
                             parts: m.parts.map((p: any) => ({
                                 id: p.id,

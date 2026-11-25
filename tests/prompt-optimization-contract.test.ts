@@ -51,7 +51,7 @@ import { createCompressTool, createDistillTool, createPruneTool, handleInitManag
 import { admitsGenerator, G01_CURRENT, G01_PROPOSED } from "./generator-pin.mjs"
 import { CP066_FENCES, cp066Fence } from "./cp066-prompt-fences.js"
 import { CP067_FENCES, CP067_B2_LEGEND, cp067Fence } from "./cp067-prompt-fences.js"
-import { CP090_PROVENANCE } from "./cp090-prompt-fences.js"
+import { beforeCp091, CP091_PROVENANCE } from "./cp091-prompt-fences.js"
 import { createSessionState } from "../lib/state/state.js"
 import { formatContextFigure, formatTokenCount } from "../lib/messages/inject.js"
 import { formatTopologyTokens } from "../lib/messages/topology-surface.js"
@@ -291,6 +291,8 @@ const LATEST_067 = new Set(["lib/prompts/system.md"])
 const LATEST_070 = new Set(["lib/prompts/system.md", "lib/prompts/mode-optimize.md"])
 const PROVENANCE_070 =
     /^<!-- Edited by: Principal-Opus \d{4}-\d{2}-\d{2}T\d{2}:\d{2}[+-]\d{2}:\d{2} \u2014 CP-ctx-070 [^\n]* -->$/
+/** CP-ctx-091 edited system.md and mode-optimize.md last, so their line 1 is its (latest-only). */
+const LATEST_091 = new Set(["lib/prompts/system.md", "lib/prompts/mode-optimize.md"])
 const LATEST_065 = new Set(["lib/prompts/system.md", "lib/prompts/mode-optimize.md"])
 const PROVENANCE_065 =
     /^<!-- Edited by: Partner-GPT \d{4}-\d{2}-\d{2}T\d{2}:\d{2}[+-]\d{2}:\d{2} — CP-ctx-065[^\n]* -->$/
@@ -304,8 +306,8 @@ const loadPrompt = (name: string): string => loadCurrentPrompt(name)
 function payloadOf(rel: string): string {
     const source = read(rel)
     const eol = source.indexOf("\n")
-    const pattern = rel === "lib/prompts/system.md"
-        ? CP090_PROVENANCE
+    const pattern = LATEST_091.has(rel)
+        ? CP091_PROVENANCE
         : LATEST_070.has(rel)
         ? PROVENANCE_070
         : LATEST_065.has(rel)
@@ -315,8 +317,8 @@ function payloadOf(rel: string): string {
           : LATEST_066.has(rel)
             ? PROVENANCE_066
             : PROVENANCE
-    const latest = rel === "lib/prompts/system.md"
-        ? "CP-ctx-077"
+    const latest = LATEST_091.has(rel)
+        ? "CP-ctx-091"
         : LATEST_070.has(rel)
         ? "CP-ctx-070"
         : LATEST_065.has(rel)
@@ -870,7 +872,7 @@ describe("CP-ctx-062 T-FLAGS - every called home renders in all 56 configuration
 
     it("cyclic: mode-cyclic follows the shared text and every home stays", () => {
         const render = renderSystemPrompt({ ...ALL_TOOLS, modeOptimize: false })
-        assert.ok(render.endsWith(`\n\n${MODE_CYCLIC.trim()}`), "the cyclic body closes the prompt")
+        assert.ok(render.endsWith(`\n\n${beforeCp091(MODE_CYCLIC).trim()}`), "the cyclic body closes the prompt")
         assert.ok(!render.includes(MODE_OPTIMIZE.trim()), "and the optimize body is absent")
         assert.deepEqual(unresolvedCalls(render, offered(ALL_TOOLS)), [])
         for (const home of ["**Summary quality.**", "**Retention and readiness.**", "## Context Optimization"]) {

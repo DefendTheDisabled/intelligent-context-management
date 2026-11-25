@@ -30,7 +30,7 @@ import { EXECUTE_MANAGEMENT as CURRENT_EXECUTE_MANAGEMENT } from "../lib/prompts
 import { beforeCp065 } from "./cp065-prompt-fences.js"
 import { CP066_FENCES, cp066Fence } from "./cp066-prompt-fences.js"
 import { CP067_FENCES, CP067_B2_LEGEND } from "./cp067-prompt-fences.js"
-import { CP090_PROVENANCE } from "./cp090-prompt-fences.js"
+import { beforeCp091, CP091_PROVENANCE } from "./cp091-prompt-fences.js"
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..")
 /** The CP's source basis: its anchors and CURRENT texts were verified here. */
@@ -63,24 +63,18 @@ const PROVENANCE_067 =
     /^<!-- Edited by: Partner-GPT \d{4}-\d{2}-\d{2}T\d{2}:\d{2}[+-]\d{2}:\d{2} \u2014 CP-ctx-067 Part B[^\n]* -->$/
 const LATEST_067 = new Set(["lib/prompts/system.md"])
 
-/** CP-ctx-070 edited system.md and mode-optimize.md last, so their line 1 is its (latest-only). */
-const LATEST_070 = new Set(["lib/prompts/system.md", "lib/prompts/mode-optimize.md"])
+/** CP-ctx-091 edited system.md and mode-optimize.md last, so their line 1 is its (latest-only). */
+const LATEST_091 = new Set(["lib/prompts/system.md", "lib/prompts/mode-optimize.md"])
 
 /** A prompt source without its provenance line: exactly the payload the generator emits. */
 function payloadOf(rel: string): string {
     const source = read(rel)
     const eol = source.indexOf("\n")
-    if (rel === "lib/prompts/system.md") {
+    if (LATEST_091.has(rel)) {
         assert.match(
             source.slice(0, eol),
-            CP090_PROVENANCE,
-            `${rel}: line 1 is its latest CP-ctx-080 provenance`,
-        )
-    } else if (LATEST_070.has(rel)) {
-        assert.match(
-            source.slice(0, eol),
-            /^<!-- Edited by: Principal-Opus \d{4}-\d{2}-\d{2}T\d{2}:\d{2}[+-]\d{2}:\d{2} \u2014 CP-ctx-070 [^\n]* -->$/,
-            `${rel}: line 1 is its latest CP-ctx-070 provenance`,
+            CP091_PROVENANCE,
+            `${rel}: line 1 is its latest CP-ctx-091 provenance`,
         )
     } else {
         assert.match(
@@ -354,10 +348,13 @@ describe("CP-ctx-066 T5 - the approved P1-P4 texts ship, and what they replace i
         })
         assert.equal(base.status, 0, `git show ${BASE}: ${base.stderr}`)
         const baseText = lf(base.stdout)
+        // CP-ctx-091 C6 is the only later edit: its provenance line and its two phrases.
+        const [line1, ...rest] = read("lib/prompts/mode-cyclic.md").split("\n")
+        assert.match(line1, CP091_PROVENANCE, "mode-cyclic.md: line 1 is CP-ctx-091's provenance")
         assert.equal(
-            read("lib/prompts/mode-cyclic.md"),
+            beforeCp091(rest.join("\n")),
             baseText,
-            "byte-identical to the CP's base",
+            "byte-identical to the CP's base before CP-ctx-091",
         )
         const sentence = baseText.split("\n")[6]
         assert.ok(
@@ -383,7 +380,11 @@ describe("CP-ctx-066 T5 - the approved P1-P4 texts ship, and what they replace i
         ]) {
             payloadOf(file)
         }
-        assert.ok(!read("lib/prompts/mode-cyclic.md").includes("<!--"), "mode-cyclic.md has none")
+        assert.equal(
+            count(read("lib/prompts/mode-cyclic.md"), "<!--"),
+            1,
+            "mode-cyclic.md has only CP-ctx-091's",
+        )
         const loaded: Array<[string, string]> = [
             ["SYSTEM", SYSTEM],
             ["MODE_OPTIMIZE", MODE_OPTIMIZE],
