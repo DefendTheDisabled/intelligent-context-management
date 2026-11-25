@@ -42,6 +42,28 @@ or rule still wins. `icm-cmd version` reports 3.1.0-trial.2.
   one. To recover from a problem with the new form, set `tools.settings.appliedCallPlaceholders: false` on this
   packet and stay on it. Run an older packet only for fresh sessions or sessions that never held such a record.
 
+### Whole-context planning (CP-ctx-091)
+
+Also in this build: the text agents read when they open and plan a management phase asks them to plan from
+their whole context, not only the work finished since their last pass. It changes text in every mode; no
+mechanism, threshold, interval or tool changes.
+
+- **Plan from the whole context.** The system prompt's *Plan* paragraph says that whatever prompted management -
+  a finished stretch of work, a checkpoint or capacity pressure - the plan comes from the whole context, earlier
+  summaries and older finished material included, each part judged by its current fitness; keeping what still
+  serves is a sound result. The management-entry notice names the same span; the checkpoint notice asks about
+  the whole context.
+- **Every application is priced.** The cost paragraph says an application can make the next request reprocess
+  the whole conversation however small its changes are, and every mode, compact included, now reads the one-plan
+  sentence optimize and cyclic carried since CP-ctx-070. Compact's `init-management` line asks whether
+  preparation would serve the work ahead and is worth an application.
+- **Compact's plan has an end.** Compact and optimize prepare the "whole context" (was "whole working model"),
+  and compact's plan is ready when the context it would leave passes the convergence test, as optimize's was.
+  Optimize's "warranted small pass" is now "timely pass"; cyclic ends management on refined signal only while it
+  still serves.
+- **One prefix change per resumed session**, at its first request after the update, because the system prompt
+  changes in every mode. Only notices written after the update carry the new notice wording.
+
 ## [3.1.0-trial.1] - trial build, not released
 
 A display change for earlier applied `compress` calls (CP-ctx-088), built for a field trial in our own use. The

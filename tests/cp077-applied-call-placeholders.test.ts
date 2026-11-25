@@ -42,6 +42,7 @@ import { defaultConfig, deepCloneConfig, validateConfigTypes, hostAgentPermissio
 import { beforeCp077, CP077_INSERTION } from "./cp077-prompt-fences"
 import { beforeCp080 } from "./cp080-prompt-fences"
 import { CP090_RENDERS } from "./cp090-prompt-fences"
+import { beforeCp091 } from "./cp091-prompt-fences"
 import { saveSessionState } from "./v1-sidecar-save"
 
 const cp = appliedSummaryPlaceholder(1)
@@ -308,8 +309,9 @@ describe("CP077 E1 — application and presentation", () => {
         const flags = { prune: true, compress: true, distill: true, modeOptimize: true, appliedCallPlaceholders: false }
         const template = source("lib/prompts/system.md").split(/\r?\n/).filter((line) => !/^\s*<!--.*-->\s*$/.test(line)).join("\n")
         const mode = MODE_OPTIMIZE.replace("{{assessment-checkpoint-protocol}}", ASSESSMENT_CHECKPOINT_PROTOCOL.trim()).trim()
-        // CP-ctx-080's later R-20 wording is inverted exactly; nothing else may differ.
-        assert.equal(beforeCp080(renderSystemPrompt(flags)), processConditionals(template, flags) + "\n\n" + mode)
+        // CP-ctx-080's later R-20 wording is inverted exactly; nothing else may differ. CP-ctx-091's
+        // later all-mode edits ride both sides: the chain inverts them on the render, beforeCp091 here.
+        assert.equal(beforeCp080(renderSystemPrompt(flags)), beforeCp091(processConditionals(template, flags) + "\n\n" + mode))
     })
 
     it("T-10 undo of an execution returns full input and unmanaged sources", async () => {

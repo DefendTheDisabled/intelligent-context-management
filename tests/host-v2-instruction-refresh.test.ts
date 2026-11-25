@@ -31,7 +31,8 @@ import { setContextCount } from "../lib/state/context-count.js"
 import { createDistillTool, createExecuteTool as kernelExecuteTool } from "./kernel-tool-context.js"
 import { callbackEnvelopePrefix, callbackEnvelopeSuffix } from "../lib/messages/async-task-return.js"
 import { beforeCp080, CP080_PARAGRAPH, R20_SHELL } from "./cp080-prompt-fences"
-import { beforeCp090, CP090_PROVENANCE } from "./cp090-prompt-fences"
+import { beforeCp090 } from "./cp090-prompt-fences"
+import { CP091_PROVENANCE } from "./cp091-prompt-fences"
 import { execFileSync } from "node:child_process"
 import { readFileSync } from "node:fs"
 
@@ -428,7 +429,7 @@ describe("CP-ctx-080 I-4 and I11: the rendered prompt corpus", () => {
     it("the source fence: system.md is its M3b base with exactly these two edits, latest provenance; the inverse rejects confusables", () => {
         const payload = (value: string) => value.replaceAll("\r\n", "\n").replace(/^<!--[^\n]*-->\n/, "")
         const raw = readFileSync(new URL("../lib/prompts/system.md", import.meta.url), "utf8").replaceAll("\r\n", "\n")
-        assert.match(raw.split("\n")[0], CP090_PROVENANCE)
+        assert.match(raw.split("\n")[0], CP091_PROVENANCE)
         const current = payload(raw)
         const base = payload(execFileSync("git", ["show", "d0292231:lib/prompts/system.md"],
             { encoding: "utf8", cwd: new URL("..", import.meta.url) }))
