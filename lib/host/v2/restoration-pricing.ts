@@ -25,10 +25,17 @@ export const transitionKey = (messageID: string, callID: string, before: string 
 export const fieldText = (field: AppliedField, value: unknown): string =>
     field === "tool.input" ? JSON.stringify(value) : typeof value === "string" ? value : ""
 const callOf = (messageID: string, callID: string) => `${messageID}\0${callID}`
-/** A field's presented text: an input's serialized object, a completed result's text. */
-export function presentedFieldText(part: { readonly state: any }, field: AppliedField): string {
+/** A field's presented text in the form applied-call records store it. An input is its serialized object. A result
+ * loses the message label Core appends to the row's last text item (`icmFloorSuffix`, code review M05) only when what
+ * remains is a value the record graph says this field presents (`known`, code review R3-S2): label-shaped body text
+ * is kept, so an unproved suffix is charged, never subtracted. */
+export function presentedFieldText(part: { readonly state: any }, field: AppliedField, known?: readonly string[]): string {
     if (field === "tool.input") return JSON.stringify(part.state.input)
-    return part.state.status === "completed" && typeof part.state.output === "string" ? part.state.output : ""
+    if (part.state.status !== "completed" || typeof part.state.output !== "string") return ""
+    const output: string = part.state.output, suffix = part.state.metadata?.icmFloorSuffix
+    if (typeof suffix !== "string" || !suffix || !output.endsWith(suffix)) return output
+    const bare = output.slice(0, -suffix.length)
+    return known?.includes(bare) ? bare : output
 }
 
 /** A delta is proof only in its own arithmetic, never merely because hasDelta is true. */
@@ -59,21 +66,17 @@ export interface RestorationPricing {
 }
 
 /** Only numeric operands and selectors survive the admitted authoritative pull. One item per call and field;
- * `field` is absent for an input (CP-ctx-090). The restoration charge sums a call's fields before clamping.
- *
- * An input item's term is the presented input minus `assumed`, as before CP-ctx-090. A result item's term is its
- * `charge` (CP-ctx-090 C8, re-review R4): the sum, over the result's applied-call transitions not yet in a priced
- * delta, of each transition's own change in the field's value (its head, or with no head the ordinary record then
- * effective, else raw). It reads stored values, never the presented text, so Core's message label never enters it,
- * and a change no applied-call transition made (an ordinary edit, its undo, its retirement) is left to the ordinary
- * graph's own delta or restoration. `assumed` is that state's cost, kept for diagnostics. */
+ * `field` is absent for an input (CP-ctx-090). The restoration charge sums a call's fields before clamping. A result
+ * item also keeps `known`, the texts its field can present now (its live head or its no-head value), which is the
+ * provenance a Core label strip needs (`presentedFieldText`). */
 export type PricedAppliedInputs = readonly {
     readonly messageID: string; readonly callID: string; readonly field?: AppliedField; readonly assumed: number
-    readonly charge?: number
+    readonly known?: readonly string[]
 }[]
 const fieldOf = (item: { readonly field?: AppliedField }): AppliedField => item.field ?? "tool.input"
-const priced = (messageID: string, callID: string, field: AppliedField, assumed: number, charge = 0) =>
-    field === "tool.input" ? { messageID, callID, assumed } : { messageID, callID, field, assumed, charge }
+const priced = (messageID: string, callID: string, field: AppliedField, assumed: number, known?: readonly string[]) =>
+    field === "tool.input" ? { messageID, callID, assumed } : { messageID, callID, field, assumed, ...(known?.length ? { known } : {}) }
+const texts = (...values: unknown[]): string[] => [...new Set(values.filter((value): value is string => typeof value === "string"))]
 export function priceAppliedInputs(facts: AccountingFacts, inputs: AppliedCallAccountingView,
     reading: Pick<Reading, "revision"> | undefined, counter: OverflowTokenCounter, strict = false): PricedAppliedInputs {
     type Call = AppliedCallAccountingView["calls"][number]
@@ -87,18 +90,11 @@ export function priceAppliedInputs(facts: AccountingFacts, inputs: AppliedCallAc
         // review R3-M2): the ordinary record effective then, or the raw value. A later ordinary edit never stands in for
         // an earlier cut's value.
         type State = { readonly head: AppliedCallHead | null; readonly bare: unknown }
-        const memo = new Map<string, number | undefined>()
-        /** A failed non-strict count prices as `failed` gives: 0 for an assumed state, so the charge errs high. */
-        const costOf = (call: Call, value: unknown, failed: (text: string) => number = () => 0) => {
-            const text = fieldText(fieldOf(call), value)
-            if (!memo.has(text)) {
-                const counted = tryCount(counter, text)
-                if (!counted.ok && strict) throw new Error("ICM token quote input price unavailable")
-                memo.set(text, counted.ok ? counted.value : undefined)
-            }
-            return memo.get(text) ?? failed(text)
+        const cost = (call: Call, state: State) => {
+            const value = tryCount(counter, fieldText(fieldOf(call), state.head?.value ?? state.bare))
+            if (!value.ok && strict) throw new Error("ICM token quote input price unavailable")
+            return value.ok ? value.value : 0
         }
-        const cost = (call: Call, state: State) => costOf(call, state.head?.value ?? state.bare)
         /** A field's state once the transitions `advanced` admits are applied, in revision order. */
         const headAt = (call: Call, advanced: (revision: number) => boolean): State => {
             let state: State = { head: call.atReading, bare: call.readingBare ?? call.full }
@@ -106,34 +102,23 @@ export function priceAppliedInputs(facts: AccountingFacts, inputs: AppliedCallAc
                 if (advanced(transition.revision)) state = { head: transition.after, bare: transition.afterBare ?? call.full }
             return state
         }
-        /** A result's charge: each applied-call transition after the last one `advanced` admits, by its own change. */
-        const chargeAfter = (call: Call, advanced: (revision: number) => boolean) => {
-            let last = -1
-            call.transitions.forEach((transition, index) => { if (advanced(transition.revision)) last = index })
-            // A failed count errs high: an after-value at its length in characters, a before-value at 0.
-            return call.transitions.slice(last + 1).reduce((sum, transition) =>
-                sum + costOf(call, transition.after?.value ?? transition.afterBare ?? call.full, (text) => text.length)
-                    - costOf(call, transition.before?.value ?? transition.beforeBare ?? call.full), 0)
-        }
         const revisions = [...new Set(fields.flatMap((call) => call.transitions.map((item) => item.revision)))].sort((a, b) => a - b)
-        let advanced: (revision: number) => boolean
+        let heads: State[]
         if (reading?.revision === undefined) {
-            // No bound reading: the cut the call actually presented that leaves the largest charge (an input's
-            // cheapest state; a result's transitions since then).
-            const options = [Number.NEGATIVE_INFINITY, ...revisions].map((at) => (revision: number) => revision <= at)
-            const score = (option: (revision: number) => boolean) => fields.reduce((sum, call) => fieldOf(call) === "tool.output"
-                ? sum - chargeAfter(call, option) : sum + cost(call, headAt(call, option)), 0)
-            advanced = options.reduce((best, option) => score(option) < score(best) ? option : best)
+            // No bound reading: the cheapest state the call actually presented at some revision since the cut.
+            const states = [Number.NEGATIVE_INFINITY, ...revisions].map((at) => fields.map((call) => headAt(call, (revision) => revision <= at)))
+            const total = (state: State[]) => state.reduce((sum, head, index) => sum + cost(fields[index], head), 0)
+            heads = states.reduce((best, state) => total(state) < total(best) ? state : best)
         } else {
             const proven = new Set(revisions.filter((revision) => revision <= reading.revision! || fields.every((call) => {
                 const transition = call.transitions.find((item) => item.revision === revision)
                 return !transition || pricedInputTransition(facts, revision, counter, transitionKey(call.messageID, call.callID,
                     transition.before?.recordID ?? null, transition.after?.recordID ?? null, fieldOf(call)))
             })))
-            advanced = (revision) => proven.has(revision)
+            heads = fields.map((call) => headAt(call, (revision) => proven.has(revision)))
         }
-        for (const call of fields) out.push(priced(call.messageID, call.callID, fieldOf(call), cost(call, headAt(call, advanced)),
-            fieldOf(call) === "tool.output" ? chargeAfter(call, advanced) : undefined))
+        fields.forEach((call, index) => out.push(priced(call.messageID, call.callID, fieldOf(call), cost(call, heads[index]),
+            fieldOf(call) === "tool.output" ? texts(call.current?.value, call.full) : undefined)))
     }
     return out
 }
@@ -152,12 +137,11 @@ export function applicationInputPrices(prices: PricedAppliedInputs, before: Reco
         if (a?.id === b?.id || (proven && !proven.includes(transitionKey(target.messageID, target.callID, a?.id ?? null, b?.id ?? null, field)))) continue
         const part = messages.find((message) => message.info.id === target.messageID)?.parts.find((part) => part.type === "tool" && part.callID === target.callID)
         if (part?.type !== "tool") continue
-        // An input is assumed at its presented after-value. A result's own transition here is in this application's
-        // delta, so the result owes nothing after it (charge 0); `assumed` is its stored after-value, for diagnostics.
-        const text = field === "tool.input" ? presentedFieldText(part, field) : fieldText(field, b?.kind === "replace" ? b.value : presentedFieldText(part, field))
+        const known = texts(b?.kind === "replace" ? b.value : undefined, ...(result.get(key)?.known ?? []))
+        const text = presentedFieldText(part, field, known)
         const value = tryCount(counter, text)
         if (!value.ok) throw new Error("ICM cannot price an application input transition")
-        result.set(key, priced(target.messageID, target.callID, field, value.value))
+        result.set(key, priced(target.messageID, target.callID, field, value.value, field === "tool.output" ? known : undefined))
     }
     return [...result.values()]
 }
@@ -237,14 +221,11 @@ export function restorationPricer(scope: RestorationPricing): RestorationCharge 
             const part = message?.parts.find((part) => part.type === "tool" && part.callID === call.callID)
             if (part?.type !== "tool" || (message!.info.id === pricing.anchorMessageID && anchorPartSide(message!, part) === "post")) continue
             const field = fieldOf(call)
-            const key = callOf(call.messageID, call.callID)
-            if (field === "tool.output") {
-                if (part.state.status === "completed") growth.set(key, (growth.get(key) ?? 0) + (call.charge ?? 0))
-                continue
-            }
-            const current = presentedFieldText(part, field)
+            if (field === "tool.output" && part.state.status !== "completed") continue
+            const current = presentedFieldText(part, field, call.known)
             const after = tryCount(pricing.counter, current)
             if (!after.ok && pricing.strict) refuse("restored-input", after.cause)
+            const key = callOf(call.messageID, call.callID)
             growth.set(key, (growth.get(key) ?? 0) + (after.ok ? after.value : degradedTokens(transaction, "restored-input", current)) - call.assumed)
         }
         for (const value of growth.values()) total += Math.max(0, value)
