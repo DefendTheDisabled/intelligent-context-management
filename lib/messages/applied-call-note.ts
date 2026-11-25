@@ -84,12 +84,16 @@ const NOTE_TOPIC = String.raw`"(?:[^"\\\n]|\\.){1,700}"`
 const NOTE_REF = String.raw`(?:msg\d+(?:-[a-z0-9_]+)?|b\d+)`
 const NOTE_BODY = String.raw`applied as block b\d+\. this call's summary became that block; icm omits its arguments here \(topic ${NOTE_TOPIC}, range ${NOTE_REF}(?: to ${NOTE_REF})?(?:, preserve ${NOTE_REF}(?:, ${NOTE_REF}){0,63})?(?:, replace ${NOTE_REF}(?:, ${NOTE_REF}){0,63})?\)\.`
 const NOTE_FORMS = new RegExp(
-    String.raw`^(?:(?:icm · )?${NOTE_BODY}|<system-reminder> ?${NOTE_BODY} ?</system-reminder>)(?: ?<icm-id>[a-z0-9]+</icm-id>)?$`,
+    String.raw`^(?:(?:icm · )?${NOTE_BODY}|<system-reminder> ?${NOTE_BODY} ?</system-reminder>)$`,
     "i",
 )
+/** At most one trailing Core message label, in its closed form (code review R3-M3: the bound is the note's). */
+const CORE_LABEL = /(?: ?<icm-id>[a-z0-9]{1,32}<\/icm-id>)$/i
+const NOTE_LIMIT = 6000
 
-/** Whole value only: a note quoted inside substantive text is legitimate. */
+/** Whole value only: a note quoted inside substantive text is legitimate. The length bound applies to the
+ * note itself, after removing one exact terminal Core label, so a labelled copy of any note ICM shows is refused. */
 export function isAppliedCompressNote(text: string): boolean {
-    const value = text.trim().replace(/\s+/g, " ")
-    return value.length <= 6000 && NOTE_FORMS.test(value)
+    const value = text.trim().replace(/\s+/g, " ").replace(CORE_LABEL, "")
+    return value.length <= NOTE_LIMIT && NOTE_FORMS.test(value)
 }

@@ -2255,6 +2255,75 @@ test("CP-090 r2 S02: a mismatched masked ancestor under a valid live pair is lef
     assert.ok(live.includes("in_A") && live.includes("in_B") && live.includes("out_B"), JSON.stringify(live))
     await f.drain()
     await f.quiesce()
-    await pair("after reconciliation")
+    assert.equal(await pair("after reconciliation"), true, "the valid B pair is still shown once reconciliation is done (re-review R3-S4)")
+    f.close()
+})
+
+// CP-ctx-090 re-review r3 (review-r3-fixes.md R3-M1, R3-S1).
+const onBody = (id: string, meta: object) => ({
+    id, kind: "replace", field: "tool.output", target: { messageID: mid("body"), callID: "call_body123" }, value: `${id}: body result`, meta,
+}) as CoreRecord
+test("CP-090 r3 M1: a deliberate commit that only rebinds a withholding admits no block; one creating a management record does", async () => {
+    const f = await compressFixture({ kind: "preparation" })
+    await f.quiesce()
+    assert.deepEqual(await f.live(), [], "an overflow-applied block gets no display of its own")
+    const basis = (await readPolicyView(f.domain, SESSION, f.entry, f.cfg, logger)).basis
+    const unchanged: FinishedGraph = { graph: basis.policyGraph.graph, regions: basis.policyGraph.regions, state: f.entry.ownerState }
+    const rebind = onBody("rebind", { v: ICM_RECORD_META_VERSION, kind: "withholding" })
+    // The census over what the compiler would commit: the all-dropped execute plus a still-due rebind.
+    const withRebind: FinishedGraph = { ...unchanged, withholding: { retire: [], records: [rebind] } }
+    const ownership = applicationOwnership(basis, withRebind, EXECUTE)
+    assert.equal(ownership.creates, false, "a withholding rebind is not a management record")
+    assert.deepEqual(planApplicationAppliedCalls(basis, withRebind, f.cfg, counter(), EXECUTE, undefined, ownership).records, [],
+        "so the execute plans no pair")
+    const prune = onBody("prune_body", { v: ICM_RECORD_META_VERSION, kind: "tool", source: "prune", form: "prune" })
+    assert.equal(applicationOwnership(basis, { ...unchanged, withholding: { retire: [], records: [prune] } }, EXECUTE).creates, true,
+        "control: the same census over a record that is management")
+    // What Core accepts from that execute, and what a fresh admission read derives from it.
+    const accepted = await f.core.domain.commit(SESSION, { base: (await f.view()).revision, author: EXECUTE, records: [rebind] })
+    assert.ok(accepted.ok, JSON.stringify(accepted))
+    f.driver.invalidate(SESSION)
+    await f.quiesce()
+    assert.deepEqual(await f.live(), [], "the committed rebind admits nothing")
+    assert.deepEqual((await f.shownCall()).input, COMPRESS_INPUT)
+    // A later deliberate commit that creates a management record (a prune of another call) admits the block.
+    const pruned = await f.core.domain.commit(SESSION, { base: (await f.view()).revision, author: EXECUTE,
+        supersede: [{ by: "prune_body", ids: ["rebind"] }], records: [prune] } as any)
+    assert.ok(pruned.ok, JSON.stringify(pruned))
+    f.driver.invalidate(SESSION)
+    await f.quiesce()
+    assert.deepEqual((await f.live()).map((entry: any) => entry.record.field).sort(), ["tool.input", "tool.output"], "the pair")
+    const shown = await f.shownCall()
+    assert.deepEqual(shown.input, {})
+    assert.equal(shown.output, appliedCompressNote(COMPRESS_INPUT, 1))
+    f.close()
+})
+
+test("CP-090 r3 S1: an inherited hide another owner holds is restored even while its counter keeps failing", async () => {
+    const f = await compressFixture(EXECUTE)
+    const old = { ...COMPRESS_INPUT, content: { ...COMPRESS_INPUT.content, summary: appliedSummaryPlaceholder(1) } }
+    const seeded = await f.core.domain.commit(SESSION, {
+        base: (await f.view()).revision,
+        author: EXECUTE,
+        records: [
+            { id: "old_hide", kind: "replace", field: "tool.input", target: { messageID: mid("stage"), callID: "call_STAGE123" }, value: old,
+                meta: { v: ICM_RECORD_META_VERSION, kind: "applied-call", counter: "A", basis: "character" } } as CoreRecord,
+            prunedResult("pruned"),
+        ],
+    })
+    assert.ok(seeded.ok, JSON.stringify(seeded))
+    f.setCounter(counter("A", () => { throw new Error("count unavailable") }))
+    f.restart() // a resume, so the character head is seeded as a pending fallback decision
+    for (let n = 0; n < 4; n++) {
+        await f.pre()
+        await f.drain()
+    }
+    assert.deepEqual(await f.live(), [], "the held call's applied-call history is retired despite the failing count")
+    const shown = await f.shownCall()
+    assert.deepEqual(shown.input, COMPRESS_INPUT, "full arguments")
+    assert.equal(shown.output, "pruned: the staging call's result", "beside the other owner's result, unchanged")
+    const view = await f.view()
+    assert.ok(view.records.some((entry: any) => entry.id === "old_hide" && entry.retired), "retired in storage")
+    assert.ok(view.records.some((entry: any) => entry.id === "pruned" && !entry.retired && !entry.masked), "the owner's edit stays")
     f.close()
 })

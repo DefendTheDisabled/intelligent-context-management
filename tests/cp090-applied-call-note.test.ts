@@ -9,7 +9,7 @@ import { describe, it } from "node:test"
 import { appliedCompressNote, encodeNoteTopic, isAppliedCompressNote } from "../lib/messages/applied-call-note"
 import { isAppliedCallPlaceholder } from "../lib/tools/compress-utils"
 import {
-    admittedCompressBlocks, callKey, displayFields, finalizeAppliedCallPlan, heldCalls, isHeld, ordinaryRecordCalls, takesOver,
+    admittedCompressBlocks, callKey, displayFields, finalizeAppliedCallPlan, heldCalls, isHeld, isManagementMeta, ordinaryRecordCalls, takesOver,
     presentAppliedCompress,
 } from "../lib/host/v2/applied-call-display"
 import { beforeCp090, CP090_CLAUSE, CP090_RENDERS } from "./cp090-prompt-fences"
@@ -258,6 +258,48 @@ describe("CP-ctx-090 code review M07: ICM shows only a note its guard refuses", 
         assert.equal(appliedCompressNote({ ...INPUT, replace: Array.from({ length: 65 }, (_, i) => `b${i + 1}`) }, 3), undefined)
         assert.equal(appliedCompressNote(args(refs(40, "f".repeat(150))), 3), undefined, "long fragments exceed the total bound")
         assert.ok(appliedCompressNote(args(refs(40, "f".repeat(100))), 3), "the same refs under the bound encode")
+    })
+    it("re-review R3-M3: a near-limit note is refused bare and with Core's label; the bound is the note's, not the label's", () => {
+        // The longest note 86-character fragments allow, as the reviewer's counterexample built it.
+        let n = 1
+        while (n < 64 && appliedCompressNote(args(refs(n + 1, "f".repeat(80))), 3)) n++
+        const note = appliedCompressNote(args(refs(n, "f".repeat(80))), 3)!
+        assert.ok(note.length > 5900 && note.length <= 6000, String(note.length))
+        for (const copy of [note, `${note} <icm-id>msg0042</icm-id>`, `${note}\n<icm-id>msg12345</icm-id>`])
+            assert.equal(isAppliedCallPlaceholder(copy), true, `${copy.length}: ${copy.slice(-30)}`)
+        assert.equal(isAppliedCallPlaceholder(`${note} <icm-id>msg0042</icm-id> <icm-id>msg0043</icm-id>`), false, "one label only")
+        assert.equal(isAppliedCallPlaceholder(`${note} and the test run passed`), false, "suffix prose is not stripped")
+        assert.equal(isAppliedCallPlaceholder(`The earlier call read: ${note} It established the retry path.`), false, "quotation stays legal")
+        // A body over the bound is not a note ICM can show, labelled or not.
+        const over = note.replace(/\)\.$/, `, ${"msg0001-" + "f".repeat(80)}).`)
+        assert.ok(over.length > 6000)
+        assert.equal(isAppliedCallPlaceholder(over), false)
+        assert.equal(isAppliedCallPlaceholder(`${over} <icm-id>msg0042</icm-id>`), false)
+    })
+})
+describe("CP-ctx-090 re-review R3-S3: pins follow closure through ordinary predecessors", () => {
+    const AP = { kind: "applied-call" }
+    const row = (id: string, supersedes: string[] = [], meta: object | undefined = AP, extra: object = {}) => ({
+        id, kind: "replace", createdSeq: 1, targets: ["msg_P"], supersedes, masked: false, retired: undefined, meta,
+        record: { id, kind: "replace", field: "tool.output", target: { messageID: "msg_P", callID: "P" }, value: "v" }, ...extra,
+    })
+    it("a live ordinary record above a retired ordinary one pins the applied-call record beneath", () => {
+        const view = { records: [
+            row("ap"),
+            row("o1", ["ap"], { kind: "prune" }, { retired: { reason: "owner", rev: 3 } }),
+            row("o2", ["o1"], { kind: "prune" }),
+        ] } as any
+        assert.deepEqual([...heldCalls(view).pinned], ["ap"])
+    })
+    it("control: with no live record above it, nothing is pinned", () => {
+        const view = { records: [row("ap"), row("o1", ["ap"], { kind: "prune" }, { retired: { reason: "owner", rev: 3 } })] } as any
+        assert.deepEqual([...heldCalls(view).pinned], [])
+    })
+})
+describe("CP-ctx-090 re-review R3-M1: one test of what a record proves", () => {
+    it("applied-call upkeep and withholding (a rebind included) are not management records; every other kind is", () => {
+        for (const kind of ["applied-call", "withholding"]) assert.equal(isManagementMeta({ v: 2, kind }), false, kind)
+        for (const kind of ["tool", "exact-compress", "floor", "journal-prune", undefined]) assert.equal(isManagementMeta({ v: 2, kind }), true, String(kind))
     })
 })
 describe("CP-ctx-090 C3 system-prompt fence", () => {

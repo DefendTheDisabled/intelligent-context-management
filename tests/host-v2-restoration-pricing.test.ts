@@ -390,3 +390,79 @@ test("CP-090 r2 M04: an ordinary takeover of a note is not charged again when ac
             proof ? "a priced takeover is in its delta" : "an unpriced one is charged from the pair it removed")
     }
 })
+
+// CP-ctx-090 re-review r3 (review-r3-fixes.md R3-M2, R3-S2).
+test("CP-090 r3 M2: a later ordinary edit never stands in for the value an earlier takeover left", async () => {
+    const author = "msg_cp_author" as Reading["assistantMessageID"], anchor = "msg_cp_anchor" as typeof author, callID = "call_CP"
+    const args = { topic: "t", content: { startId: "msg0001", endId: "msg0001", summary: "s".repeat(300) } }
+    const note = "n".repeat(40), first = "p".repeat(64), second = "q".repeat(160)
+    for (const proof of ["priced", "unpriced", "other currency"] as const) {
+        const core = createFake([
+            { seq: 1, message: decodeRow({ id: author, type: "assistant", agent: "build", model: coreFacts().model,
+                time: { created: 100, completed: 101 }, content: [{ type: "tool", id: callID, name: "compress",
+                    time: { created: 100, completed: 101 }, state: { status: "completed", input: args, content: [{ type: "text", text: "queued" }] } }] }) },
+            { seq: 2, message: decodeRow({ id: "msg_cp_goal", type: "user", text: "goal", time: { created: 200 }, metadata: { source: "goal", goalID: "g" } }) },
+            { seq: 4, message: decodeRow({ id: anchor, type: "assistant", agent: "build", model: coreFacts().model,
+                time: { created: 400, completed: 401 }, content: [{ type: "text", text: "answer" }] }) },
+        ], { sessionID: SESSION })
+        await core.domain.register({ ...FOUNDATION_OWNER, owns: async () => true }); await core.drive.enroll(coreFacts())
+        const initial = await core.domain.view(SESSION, { presented: false })
+        const meta = { v: ICM_RECORD_META_VERSION, kind: "applied-call" as const }
+        const pair = await core.domain.commit(SESSION, { base: initial.revision, author: { kind: "preparation" }, records: [
+            { id: "ap_in", kind: "replace", field: "tool.input", target: { messageID: author, callID }, value: {}, meta },
+            { id: "ap_out", kind: "replace", field: "tool.output", target: { messageID: author, callID }, value: note, meta },
+        ] })
+        assert.ok(pair.ok); if (!pair.ok) return
+        await core.drive.prepared({ sessionID: SESSION, assistantMessageID: anchor, attempt: 0, revision: pair.revision,
+            boundary: coreFacts().model, request: { messages: [], system: [], tools: [] } as any })
+        core.drive.reading({ assistantMessageID: anchor, tokens: { input: 10000, output: 1, reasoning: 0, cache: { read: 0, write: 0 } } })
+        const bound = (await core.domain.readings(SESSION, {})).find((r) => r.assistantMessageID === anchor)!
+        const keys = [transitionKey(author, callID, "ap_in", null), transitionKey(author, callID, "ap_out", null, "tool.output")]
+        const ordinary = { v: ICM_RECORD_META_VERSION, kind: "tool", source: "prune", form: "prune" }
+        const takeover = await core.domain.commit(SESSION, { base: pair.revision, author: { kind: "preparation" }, retire: ["ap_in", "ap_out"],
+            records: [{ id: "edit_a", kind: "replace", field: "tool.output", target: { messageID: author, callID }, value: first, meta: ordinary }],
+            ...(proof === "unpriced" ? {} : { delta: { total: 0, pre: 0, post: 0,
+                counter: proof === "priced" ? counter.kind : "another-counter", inputTransitions: keys } }) })
+        assert.ok(takeover.ok, JSON.stringify(takeover)); if (!takeover.ok) return
+        // The ordinary graph edits the same result again: A -> B, superseding A. No applied-call record changes.
+        const again = await core.domain.commit(SESSION, { base: takeover.revision, author: { kind: "preparation" },
+            supersede: [{ by: "edit_b", ids: ["edit_a"] }],
+            records: [{ id: "edit_b", kind: "replace", field: "tool.output", target: { messageID: author, callID }, value: second, meta: ordinary }] } as any)
+        assert.ok(again.ok, JSON.stringify(again)); if (!again.ok) return
+        const view = await core.domain.view(SESSION, { presented: false, bodies: true, boundary: "latest" })
+        const slot = { accounting: null as AccountingFacts | null, policy: null }
+        refreshAccountingFacts(slot, view)
+        const inputs = await readAppliedCallAccounting(core.domain, { sessionID: SESSION, revision: view.revision }, { afterRevision: bound.revision!, view })
+        const out = inputs.calls.find((call) => call.field === "tool.output")!
+        assert.equal(out.full, second, "now, the field's no-head value is B")
+        assert.equal(out.transitions[0].afterBare, first, "at the takeover it was A")
+        assert.equal(out.readingBare, "queued", "and at the reading, the raw result")
+        const restore = restorationPricer({ facts: slot.accounting!, pending: [], inputs: priceAppliedInputs(slot.accounting!, inputs, bound, counter),
+            counter, reading: bound, covered: new Set([author]) })
+        const shown = tool(args, second); shown.info.id = author; (shown.parts[0] as any).callID = callID
+        assert.equal(restore([shown]), proof === "priced" ? second.length - first.length : JSON.stringify(args).length - 2 + second.length - note.length,
+            proof === "priced" ? "the priced takeover assumed A; B's growth over A is still charged" :
+                `${proof}: charged from the pair it removed`)
+        // A fresh price never reads B into the earlier cut: the unbound minimum is over states that existed.
+        const unbound = restorationPricer({ facts: slot.accounting!, pending: [], inputs: priceAppliedInputs(slot.accounting!, inputs, undefined, counter),
+            counter, covered: new Set([author]) })
+        assert.equal(unbound([shown]), JSON.stringify(args).length - 2 + second.length - note.length, "the cheapest actual state is the pair")
+    }
+})
+
+test("CP-090 r3 S2: only a suffix whose removal leaves a known presented value is Core's label", () => {
+    const authority = facts(), inputs = pairView("n".repeat(50), "r".repeat(200))
+    const restore = restorationPricer({ facts: authority, inputs: priceAppliedInputs(authority, inputs, reading, counter), reading, counter,
+        covered: new Set(["author"]), pending: [] })
+    const withSuffix = (text: string, suffix: string) => {
+        const message = tool({ text: "PH" }, text + suffix)
+        ;(message.parts[0] as any).state.metadata = { icmFloorSuffix: suffix }
+        return message
+    }
+    const label = " <icm-id>msg0042</icm-id>"
+    assert.equal(restore([withSuffix("n".repeat(50), label)]), 0, "the note, labelled: the label is Core's")
+    assert.equal(restore([withSuffix("r".repeat(200), label)]), 150, "the raw result, labelled: its own growth only")
+    const longer = "m".repeat(50)
+    assert.equal(restore([withSuffix(longer, label)]), label.length,
+        "an unknown value ending in the label keeps it: 75 - 50, where stripping would have charged 0")
+})

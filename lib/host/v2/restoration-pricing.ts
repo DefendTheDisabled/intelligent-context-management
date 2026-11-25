@@ -25,14 +25,17 @@ export const transitionKey = (messageID: string, callID: string, before: string 
 export const fieldText = (field: AppliedField, value: unknown): string =>
     field === "tool.input" ? JSON.stringify(value) : typeof value === "string" ? value : ""
 const callOf = (messageID: string, callID: string) => `${messageID}\0${callID}`
-/** A field's presented text in the form applied-call records store it: a result without the message label Core
- * appends to the row's last text item (`icmFloorSuffix`), which is present whatever the result's owner (code review
- * M05), so a labelled note prices as its stored value. An input is its serialized object. */
-export function presentedFieldText(part: { readonly state: any }, field: AppliedField): string {
+/** A field's presented text in the form applied-call records store it. An input is its serialized object. A result
+ * loses the message label Core appends to the row's last text item (`icmFloorSuffix`, code review M05) only when what
+ * remains is a value the record graph says this field presents (`known`, code review R3-S2): label-shaped body text
+ * is kept, so an unproved suffix is charged, never subtracted. */
+export function presentedFieldText(part: { readonly state: any }, field: AppliedField, known?: readonly string[]): string {
     if (field === "tool.input") return JSON.stringify(part.state.input)
     if (part.state.status !== "completed" || typeof part.state.output !== "string") return ""
     const output: string = part.state.output, suffix = part.state.metadata?.icmFloorSuffix
-    return typeof suffix === "string" && suffix && output.endsWith(suffix) ? output.slice(0, -suffix.length) : output
+    if (typeof suffix !== "string" || !suffix || !output.endsWith(suffix)) return output
+    const bare = output.slice(0, -suffix.length)
+    return known?.includes(bare) ? bare : output
 }
 
 /** A delta is proof only in its own arithmetic, never merely because hasDelta is true. */
@@ -63,11 +66,17 @@ export interface RestorationPricing {
 }
 
 /** Only numeric operands and selectors survive the admitted authoritative pull. One item per call and field;
- * `field` is absent for an input (CP-ctx-090). The restoration charge sums a call's fields before clamping. */
-export type PricedAppliedInputs = readonly { readonly messageID: string; readonly callID: string; readonly field?: AppliedField; readonly assumed: number }[]
+ * `field` is absent for an input (CP-ctx-090). The restoration charge sums a call's fields before clamping. A result
+ * item also keeps `known`, the texts its field can present now (its live head or its no-head value), which is the
+ * provenance a Core label strip needs (`presentedFieldText`). */
+export type PricedAppliedInputs = readonly {
+    readonly messageID: string; readonly callID: string; readonly field?: AppliedField; readonly assumed: number
+    readonly known?: readonly string[]
+}[]
 const fieldOf = (item: { readonly field?: AppliedField }): AppliedField => item.field ?? "tool.input"
-const priced = (messageID: string, callID: string, field: AppliedField, assumed: number) =>
-    field === "tool.input" ? { messageID, callID, assumed } : { messageID, callID, field, assumed }
+const priced = (messageID: string, callID: string, field: AppliedField, assumed: number, known?: readonly string[]) =>
+    field === "tool.input" ? { messageID, callID, assumed } : { messageID, callID, field, assumed, ...(known?.length ? { known } : {}) }
+const texts = (...values: unknown[]): string[] => [...new Set(values.filter((value): value is string => typeof value === "string"))]
 export function priceAppliedInputs(facts: AccountingFacts, inputs: AppliedCallAccountingView,
     reading: Pick<Reading, "revision"> | undefined, counter: OverflowTokenCounter, strict = false): PricedAppliedInputs {
     type Call = AppliedCallAccountingView["calls"][number]
@@ -77,23 +86,28 @@ export function priceAppliedInputs(facts: AccountingFacts, inputs: AppliedCallAc
     for (const call of inputs.calls) byCall.set(callOf(call.messageID, call.callID), [...(byCall.get(callOf(call.messageID, call.callID)) ?? []), call])
     const out: { messageID: string; callID: string; field?: AppliedField; assumed: number }[] = []
     for (const fields of byCall.values()) {
-        const cost = (call: Call, head: AppliedCallHead | null) => {
-            const value = tryCount(counter, fieldText(fieldOf(call), head?.value ?? call.full))
+        // A field's state is its applied-call head and, under it, what the field shows with no head at that cut (code
+        // review R3-M2): the ordinary record effective then, or the raw value. A later ordinary edit never stands in for
+        // an earlier cut's value.
+        type State = { readonly head: AppliedCallHead | null; readonly bare: unknown }
+        const cost = (call: Call, state: State) => {
+            const value = tryCount(counter, fieldText(fieldOf(call), state.head?.value ?? state.bare))
             if (!value.ok && strict) throw new Error("ICM token quote input price unavailable")
             return value.ok ? value.value : 0
         }
-        /** A field's head once the transitions `advanced` admits are applied, in revision order. */
-        const headAt = (call: Call, advanced: (revision: number) => boolean) => {
-            let head: AppliedCallHead | null = call.atReading
-            for (const transition of call.transitions) if (advanced(transition.revision)) head = transition.after
-            return head
+        /** A field's state once the transitions `advanced` admits are applied, in revision order. */
+        const headAt = (call: Call, advanced: (revision: number) => boolean): State => {
+            let state: State = { head: call.atReading, bare: call.readingBare ?? call.full }
+            for (const transition of call.transitions)
+                if (advanced(transition.revision)) state = { head: transition.after, bare: transition.afterBare ?? call.full }
+            return state
         }
         const revisions = [...new Set(fields.flatMap((call) => call.transitions.map((item) => item.revision)))].sort((a, b) => a - b)
-        let heads: (AppliedCallHead | null)[]
+        let heads: State[]
         if (reading?.revision === undefined) {
             // No bound reading: the cheapest state the call actually presented at some revision since the cut.
             const states = [Number.NEGATIVE_INFINITY, ...revisions].map((at) => fields.map((call) => headAt(call, (revision) => revision <= at)))
-            const total = (state: (AppliedCallHead | null)[]) => state.reduce((sum, head, index) => sum + cost(fields[index], head), 0)
+            const total = (state: State[]) => state.reduce((sum, head, index) => sum + cost(fields[index], head), 0)
             heads = states.reduce((best, state) => total(state) < total(best) ? state : best)
         } else {
             const proven = new Set(revisions.filter((revision) => revision <= reading.revision! || fields.every((call) => {
@@ -103,7 +117,8 @@ export function priceAppliedInputs(facts: AccountingFacts, inputs: AppliedCallAc
             })))
             heads = fields.map((call) => headAt(call, (revision) => proven.has(revision)))
         }
-        fields.forEach((call, index) => out.push(priced(call.messageID, call.callID, fieldOf(call), cost(call, heads[index]))))
+        fields.forEach((call, index) => out.push(priced(call.messageID, call.callID, fieldOf(call), cost(call, heads[index]),
+            fieldOf(call) === "tool.output" ? texts(call.current?.value, call.full) : undefined)))
     }
     return out
 }
@@ -122,10 +137,11 @@ export function applicationInputPrices(prices: PricedAppliedInputs, before: Reco
         if (a?.id === b?.id || (proven && !proven.includes(transitionKey(target.messageID, target.callID, a?.id ?? null, b?.id ?? null, field)))) continue
         const part = messages.find((message) => message.info.id === target.messageID)?.parts.find((part) => part.type === "tool" && part.callID === target.callID)
         if (part?.type !== "tool") continue
-        const text = presentedFieldText(part, field)
+        const known = texts(b?.kind === "replace" ? b.value : undefined, ...(result.get(key)?.known ?? []))
+        const text = presentedFieldText(part, field, known)
         const value = tryCount(counter, text)
         if (!value.ok) throw new Error("ICM cannot price an application input transition")
-        result.set(key, priced(target.messageID, target.callID, field, value.value))
+        result.set(key, priced(target.messageID, target.callID, field, value.value, field === "tool.output" ? known : undefined))
     }
     return [...result.values()]
 }
@@ -206,7 +222,7 @@ export function restorationPricer(scope: RestorationPricing): RestorationCharge 
             if (part?.type !== "tool" || (message!.info.id === pricing.anchorMessageID && anchorPartSide(message!, part) === "post")) continue
             const field = fieldOf(call)
             if (field === "tool.output" && part.state.status !== "completed") continue
-            const current = presentedFieldText(part, field)
+            const current = presentedFieldText(part, field, call.known)
             const after = tryCount(pricing.counter, current)
             if (!after.ok && pricing.strict) refuse("restored-input", after.cause)
             const key = callOf(call.messageID, call.callID)

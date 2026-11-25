@@ -73,6 +73,10 @@ export function presentAppliedCompress(
 
 const DELIBERATE = new Set(["tool-call", "operator", "import"])
 const NOT_MANAGEMENT = new Set(["applied-call", "withholding"])
+/** D4's one test of what a record proves: a management record is anything but applied-call display
+ * upkeep and overflow withholding (including a withholding rebind). Used by the durable admission rule
+ * below and by an application's pending census (`applicationOwnership`), so both read a commit alike. */
+export const isManagementMeta = (meta: unknown): boolean => !NOT_MANAGEMENT.has((meta as any)?.kind)
 
 /**
  * C4 deliberate admission. A block is admitted when the Core commit that created it was authored by
@@ -89,8 +93,7 @@ export function admittedCompressBlocks(
     pending?: { readonly blocks: Iterable<number>; readonly deliberate: boolean },
 ): Set<number> {
     const authors = new Map(view.commits.map((commit) => [commit.revision, commit.authorKind] as const))
-    const managed = new Set(view.records.filter((entry) => !NOT_MANAGEMENT.has((entry.meta as any)?.kind))
-        .map((entry) => entry.createdSeq))
+    const managed = new Set(view.records.filter((entry) => isManagementMeta(entry.meta)).map((entry) => entry.createdSeq))
     let latest = -Infinity
     for (const commit of view.commits)
         if (DELIBERATE.has(commit.authorKind) && managed.has(commit.revision)) latest = Math.max(latest, commit.revision)
@@ -156,9 +159,21 @@ export function heldCalls(view: Pick<CoreView, "records">): Holdings {
         else for (const row of target.targets) rows.add(row)
         for (const older of target.supersedes) pin(older)
     }
+    // Core's closure follows superseder chains through retired records too (validate.ts `closure`), so a
+    // live record pins every applied-call record reached down its chain of non-applied-call predecessors,
+    // retired ones included.
+    const byID = new Map(view.records.map((entry) => [entry.id, entry] as const))
+    const walked = new Set<string>()
+    const walk = (entry: CoreRecordView) => {
+        for (const id of entry.supersedes) {
+            if (applied.has(id)) { pin(id); continue }
+            const older = byID.get(id)
+            if (older && !walked.has(id)) { walked.add(id); walk(older) }
+        }
+    }
     for (const entry of view.records) {
         if (entry.retired || isAppliedEntry(entry)) continue
-        for (const id of entry.supersedes) pin(id)
+        walk(entry)
         if (entry.masked || (entry.kind !== "replace" && entry.kind !== "dropItem")) continue
         if (!entry.record) {
             for (const row of entry.targets) rows.add(row)

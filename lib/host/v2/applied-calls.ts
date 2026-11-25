@@ -48,6 +48,7 @@ import {
     displayFields,
     heldCalls,
     isHeld,
+    isManagementMeta,
     ordinaryRecordCalls,
     presentAppliedCompress,
     takesOver,
@@ -341,8 +342,8 @@ export function planAppliedCalls(
     for (const [key, entries] of byCall) {
         const wanted = desired.get(key)
         desired.delete(key)
-        // A fallback decision pending on any of the call's records leaves the whole call to the recount.
-        if (entries.some((entry) => excluded.has(entry.id))) continue
+        // Ownership decides before the recount (code review R3-S1): a call another owner holds is restored even
+        // while a fallback decision on one of its records is pending, since no recount can make it qualify.
         if (takesOver(takenOver, key, display(key))) {
             // An ordinary record in this application takes the call: no applied-call record may stay live.
             retire.push(...inputHistory(present, key, holdings.pinned))
@@ -357,6 +358,8 @@ export function planAppliedCalls(
             retire.push(...inputHistory(present, key, holdings.pinned))
             continue
         }
+        // A fallback decision pending on any of the call's records leaves the rest of the call to the recount.
+        if (entries.some((entry) => excluded.has(entry.id))) continue
         const heads = new Map(entries.filter((entry) => !entry.masked)
             .map((entry) => [(entry.record as InputRecord).field, entry] as const))
         if (!wanted) {
@@ -492,7 +495,8 @@ export interface ApplicationOwnership {
     /** CP-ctx-090 C5 rule 8: the calls they write (prune, extract-distill, compress-induced siblings,
      * `dropItem`, withholding recovery the floor planned), with the fields written. */
     readonly takenOver: ReadonlyMap<CallKey, ReadonlySet<AppliedField>>
-    /** D4: whether the change creates a management record at all (an execute whose queue all dropped does not). */
+    /** D4: whether the change creates a management record (`isManagementMeta`: not applied-call upkeep or a withholding,
+     * so an execute whose queue all dropped, even beside a withholding rebind, does not). */
     readonly creates: boolean
 }
 /**
@@ -501,7 +505,7 @@ export interface ApplicationOwnership {
  */
 export function applicationOwnership(basis: PolicyBasis, finished: FinishedGraph, author: CoreAuthor): ApplicationOwnership {
     const records = compileRecordChange(basis, finished, author).records
-    return { takenOver: ordinaryRecordCalls(records), creates: records.length > 0 }
+    return { takenOver: ordinaryRecordCalls(records), creates: records.some((record) => isManagementMeta(record.meta)) }
 }
 /** The calls an application's ordinary records write (`applicationOwnership`'s `takenOver`). */
 export function takenOverCalls(basis: PolicyBasis, finished: FinishedGraph, author: CoreAuthor): ReadonlyMap<CallKey, ReadonlySet<AppliedField>> {
@@ -1014,12 +1018,16 @@ export function createAppliedCallReconciler(options: {
                                     for (const id of entry.supersedes) { const older = byID.get(id); if (older) take(older) }
                                 }
                                 const heads = applied.filter((entry) => !entry.masked)
+                                // The pair's writers put both halves in one commit under one counter; metadata names
+                                // rows, not calls, so a cohort is a commit's heads on one row (review R3-S3 bounds it).
+                                const cohort = (entry: CoreRecordView) => `${entry.createdSeq}\0${stableCanonicalJson(entry.targets)}`
+                                const cohorts = new Map<string, CoreRecordView[]>()
+                                for (const entry of heads) cohorts.set(cohort(entry), [...(cohorts.get(cohort(entry)) ?? []), entry])
                                 for (const entry of heads)
-                                    if (!enabled(options.config) || (entry.meta as IcmRecordMeta).counter !== counter?.kind) {
+                                    if (!enabled(options.config)) take(entry)
+                                    else if ((entry.meta as IcmRecordMeta).counter !== counter?.kind) {
                                         take(entry)
-                                        for (const peer of heads)
-                                            if (peer.createdSeq === entry.createdSeq &&
-                                                stableCanonicalJson(peer.targets) === stableCanonicalJson(entry.targets)) take(peer)
+                                        for (const peer of cohorts.get(cohort(entry))!) take(peer)
                                     }
                                 return { records: [], retire: [...retire] }
                             },
