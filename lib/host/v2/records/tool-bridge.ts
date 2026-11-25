@@ -11,6 +11,7 @@ import type { CoreAuthor, CoreView, RecordCore } from "./types"
 import type { IcmV2State } from "../state"
 import {
     planApplicationAppliedCalls,
+    takenOverCalls,
     type AppliedCallPlan,
     type AppliedCallRestore,
 } from "../applied-calls"
@@ -187,6 +188,8 @@ export function recordsToolBridge(
                     projected: input.projected,
                     basis,
                 })
+                // CP-ctx-090 C5 rule 8: plan with the calls this change's ordinary records write, so valuation
+                // and the commit see the same finalized plan.
                 const plan = planApplicationAppliedCalls(
                     basis,
                     finished,
@@ -194,6 +197,7 @@ export function recordsToolBridge(
                     counter,
                     author,
                     suppressed,
+                    takenOverCalls(basis, finished, author),
                 )
                 if (!options.valueApplication) {
                     if (plan.records.length || plan.retire.length || finished.withholding!.retire.length)

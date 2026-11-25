@@ -1961,6 +1961,9 @@ async function normalizedAcceptedFixture(mixedWithholding = false, qualifiedProj
         const older = await t.core.drive.floor(await t.inputFor())
         assert.equal(older.floor.accepted, "commit")
         await t.settle(older)
+        // CP-ctx-090: with placeholders on, the extract-distill staged below targets call_body, the one output the older
+        // floor left; a new recoverable output gives this floor something to withhold anew.
+        if (appliedInputs) t.core.drive.append(raw(t.core.drive.snapshot().clock + 1, "extra", [tool("call_extra", "extra recoverable ".repeat(700))]))
     }
     // Revisions share the durable sequence (a mixed-withholding floor above already consumed some), so no literal row seqs.
     const goalSeq = t.core.drive.snapshot().clock + 1
@@ -1993,6 +1996,10 @@ async function normalizedAcceptedFixture(mixedWithholding = false, qualifiedProj
         liveRemoved: counter.count("important source goal ".repeat(1500)), plannedDelta: 1000, origins: new Map(),
         authoredKey: authoredAt(current.basis.mapped, stageSeq, "call_compress") }).operation
     t.slot.queueBasis = current.basis
+    // CP-ctx-090 D4: an overflow application never folds its compress call, so with placeholders on the floor's
+    // applied-call transition comes from an extract-distill applied in the same queue (row 3's call_stage,
+    // whose stored distillation is this text), which still gets CP-ctx-083's placeholder.
+    if (appliedInputs) await t.stage("large staging text ".repeat(400))
     let a!: Awaited<ReturnType<typeof t.accounting.valueFloorApplication>>, b!: typeof a
     const floor = createIcmV2Floor({ ...t.accounting, valueFloorApplication: async (input, observe, guard) => {
         a = await t.accounting.valueFloorApplication(input, observe, guard)
@@ -2286,7 +2293,8 @@ test("R81 lifecycle cold work remains owed after a real post-count AP operand fa
         h = await servicesHarness((config) => Object.assign(config, t.c), { snapshot, reading: t.f().reading,
             wrapBodies: (bodies) => (...args) => {
                 const live = h.owner.sessions.get(SESSION)?.policy
-                if (failures === 0 && live?.accumulationNeedsDerive === false && args[1]?.includes(id("compress_stage"))) {
+                // The AP operand is the extract-distill call's row (CP-ctx-090 D4: the compress call is not folded).
+                if (failures === 0 && live?.accumulationNeedsDerive === false && args[1]?.includes(id("stage"))) {
                     failures++
                     throw new Error("post-count AP operand temporarily unavailable")
                 }
@@ -3299,8 +3307,12 @@ async function releaseHeadScenario(omitAuthor: boolean, ctx: TestContext, option
         const outcome = await withHeldClock(() => core.drive.floor({ sessionID: SESSION, revision: base, tailSeq: tail, mode: "prepare", projected: projection.figure }))
         assert.equal(outcome.floor.accepted, "commit", JSON.stringify({ outcome, logs: h.logs }))
         const applied = await core.domain.view(SESSION, { presented: false, bodies: true })
-        const head = applied.records.find((record) => !record.retired && (record.meta as any)?.kind === "applied-call" && record.targets.includes(authorID))!
+        const apHeads = applied.records.filter((record) => !record.retired && (record.meta as any)?.kind === "applied-call" && record.targets.includes(authorID))
+        const head = apHeads.find((record) => record.record?.kind === "replace" && record.record.field === "tool.input")!
         assert.ok(head?.record?.kind === "replace" && head.record.field === "tool.input")
+        // CP-ctx-090: A's compress call carries its pair, the result note beside the input `{}`, installed in the same commit.
+        const noteHead = apHeads.find((record) => record.record?.kind === "replace" && record.record.field === "tool.output")!
+        assert.ok(noteHead && noteHead.createdSeq === head.createdSeq && /^ICM · Applied as block b1\. /.test(String((noteHead.record as any).value)))
         const r = head.createdSeq, original = applied.commits.find((commit) => commit.revision === r)!
         assert.ok(reading.revision! < r); assert.equal(original.deltaStale, false)
         const price = decodeAccountingDelta(original.delta, counter.kind)!
@@ -3308,6 +3320,8 @@ async function releaseHeadScenario(omitAuthor: boolean, ctx: TestContext, option
         assert.deepEqual(price.body, { profileId: ordinary.profileId, algorithmRevision: ordinary.algorithmRevision, assetId: ordinary.assetId })
         assert.ok(price.scopes?.some((scope) => scope.assistantMessageID === reading.assistantMessageID && scope.revision === reading.revision))
         const key = transitionKey(authorID, callID, null, head.id)
+        const noteKey = transitionKey(authorID, callID, null, noteHead.id, "tool.output")
+        assert.equal(price.inputTransitions?.includes(noteKey) ?? false, !omitAuthor, "the floor priced the result note with the input")
         assert.equal(price.inputTransitions?.includes(key) ?? false, !omitAuthor)
         assert.notEqual(head.id, attempts[0].input.records.find((record) => record.kind === "replace" && record.target.messageID === authorID)!.id,
             "the floor must freshly plan H, never rebase the rejected ready record")
@@ -3355,10 +3369,13 @@ async function releaseHeadScenario(omitAuthor: boolean, ctx: TestContext, option
                 // documented content-mismatch/unit-closure boundary. Native hash
                 // detection is source-grounded at f54b3a850d content.ts/lifecycle.ts;
                 // this does NOT claim a current worker can generate this rewrite.
-                const beforeContent = JSON.stringify(source.content)
-                Object.assign(call.state, { content: [...call.state.content,
-                    { type: "text", text: "Core content-retirement boundary update" }] })
+                const beforeContent = JSON.stringify(source.content), beforeResult = JSON.stringify(call.state.content)
+                // CP-ctx-090: the change is a new text part, leaving the compress call's result as stored. An applied
+                // call's result is now an applied-call field, priced like its input on the premise that a completed
+                // call's stored fields do not change; this boundary is about the row's omit, not that premise.
+                ;(source.content as any[]).push({ type: "text", text: "Core content-retirement boundary update" })
                 assert.notEqual(JSON.stringify(source.content), beforeContent)
+                assert.equal(JSON.stringify(call.state.content), beforeResult)
                 const omit = off.records.find((record) => !record.retired && record.kind === "omit" && record.targets.includes(authorID))!
                 assert.ok(omit?.unit)
                 await core.drive.retire([omit.id])
@@ -3513,21 +3530,32 @@ async function releaseHeadScenario(omitAuthor: boolean, ctx: TestContext, option
         }
         edge = "restored authoritative AP arithmetic"
         const timeline = await readAppliedCallAccounting(h.context, { sessionID: SESSION, revision: view.revision }, { afterRevision: reading.revision!, view })
-        const call = timeline.calls.find((call) => call.messageID === authorID && call.callID === callID)!
+        // CP-ctx-090: one timeline per field. A's compress call has its input timeline and its result timeline.
+        const ofCall = (item: { messageID: string; callID: string }) => item.messageID === authorID && item.callID === callID
+        const call = timeline.calls.find((item) => ofCall(item) && !item.field)!
+        const outCall = timeline.calls.find((item) => ofCall(item) && item.field === "tool.output")!
         assert.ok(call); assert.deepEqual(call.full, full); assert.equal(call.atReading, null); assert.equal(call.current, null)
         assert.deepEqual(call.transitions.map((item) => [item.revision, item.before?.recordID ?? null, item.after?.recordID ?? null]),
             [[r, null, head.id], [releaseRevision, head.id, null]])
+        assert.ok(outCall); assert.equal(typeof outCall.full, "string"); assert.equal(outCall.atReading, null); assert.equal(outCall.current, null)
+        assert.deepEqual(outCall.transitions.map((item) => [item.revision, item.before?.recordID ?? null, item.after?.recordID ?? null]),
+            [[r, null, noteHead.id], [releaseRevision, noteHead.id, null]])
+        const rawResult = outCall.full as string, note = String((noteHead.record as any).value)
         const prices = priceAppliedInputs(restored.accounting!, timeline, reading, counter, true)
-        const priced = prices.find((item) => item.messageID === authorID && item.callID === callID)!
-        const fullCost = counter.count(JSON.stringify(full)), hiddenCost = counter.count(JSON.stringify(head.record.value)), delta = fullCost - hiddenCost
+        const priced = prices.find((item) => ofCall(item) && !item.field)!, pricedOut = prices.find((item) => ofCall(item) && item.field === "tool.output")!
+        const fullCost = counter.count(JSON.stringify(full)), hiddenCost = counter.count(JSON.stringify(head.record.value))
+        const rawCost = counter.count(rawResult), noteCost = counter.count(note)
+        // A's applied-call term is the pair's net (CP-ctx-090 C8): the input saving less the note's growth over the result.
+        const delta = (fullCost - hiddenCost) + (rawCost - noteCost)
         assert.ok(delta > 0)
         assert.equal(priced.assumed, omitAuthor ? fullCost : hiddenCost)
+        assert.equal(pricedOut.assumed, omitAuthor ? rawCost : noteCost)
         const frame = h.services.accounting.getFrame(SESSION)!, partition = applicationPartition(frame.view.messages, reading)
         assert.ok(frame.view.messages.some((message) => message.info.id === authorID))
         const scope = { facts: restored.accounting!, pending: pendingRestorations(restored.accounting!, reading), reading, counter,
             covered: partition.preAnchorMessageIds, anchorMessageID: partition.anchorMessageId, strict: true }
         const total = restorationPricer({ ...scope, inputs: prices })(frame.view.messages)
-        const commonInputs = prices.map((item) => item === priced ? { ...item, assumed: fullCost } : item)
+        const commonInputs = prices.map((item) => item === priced ? { ...item, assumed: fullCost } : item === pricedOut ? { ...item, assumed: rawCost } : item)
         const common = restorationPricer({ ...scope, inputs: commonInputs })(frame.view.messages)
         assert.equal(total - common, omitAuthor ? 0 : delta, "isolate A's actual AP term; body/carrier/label terms are not assumed zero")
         // Explicit release is excluded from generic retirement restoration. Keep
@@ -3536,18 +3564,21 @@ async function releaseHeadScenario(omitAuthor: boolean, ctx: TestContext, option
         assert.ok(actualPrice); assert.equal(actualPrice.revision, r)
         assert.deepEqual(actualPrice.value, decodeAccountingDelta(original.delta, actual.kind))
         assert.equal(actualPrice.value.inputTransitions?.includes(key) ?? false, !omitAuthor)
+        assert.equal(actualPrice.value.inputTransitions?.includes(noteKey) ?? false, !omitAuthor)
         assert.deepEqual(frame.reading, reading)
         assert.ok(reading.seq > view.enrolledSeq!, "the AP proof consumer is genuinely in the admitted R88 domain")
         const actualPrices = priceAppliedInputs(restored.accounting!, timeline, reading, actual, true)
-        const actualInput = actualPrices.find((item) => item.messageID === authorID && item.callID === callID)!
+        const actualInput = actualPrices.find((item) => ofCall(item) && !item.field)!, actualOutput = actualPrices.find((item) => ofCall(item) && item.field === "tool.output")!
         const actualFull = actual.count(JSON.stringify(full)), actualHidden = actual.count(JSON.stringify(head.record.value))
-        const actualDelta = actualFull - actualHidden
+        const actualRaw = actual.count(rawResult), actualNote = actual.count(note)
+        const actualDelta = (actualFull - actualHidden) + (actualRaw - actualNote)
         assert.ok(actualDelta > 0); assert.equal(actualInput.assumed, omitAuthor ? actualFull : actualHidden)
+        assert.equal(actualOutput.assumed, omitAuthor ? actualRaw : actualNote)
         const actualScope = { ...scope, counter: actual }
         const actualTotal = restorationPricer({ ...actualScope, inputs: actualPrices })(frame.view.messages)
         assert.equal(frame.restoration(frame.view.messages), actualTotal, "the observed projection uses these same authoritative AP operands")
         const actualCommon = restorationPricer({ ...actualScope,
-            inputs: actualPrices.map((item) => item === actualInput ? { ...item, assumed: actualFull } : item) })(frame.view.messages)
+            inputs: actualPrices.map((item) => item === actualInput ? { ...item, assumed: actualFull } : item === actualOutput ? { ...item, assumed: actualRaw } : item) })(frame.view.messages)
         assert.equal(actualTotal - actualCommon, omitAuthor ? 0 : actualDelta)
         ctx.diagnostic(JSON.stringify({ omitAuthor, readyBase, policyHead, staleBase: attempts[0].input.base, r, releaseRevision,
             readingRevision: reading.revision, counter: counter.kind, key, hasKey: price.inputTransitions?.includes(key) ?? false,
@@ -3582,6 +3613,8 @@ test("R81 actual labels + old/new WH + AP hide compose in the final source-execu
     assert.ok(wh.some((entry) => entry.createdSeq === accepted.revision))
     const ap = storedView.records.find((entry) => entry.createdSeq === accepted.revision && (entry.meta as any)?.kind === "applied-call")
     assert.ok(ap?.record?.kind === "replace" && ap.record.field === "tool.input", "actual AP planner hide is part of X")
+    assert.equal((ap.record as any).target.callID, "call_stage", "the extract-distill call's; CP-ctx-090 D4 leaves the overflow-applied compress call whole")
+    assert.ok(!storedView.records.some((entry) => (entry.meta as any)?.kind === "applied-call" && (entry.record as any).target?.callID === "call_compress"))
     const real = await t.accounting.revalue(SESSION, storedView, accepted.revision)
     await floor.preRender({ ...t.f(), revision: storedView.revision })
     const final = await t.project("mixed_final"), current = await t.core.domain.view(SESSION, { presented: false, bodies: true })
@@ -3596,8 +3629,12 @@ test("R81 actual labels + old/new WH + AP hide compose in the final source-execu
     const mass = (messages: typeof before.view.messages) => { const n = applicationPrice(t.slot.policy!, messages,
         { kind: counter.profileId, count: (text) => counter.count(text), countBatch: (texts) => counter.countBatch(texts) }, applicationPartition(messages)); return n.pre + n.post }
     assert.equal(delta.raw!.total, mass(before.view.messages) - mass(t.accounting.getFrame(SESSION)!.view.messages))
-    const call = final.request.messages.flatMap((message) => message.content).find((part) => part.type === "tool-call" && part.id === "call_compress")!
-    assert.ok(call.type === "tool-call" && JSON.stringify(call.input).length < 300, "actual final canonical call contains the AP placeholder")
+    const parts = final.request.messages.flatMap((message) => message.content)
+    const call = parts.find((part) => part.type === "tool-call" && part.id === "call_compress")!
+    assert.ok(call.type === "tool-call" && JSON.stringify(call.input).includes("Retained selected evidence."),
+        "CP-ctx-090 D4: the overflow-applied compress call keeps its summary in the final canonical request")
+    const distill = parts.find((part) => part.type === "tool-call" && part.id === "call_stage")!
+    assert.ok(distill.type === "tool-call" && JSON.stringify(distill.input).length < 300, "actual final canonical call contains the AP placeholder")
     const results = final.request.messages.flatMap((message) => message.content).filter((part) => part.type === "tool-result")
     assert.ok(results.some((part) => JSON.stringify(part).includes("ICM withheld")))
     assert.ok(results.some((part) => (JSON.stringify(part).match(/<icm-id>/g) ?? []).length === 1), "the native identity producer actually lowers the Core label once")

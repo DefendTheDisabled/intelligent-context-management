@@ -302,7 +302,9 @@ test("kernel answer: Core commits the valuer's delta and state exactly, and the 
     assert.deepEqual(valuation.finished.delta, priced(kernel.handed[0].effects))
     assert.equal(valuation.beforeInputs.length, 0)
     const added = appliedRecords(batch)
-    assert.equal(added.length, 1, "the staging call's input is replaced by a placeholder record")
+    // CP-ctx-090: the staging compress call's input and result are replaced together, by one pair.
+    assert.deepEqual(added.map((record: any) => record.field).sort(), ["tool.input", "tool.output"],
+        "the staging call's input and result are replaced by a pair")
     assert.deepEqual(valuation.afterInputs, added)
 })
 
@@ -351,7 +353,7 @@ test("overlays: only inputs in force are priced before; retired and superseded o
         "no tool call wants the old input any more",
     )
     const planned = appliedRecords(retiringBatch)
-    assert.equal(planned.length, 1)
+    assert.deepEqual(planned.map((record: any) => record.field).sort(), ["tool.input", "tool.output"], "the staging call's pair")
     assert.deepEqual(retired.afterInputs, planned, "retired absent, planned present, nothing else")
 
     // The staging call's own input is stale: the planned record supersedes it rather than retiring it.
@@ -366,9 +368,10 @@ test("overlays: only inputs in force are priced before; retired and superseded o
     )
     const supersedingBatch = stale.calls[0].input
     const replacement = appliedRecords(supersedingBatch)
-    assert.equal(replacement.length, 1)
+    assert.deepEqual(replacement.map((record: any) => record.field).sort(), ["tool.input", "tool.output"])
+    // The input record supersedes the stale input; the result record is new beside it.
     assert.deepEqual(supersedingBatch.supersede, [
-        { by: replacement[0].id, ids: ["icm_applied_stale"] },
+        { by: replacement.find((record: any) => record.field === "tool.input")!.id, ids: ["icm_applied_stale"] },
     ])
     assert.equal(supersedingBatch.retire, undefined)
     assert.deepEqual(superseding.afterInputs, replacement, "superseded absent, replacement present")

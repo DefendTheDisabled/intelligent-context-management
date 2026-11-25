@@ -41,6 +41,7 @@ import { createCertifiedSiblingPresenter, createCertifiedSiblingValuer } from ".
 import { defaultConfig, deepCloneConfig, validateConfigTypes, hostAgentPermissions, getConfig } from "../lib/config"
 import { beforeCp077, CP077_INSERTION } from "./cp077-prompt-fences"
 import { beforeCp080 } from "./cp080-prompt-fences"
+import { CP090_RENDERS } from "./cp090-prompt-fences"
 import { saveSessionState } from "./v1-sidecar-save"
 
 const cp = appliedSummaryPlaceholder(1)
@@ -588,7 +589,8 @@ describe("CP077 E1 — application and presentation", () => {
             const prompt = renderSystemPrompt(flags)
             assert.equal(prompt.includes("Once applied, a "), expected !== null)
             if (expected) {
-                const sentence = `Once applied, a ${expected} you staged becomes its product, and its call shows a short placeholder in place of that text, so later management of the product decides what remains of it; \`continuity\` stays as written.`
+                // CP-ctx-090 C3 replaced this clause; its exact shipped renders are CP090_RENDERS.
+                const sentence = CP090_RENDERS.find((render) => render.proposed.startsWith(` Once applied, a ${expected} you staged`))!.proposed.trim()
                 assert.ok(prompt.includes(sentence), "exact shipped §6.2 sentence, including one-tool variants")
                 assert.equal(prompt.split(sentence).length - 1, 1)
             }

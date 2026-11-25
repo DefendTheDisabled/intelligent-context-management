@@ -8,6 +8,7 @@ import { FOUNDATION_OWNER } from "../lib/host/v2/capability"
 import { createAppliedCallReconciler } from "../lib/host/v2/applied-calls"
 import { prepareAppliedCallRestore } from "../lib/host/v2/applied-call-restorations"
 import { createRestorationObservation } from "../lib/host/v2/restoration-observation"
+import { appliedCompressNote } from "../lib/messages/applied-call-note"
 import type { OwnerHooks } from "../lib/host/v2/owner-contract"
 import type {
     CoreCommit,
@@ -19,7 +20,8 @@ import type {
 
 const mid = (name: string) => `msg_${name}` as StoredRow["message"]["id"]
 const target = { recordID: "head", messageID: mid("stage"), callID: "call_STAGE" }
-const full = { content: { summary: "durable staging text ".repeat(100), other: "retained detail" } }
+// CP-ctx-090 folds a compress call only when its note can restate the stored arguments: a topic and a canonical range.
+const full = { topic: "staging", content: { startId: "msg0002", endId: "msg0002", summary: "durable staging text ".repeat(100), other: "retained detail" } }
 const previous = { content: { summary: "[applied]", other: "[applied]" } }
 const inputFact = { ...target, seq: 3, full, previous }
 const prepared = (attempt: number, revision = 1, row = mid("request")) =>
@@ -295,13 +297,22 @@ function productBatch(records: readonly CoreRecord[]) {
         meta: { v: 2, kind: "exact-compress" },
     }))], units: carriers.map((carrier) => ({ carrier: carrier.id, records: [`${carrier.id}_omit`] })) }
 }
+/** CP-ctx-090: what the presenter qualifies for block 1, a pair: input `{}` (`head`) and the result note beside it. */
 const qualifiedHead = (basis: "token" | "character" = "token"): CoreRecord => ({
     ...head,
-    // CP-ctx-088 C1: what the presenter qualifies for block 1 (summary removed, `applied_as` last).
-    value: { content: { other: full.content.other }, applied_as: "b1" },
+    value: {},
     meta: { ...(head.meta as object), basis },
 })
-async function fixture(records: readonly CoreRecord[] = [head]) {
+const qualifiedNote = (basis: "token" | "character" = "token"): CoreRecord => ({
+    ...head,
+    id: "head_note",
+    field: "tool.output",
+    value: appliedCompressNote(full, 1)!,
+    meta: { ...(head.meta as object), basis },
+})
+/** The execute call applied the product: a deliberate author, so CP-ctx-090 admits its block. */
+const EXECUTE_AUTHOR = { kind: "tool-call", messageID: mid("execute"), callID: "call_EXECUTE" } as const
+async function fixture(records: readonly CoreRecord[] = [head], author: CoreCommit["author"] = { kind: "preparation" }) {
     const core = createFake(
         [
             row(1, "user", "user", { text: "goal" }),
@@ -317,7 +328,7 @@ async function fixture(records: readonly CoreRecord[] = [head]) {
     await core.drive.enroll(facts())
     const installed = await core.domain.commit(SESSION, {
         base: (await core.domain.view(SESSION, { presented: false })).revision,
-        author: { kind: "preparation" },
+        author,
         ...productBatch(records),
     })
     assert.ok(installed.ok)
@@ -563,7 +574,7 @@ test("R77 F1: a real competing head retirement followed by stale CAS cancels, no
 })
 
 test("R77 F1: fresh positive qualification cancels a stale candidate whose input head is still live", async () => {
-    const f = await fixture([productRecord(), qualifiedHead()])
+    const f = await fixture([productRecord(), qualifiedHead(), qualifiedNote()], EXECUTE_AUTHOR)
     await f.core.drive.retire(["product"])
     const commit = f.domain.commit
     let raced = false
@@ -572,7 +583,7 @@ test("R77 F1: fresh positive qualification cancels a stale candidate whose input
             raced = true
             const competing = await f.core.domain.commit(id, {
                 base: batch.base,
-                author: { kind: "preparation" },
+                author: EXECUTE_AUTHOR,
                 records: [{ ...productRecord(), id: "replacement-product" }],
             })
             assert.ok(competing.ok)
@@ -640,7 +651,7 @@ test("R77 F1: revert reviving an accepted head revokes its effect proof until a 
 })
 
 async function warmFallback() {
-    const f = await fixture([productRecord(), qualifiedHead("character")])
+    const f = await fixture([productRecord(), qualifiedHead("character"), qualifiedNote("character")], EXECUTE_AUTHOR)
     f.counter(() => {
         throw new Error("counter still unavailable")
     })
@@ -650,7 +661,7 @@ async function warmFallback() {
         if (!f.driver.status(SESSION).pending) break
     }
     assert.equal(f.driver.status(SESSION).pending, false)
-    assert.equal(f.driver.status(SESSION).fallback, 1)
+    assert.equal(f.driver.status(SESSION).fallback, 2, "the character pair's two records await their recount")
     return f
 }
 
@@ -671,19 +682,23 @@ test("R77 F2: a complete preparation reads and counts a warm fallback once, fail
                 ]),
             ),
             // CP-ctx-088 Revision 8 (code review M1): a recovery promotion raises the generation, so one
-            // background job re-plans the call under the serving form (one view, one bodies read, two counts).
-            // This head is already in that form, so the job writes nothing: still one write, the promotion.
-            recovers ? { view: 3, bodies: 2, count: 4 } : { view: 2, bodies: 1, count: 1 },
+            // background job re-plans the call under the serving form (one view, one bodies read). This pair is
+            // already in that form, so the job writes nothing: still one write, the promotion. CP-ctx-090: the
+            // recount and the re-plan each count the pair's four texts (stored input, raw result, `{}`, note).
+            recovers ? { view: 3, bodies: 2, count: 8 } : { view: 2, bodies: 1, count: 1 },
         )
         assert.equal(f.batches.length - writes, recovers ? 1 : 0)
-        assert.equal(f.driver.status(SESSION).fallback, recovers ? 0 : 1)
+        assert.equal(f.driver.status(SESSION).fallback, recovers ? 0 : 2)
         const view = await f.core.domain.view(SESSION, { presented: false, bodies: true })
-        const live = view.records.find(
+        const pair = view.records.filter(
             (entry) =>
                 !entry.retired && !entry.masked && (entry.meta as any)?.kind === "applied-call",
-        )!
-        assert.deepEqual((live.record as any).value, (qualifiedHead() as any).value)
-        assert.equal((live.meta as any).basis, recovers ? "token" : "character")
+        )
+        const byField = (name: string) => pair.find((entry) => (entry.record as any).field === name)!
+        assert.equal(pair.length, 2)
+        assert.deepEqual((byField("tool.input").record as any).value, (qualifiedHead() as any).value)
+        assert.equal((byField("tool.output").record as any).value, (qualifiedNote() as any).value)
+        for (const live of pair) assert.equal((live.meta as any).basis, recovers ? "token" : "character")
         f.driver.observePrepared(prepared(1, view.revision))
         f.driver.observePrepared(prepared(2, view.revision))
         assert.equal(f.m.logs.filter((log) => /past one|included/.test(log.message)).length, 0)

@@ -1104,14 +1104,18 @@ export function createIcmV2Accounting(options: {
             totalManageTokens: Math.max(0, original.state.stats.totalManageTokens - original.effects.credit + credit) },
             // R-92: v1 saves the accepted binding with every write; an application commit carries it.
             readingBinding: readingBindingFor(policy(slot)) }
-        const beforeIDs = new Map(input.beforeInputs.flatMap((record) => record.kind === "replace" && record.field === "tool.input" ? [[`${record.target.messageID}\0${record.target.callID}`, record]] : []))
-        const afterIDs = new Map(input.afterInputs.flatMap((record) => record.kind === "replace" && record.field === "tool.input" ? [[`${record.target.messageID}\0${record.target.callID}`, record]] : []))
+        // CP-ctx-090 C8: input and result timelines; an input transition keeps its earlier key bytes.
+        type Applied = { readonly id: string; readonly field: "tool.input" | "tool.output"; readonly target: { readonly messageID: string; readonly callID: string } }
+        const keyed = (records: typeof input.beforeInputs) => new Map(records.flatMap((record): [string, Applied][] =>
+            record.kind === "replace" && (record.field === "tool.input" || record.field === "tool.output") && typeof (record.target as { callID?: unknown }).callID === "string"
+                ? [[`${record.target.messageID}\0${(record.target as { callID: string }).callID}\0${record.field}`, record as unknown as Applied]] : []))
+        const beforeIDs = keyed(input.beforeInputs), afterIDs = keyed(input.afterInputs)
         const transitions = [...new Set([...beforeIDs.keys(), ...afterIDs.keys()])].flatMap((key) => {
             const before = beforeIDs.get(key), after = afterIDs.get(key), record = before ?? after!
             const present = (messages: WithParts[]) => messages.some((message) => message.info.id === record.target.messageID &&
                 message.parts.some((part) => part.type === "tool" && part.callID === record.target.callID))
             if (!present(beforeView.messages) && !present(afterView.messages)) return []
-            return before?.id === after?.id ? [] : [transitionKey(record.target.messageID, record.target.callID!, before?.id ?? null, after?.id ?? null)]
+            return before?.id === after?.id ? [] : [transitionKey(record.target.messageID, record.target.callID, before?.id ?? null, after?.id ?? null, record.field)]
         })
         const delta = { ...deltas[0], inputTransitions: transitions, management: { total: management, epoch: state.stats.counterEpoch ?? null },
             currencies: deltas.slice(1).map((delta) => ({ ...delta, inputTransitions: transitions })) }

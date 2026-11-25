@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { ICM_RECORD_META_VERSION } from "../lib/host/v2/records/meta"
-import { restorationPricer, composeReadingDelta, priceAppliedInputs, transitionKey } from "../lib/host/v2/restoration-pricing"
+import { restorationPricer, composeReadingDelta, priceAppliedInputs, transitionKey, inputKey } from "../lib/host/v2/restoration-pricing"
 import { creditAfterReading, decodeAccountingDelta, type AccountingFacts } from "../lib/host/v2/accounting-facts"
 import { canonicalCountingView, policyAnchor } from "../lib/host/v2/canonical-counting"
 import { applicationCountingView, applicationPartition } from "../lib/host/v2/application-accounting"
@@ -98,6 +98,38 @@ test("T-077 pricer: reading scope advances head; intentional whole-row/input ove
     assert.equal(overlap([tool({ text: "a".repeat(100) })]), counter.countBatch(extractToolContent(tool({ text: "a".repeat(100) }).parts[0])) + 98)
 })
 
+/** CP-ctx-090 C8: a compress call's pair, its input `{}`-like head and its result's note head, as two field items. */
+function pairView(note: string, raw: string): AppliedCallAccountingView {
+    const input = appliedView().calls[0]
+    const head = (recordID: string, createdRevision: number) => ({ recordID, value: note, createdRevision })
+    return { revision: 4, afterRevision: 1, calls: [input, { messageID: "author" as any, seq: 1, callID: "call", field: "tool.output",
+        full: raw, atReading: head("oldOut", 1), current: head("newOut", 4), transitions: [
+            { revision: 2, before: head("oldOut", 1), after: null, authorKind: "preparation", hasDelta: true, deltaStale: false },
+            { revision: 4, before: null, after: head("newOut", 4), authorKind: "preparation", hasDelta: false, deltaStale: false },
+        ] }] }
+}
+test("CP-ctx-090 T-10 pricer: a pair's restoration is clamped after summing both fields, never per field", () => {
+    const charge = (note: string, raw: string, input: object, output: string) => {
+        const authority = facts(), inputs = pairView(note, raw)
+        return restorationPricer({ facts: authority, inputs: priceAppliedInputs(authority, inputs, reading, counter), reading, counter,
+            covered: new Set(["author"]), pending: [] })([tool(input, output)])
+    }
+    const full = { text: "a".repeat(100) }
+    // Input restored (+98) beside a raw result shorter than the note it replaced (20 - 150 = -130): the pair nets -32.
+    assert.equal(charge("n".repeat(150), "r".repeat(20), full, "r".repeat(20)), 0, "offsetting signs: clamped after the sum (per field would be 98)")
+    assert.equal(charge("n".repeat(50), "r".repeat(20), full, "r".repeat(20)), 68, "98 - 30")
+    assert.equal(charge("n".repeat(50), "r".repeat(200), { text: "PH" }, "r".repeat(200)), 150, "the result alone restored")
+    assert.equal(charge("n".repeat(50), "r".repeat(200), { text: "PH" }, "n".repeat(50)), 0, "both heads still shown")
+})
+test("CP-ctx-090 T-10 keys: input key bytes are those earlier packets stored; result keys are disjoint", () => {
+    assert.equal(transitionKey("m", "c", "a", null), JSON.stringify(["m", "c", "a", null]))
+    assert.equal(transitionKey("m", "c", "a", null, "tool.input"), JSON.stringify(["m", "c", "a", null]))
+    assert.equal(transitionKey("m", "c", "a", null, "tool.output"), JSON.stringify(["m", "c", "a", null, "tool.output"]))
+    assert.equal(inputKey("m", "c"), "m\0c")
+    assert.notEqual(inputKey("m", "c", "tool.output"), inputKey("m", "c"))
+    assert.notEqual(transitionKey("m", "c", "a", null, "tool.output"), transitionKey("m", "c", "a", null))
+})
+
 test("R76 one origin admission governs removal, retirement ending and AP pricing, not three clock heuristics", () => {
     const origin = { fork: { parent: "ses_parent" as any, through: 10 } }
     const low = { ...reading, revision: 1, attempt: 3 }, high = { ...reading, revision: 100, attempt: 3 }
@@ -115,7 +147,7 @@ test("R76 one origin admission governs removal, retirement ending and AP pricing
     const inputs: AppliedCallAccountingView = { revision: 3, afterRevision: 1, calls: [{ ...old,
         current: null, transitions: [old.transitions[0]] }] }
     const restore = (r: Reading) => restorationPricer({ facts: authority, pending: [], counter, covered: new Set(["author"]),
-        inputs: priceAppliedInputs(authority, inputs, r, counter), reading: r })([tool(old.full)])
+        inputs: priceAppliedInputs(authority, inputs, r, counter), reading: r })([tool(old.full as object)])
     assert.equal(restore(high), 0)
     assert.equal(restore(admitted), 98)
     const own = { ...low, seq: 11 }

@@ -29,11 +29,10 @@ import {
 } from "../lib/messages/active-representation"
 import type { OverflowTokenCounter } from "../lib/token-utils"
 import { asyncRegionKey, classifyAsyncCallbacks } from "../lib/messages/async-task-return"
-/** CP-ctx-088 C1: an applied compress call shows no summary and `applied_as` last. */
-const assertMarker = (input: any, block = 1) => {
-    assert.equal(input.content.summary, undefined)
-    assert.equal(input.applied_as, `b${block}`)
-    assert.equal(Object.keys(input).at(-1), "applied_as")
+/** CP-ctx-090: an applied compress call shows input `{}` beside a result note naming its block. */
+const assertMarker = (call: { input: any; output: string }, block = 1) => {
+    assert.deepEqual(call.input, {})
+    assert.match(call.output, new RegExp(`^ICM · Applied as block b${block}\\. `))
 }
 import {
     recordsToolBridge,
@@ -225,6 +224,16 @@ async function fixture(same = false, unsettled = false, install = true, custom?:
         const stage = messages.find((row) => row.id === mid(same ? "execute" : "stage")) as any
         return stage.content.find((item: any) => item.id === "call_STAGE123").state.input
     }
+    /** The staging call as presented: its input and its result's text. */
+    const shownCall = async () => {
+        const messages = await core.domain.bodies(SESSION, undefined, {
+            presented: true,
+            boundary: "latest",
+        })
+        const stage = messages.find((row) => row.id === mid(same ? "execute" : "stage")) as any
+        const call = stage.content.find((item: any) => item.id === "call_STAGE123")
+        return { input: call.state.input, output: call.state.content.map((item: any) => item.text ?? "").join("\n\n") }
+    }
     const quiesce = async () => {
         await pre()
         await drain()
@@ -248,6 +257,7 @@ async function fixture(same = false, unsettled = false, install = true, custom?:
         view,
         live,
         shownInput,
+        shownCall,
         quiesce,
         batches,
         bodyReads,
@@ -1308,7 +1318,8 @@ test("T-077 hidden compress carrier remains historical evidence; suppression and
     const rows = source()
     const staged: any = rows.find((row) => row.message.id === mid("stage"))!.message
     staged.content[0].name = "compress"
-    staged.content[0].state.input = { content: { summary: product } }
+    // CP-ctx-090 folds only a call whose stored arguments the note can restate: a topic and a canonical range.
+    staged.content[0].state.input = { topic: "findings", content: { startId: "msg0002", endId: "msg0002", summary: product } }
     const f = await fixture(false, false, false, rows)
     const installed = await f.core.domain.commit(SESSION, {
         base: (await f.view()).revision,
@@ -1346,7 +1357,7 @@ test("T-077 hidden compress carrier remains historical evidence; suppression and
     })
     assert.ok(installed.ok, JSON.stringify(installed))
     await f.quiesce()
-    assertMarker(await f.shownInput())
+    assertMarker(await f.shownCall())
     const hideStageSeq = f.core.drive.snapshot().clock + 1 // the block-removal record below names this row
     f.core.drive.append(
         row(hideStageSeq, "hide_stage", "assistant", { content: [tool("call_HIDE", "prune")] }),
@@ -1380,7 +1391,7 @@ test("T-077 hidden compress carrier remains historical evidence; suppression and
     )
     f.driver.invalidate(SESSION)
     await f.quiesce()
-    assertMarker(await f.shownInput())
+    assertMarker(await f.shownCall())
     const view = await f.view(),
         raw = await f.core.domain.bodies(SESSION, undefined, { presented: false })
     const mapped = mapRows(SESSION, raw as unknown as StoredRow[], view.rows),
@@ -1401,13 +1412,14 @@ test("T-077 hidden compress carrier remains historical evidence; suppression and
     f.driver.invalidate(SESSION)
     await f.pre()
     assert.equal((await f.shownInput()).content.summary, product)
+    assert.equal((await f.shownCall()).output, "raw output", "the result is restored with the input")
     // fu2: suppression is decided per render, as v1 does. A block that renders again shrinks the
     // selector's set; the reconciler raises on the changed set alone (no lifecycle invalidation)
     // and the call is placeholdered again, so the saving returns before any restart.
     f.setSuppressed(new Set())
     await f.pre()
     await f.quiesce()
-    assertMarker(await f.shownInput())
+    assertMarker(await f.shownCall())
     f.driver.invalidate(SESSION)
     await f.quiesce()
     f.cfg.tools.settings.appliedCallPlaceholders = false
@@ -1418,6 +1430,7 @@ test("T-077 hidden compress carrier remains historical evidence; suppression and
         product,
         "the first feature-off request restores hidden-product call text",
     )
+    assert.equal((await f.shownCall()).output, "raw output", "and its result")
 })
 
 test("T-077 native callback without childID: compiler freezes its proven body span; projection equals the full reader", async () => {

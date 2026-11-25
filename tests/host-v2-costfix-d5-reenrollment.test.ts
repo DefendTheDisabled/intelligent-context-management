@@ -96,7 +96,7 @@ test("D5-A: a warm slot whose records are current re-establishes only the readin
     } finally { await h.close(); setHostToolBinding(V1_HOST_BINDING) }
 })
 test("D5-B: ICM's own input-only applied-call write keeps the warm selection current; any other write does not", async () => {
-    for (const arm of ["input-only", "journal-input", "other-record", "records-moved", "unobserved"] as const) {
+    for (const arm of ["input-only", "pair", "journal-input", "other-record", "records-moved", "unobserved"] as const) {
         const h = await harness((config) => { config.tools.settings.appliedCallPlaceholders = true })
         try {
             const f = await h.prepare(), entry = h.owner.sessions.get(f.sessionID)!
@@ -111,7 +111,10 @@ test("D5-B: ICM's own input-only applied-call write keeps the warm selection cur
                 ? [{ id: "d5_omit", kind: "omit", owner: "icm", targets: [] }]
                 : [{ id: "d5_input", kind: "replace", field: "tool.input", owner: "icm", target: { messageID: id("body"), callID: "call_read" },
                     // journal-input: an input replacement that is NOT an applied call stays in the record graph.
-                    meta: { v: 2, kind: arm === "journal-input" ? "tool" : "applied-call" } }]
+                    meta: { v: 2, kind: arm === "journal-input" ? "tool" : "applied-call" } },
+                    // pair: CP-ctx-090's compress form adds an applied-call result record in the same write.
+                    ...(arm === "pair" ? [{ id: "d5_note", kind: "replace", field: "tool.output", owner: "icm", target: { messageID: id("body"), callID: "call_read" },
+                        meta: { v: 2, kind: "applied-call" } }] : [])]
             // records-moved: an input-only claim whose CAS base already holds a record created after the warm proof.
             const base = arm === "records-moved" ? { ...view, records: [...view.records, { id: "d5_foreign", kind: "omit", targets: [], createdSeq: view.revision, supersedes: [], masked: false }] } : view
             if (arm !== "unobserved")
@@ -123,7 +126,7 @@ test("D5-B: ICM's own input-only applied-call write keeps the warm selection cur
             assert.equal(sameAccountingPresentation(entry.accounting, next.revision), true)
             h.clearCalls()
             await h.services.prepareRestoreSelection(next)
-            if (arm === "input-only") assert.equal(h.calls.view, 0, "own input-only write: the warm proof stays current (quiet)")
+            if (arm === "input-only" || arm === "pair") assert.equal(h.calls.view, 0, `own ${arm} applied-call write: the warm proof stays current (quiet)`)
             else assert.ok(h.calls.view > 0, `${arm}: the selection re-derives as before`)
         } finally { await h.close() }
     }
@@ -154,7 +157,9 @@ async function appliedWriteThenNext(between?: (h: Awaited<ReturnType<typeof crea
         assert.equal(written.length, 1, "the deferred placeholder is one reconciler write")
         assert.equal(written[0].author.kind, "preparation")
         assert.ok(written[0].records.length > 0 && written[0].records.every((record: any) =>
-            record.kind === "replace" && record.field === "tool.input" && record.meta?.kind === "applied-call"), "an actual applied-call input write")
+            record.kind === "replace" && (record.field === "tool.input" || record.field === "tool.output") && record.meta?.kind === "applied-call"), "an actual applied-call write")
+        // CP-ctx-090: the compress call's input `{}` and its result note, in that one write.
+        assert.deepEqual(written[0].records.map((record: any) => record.field).sort(), ["tool.input", "tool.output"])
         await between?.(h)
         const reads0 = () => h.calls.allBodies + (h.services.rowIndex?.stats().hydrations ?? 0); let base = reads0()
         await h.prepare("msg_d5_next")

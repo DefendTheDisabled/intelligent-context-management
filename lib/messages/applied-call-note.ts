@@ -1,0 +1,91 @@
+import { formatBlockRef, parseBlockRef, parseBoundaryId } from "../boundary-refs"
+
+/**
+ * CP-ctx-090 C2 — the note ICM 3.x shows as the result of a deliberately applied `compress` call,
+ * whose displayed arguments become `{}`.
+ *
+ * The note is historical attribution: it names the block the call was applied as and restates the
+ * call's own arguments, so a later carry, replacement or prune of that block leaves it true. Its
+ * variable parts are encoded so they stay inert data: the topic is cut, JSON-quoted and has `<`/`>`
+ * escaped; endpoints and refs must be canonical, or there is no note and the call keeps its display.
+ *
+ * Variant `"label"` is production. Variant `"system-reminder"` exists for the replay pilot to compare a
+ * harness tag with ICM's label (CP-ctx-090 D2); nothing in production selects it.
+ */
+export type AppliedNoteVariant = "label" | "system-reminder"
+
+export const APPLIED_NOTE_LABEL = "ICM · "
+const TOPIC_LIMIT = 100
+const COMPOUND_REF = /^msg\d+(?:-[A-Za-z0-9_]+)?$/
+
+/** The topic as inert quoted data, or undefined when there is none to quote. */
+export function encodeNoteTopic(topic: unknown): string | undefined {
+    if (typeof topic !== "string") return undefined
+    let text = topic.trim()
+    if (!text) return undefined
+    if ([...text].length > TOPIC_LIMIT) text = [...text].slice(0, TOPIC_LIMIT).join("") + "…"
+    return JSON.stringify(text).replace(/</g, "\\u003c").replace(/>/g, "\\u003e")
+}
+
+const canonicalEndpoint = (value: unknown) =>
+    typeof value === "string" ? parseBoundaryId(value)?.ref : undefined
+const canonicalPreserve = (value: unknown) => {
+    if (typeof value !== "string") return undefined
+    const text = value.trim()
+    return COMPOUND_REF.test(text) ? text : undefined
+}
+const canonicalReplace = (value: unknown) => {
+    if (typeof value !== "string") return undefined
+    const id = parseBlockRef(value)
+    return id === null ? undefined : formatBlockRef(id)
+}
+const list = (values: unknown, canonical: (value: unknown) => string | undefined): string[] | undefined => {
+    if (values === undefined) return []
+    if (!Array.isArray(values)) return undefined
+    const out: string[] = []
+    for (const value of values) {
+        const ref = canonical(value)
+        if (!ref) return undefined
+        out.push(ref)
+    }
+    return out
+}
+
+/** The note for a compress call's stored input applied as block `blockId`; undefined when any part cannot be encoded. */
+export function appliedCompressNote(
+    input: unknown,
+    blockId: number,
+    variant: AppliedNoteVariant = "label",
+): string | undefined {
+    if (!Number.isSafeInteger(blockId) || blockId < 1 || input === null || typeof input !== "object" || Array.isArray(input))
+        return undefined
+    const args = input as Record<string, any>
+    const topic = encodeNoteTopic(args.topic)
+    const content = args.content
+    if (!topic || content === null || typeof content !== "object" || Array.isArray(content)) return undefined
+    const start = canonicalEndpoint(content.startId), end = canonicalEndpoint(content.endId)
+    const preserve = list(args.preserve, canonicalPreserve), replace = list(args.replace, canonicalReplace)
+    if (!start || !end || !preserve || !replace) return undefined
+    const range = start === end ? start : `${start} to ${end}`
+    const refs = (preserve.length ? `, preserve ${preserve.join(", ")}` : "") +
+        (replace.length ? `, replace ${replace.join(", ")}` : "")
+    const body = `Applied as block b${blockId}. This call's summary became that block; ICM omits its arguments here (topic ${topic}, range ${range}${refs}).`
+    return variant === "label" ? APPLIED_NOTE_LABEL + body : `<system-reminder>${body}</system-reminder>`
+}
+
+// The recognizer accepts exactly what the encoder writes, in either variant, with any block and
+// canonical refs, and with a trailing Core message label (`<icm-id>…</icm-id>`) that Core can append
+// to a call's last text item. Each slot is bounded, so it cannot consume real prose around a note.
+const NOTE_TOPIC = String.raw`"(?:[^"\\\n]|\\.){1,700}"`
+const NOTE_REF = String.raw`(?:msg\d+(?:-[a-z0-9_]+)?|b\d+)`
+const NOTE_BODY = String.raw`applied as block b\d+\. this call's summary became that block; icm omits its arguments here \(topic ${NOTE_TOPIC}, range ${NOTE_REF}(?: to ${NOTE_REF})?(?:, preserve ${NOTE_REF}(?:, ${NOTE_REF}){0,63})?(?:, replace ${NOTE_REF}(?:, ${NOTE_REF}){0,63})?\)\.`
+const NOTE_FORMS = new RegExp(
+    String.raw`^(?:(?:icm · )?${NOTE_BODY}|<system-reminder> ?${NOTE_BODY} ?</system-reminder>)(?: ?<icm-id>[a-z0-9]+</icm-id>)?$`,
+    "i",
+)
+
+/** Whole value only: a note quoted inside substantive text is legitimate. */
+export function isAppliedCompressNote(text: string): boolean {
+    const value = text.trim().replace(/\s+/g, " ")
+    return value.length <= 6000 && NOTE_FORMS.test(value)
+}

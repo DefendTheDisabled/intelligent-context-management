@@ -257,8 +257,10 @@ test("gap P5-b: the next preparation's own applied-call input write keeps execut
         } finally { await h.close() }
     }
     const r = await run()
+    // CP-ctx-090: the write is the compress call's pair, its input `{}` and its result note.
     assert.ok(r.written.some((batch: any) => batch.author.kind === "preparation" && batch.records.length > 0 && batch.records.every((record: any) =>
-        record.kind === "replace" && record.field === "tool.input" && record.meta?.kind === "applied-call")), "premise: the next preparation wrote an applied-call input record")
+        record.kind === "replace" && (record.field === "tool.input" || record.field === "tool.output") && record.meta?.kind === "applied-call")
+        && batch.records.some((record: any) => record.field === "tool.output")), "premise: the next preparation wrote an applied-call pair")
     assert.equal(r.qualified, true)
     assert.equal(r.reads.write, 0, "the first preparation after execute took recovery's quick path")
     assert.equal(r.reads.next, 0, "the advanced qualification kept the quick path across that preparation's applied-call write")

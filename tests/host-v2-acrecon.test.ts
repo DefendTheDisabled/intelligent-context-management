@@ -7,6 +7,10 @@
  *
  * CP-ctx-088: the current compress form leaves out `content.summary` and adds `applied_as`; the earlier
  * form these tests upgrade from is CP-ctx-083's stub, the state of every kept database at that cut.
+ *
+ * CP-ctx-090: the current compress form is a pair, the call's input `{}` and its result replaced by a note
+ * naming the block, written in one commit. Sessions upgrade to it from CP-ctx-083's stub and from
+ * CP-ctx-088's trial form (an input record alone in both).
  */
 import assert from "node:assert/strict"
 import { test } from "node:test"
@@ -29,16 +33,19 @@ const OLD_077 = "[Applied as block b1; summary text omitted]"
 /** CP-ctx-083's stub: the earlier form CP-ctx-088 supersedes. */
 const OLD = appliedSummaryPlaceholder(1)
 /** CP-ctx-088's form, as it appears in a serialized record value. */
-const NEW = `"applied_as":"b1"`
+const C1 = `"applied_as":"b1"`
+/** CP-ctx-090's result note for this session's one block (its fixed start). */
+const NOTE = "ICM · Applied as block b1. This call's summary became that block;"
 const RACE = "ICM applied-call CAS race"
 const FAILED = "ICM applied-call preparation failed; peer work continues"
+const SEED_ARGS = { topic: "primary evidence", content: { startId: "msg0001", endId: "msg0001",
+    summary: "The primary evidence establishes the needed facts, with their rationale. ".repeat(40) } }
 
-/** A real compress + same-row execute; the reconciler's deferred write lands the current stub. */
+/** A real compress + same-row execute; the reconciler's deferred write lands the current pair. */
 async function seeded() {
     const h = await createA3Fixture({ change })
     await h.prepare("msg_ac_warm"); await h.complete("msg_ac_warm", 10100)
-    const args = { topic: "primary evidence", content: { startId: "msg0001", endId: "msg0001",
-        summary: "The primary evidence establishes the needed facts, with their rationale. ".repeat(40) } }
+    const args = SEED_ARGS
     const running = { type: "tool", id: "call_ac_exec", name: "execute-management", state: { status: "running", input: {}, metadata: {} }, time: { created: 900 } }
     await h.prepare("msg_ac_both")
     h.append({ id: "msg_ac_both", type: "assistant", agent: "build", model: a3Model, content: [a3Tool("call_ac_stage", "staged", "compress", args), running] })
@@ -55,6 +62,7 @@ async function seeded() {
 const live = async (h: A3Fixture): Promise<any[]> => (await h.core.domain.view(h.sid, { presented: false, bodies: true, boundary: "latest" }))
     .records.filter((entry: any) => !entry.retired && !entry.masked && entry.meta?.kind === "applied-call")
 const shown = async (h: A3Fixture) => JSON.stringify((await live(h)).map((entry: any) => entry.record.value))
+const field = async (h: A3Fixture, name: string) => (await live(h)).filter((entry: any) => entry.record.field === name)
 const settle = async (h: A3Fixture) => {
     for (let n = 0; n < 200 && h.runtime.appliedCalls.status(h.sid).running; n++) await new Promise((done) => setTimeout(done, 1))
 }
@@ -69,8 +77,7 @@ const stateOnly = async (h: A3Fixture, commit = h.core.domain.commit.bind(h.core
 async function applied(beforeWrite?: (h: A3Fixture) => Promise<void>) {
     const h = await createA3Fixture({ change })
     await h.prepare("msg_ac_warm"); await h.complete("msg_ac_warm", 10100)
-    const args = { topic: "primary evidence", content: { startId: "msg0001", endId: "msg0001",
-        summary: "The primary evidence establishes the needed facts, with their rationale. ".repeat(40) } }
+    const args = SEED_ARGS
     const running = { type: "tool", id: "call_ac_exec", name: "execute-management", state: { status: "running", input: {}, metadata: {} }, time: { created: 900 } }
     await h.prepare("msg_ac_both")
     h.append({ id: "msg_ac_both", type: "assistant", agent: "build", model: a3Model, content: [a3Tool("call_ac_stage", "staged", "compress", args), running] })
@@ -91,20 +98,28 @@ async function applied(beforeWrite?: (h: A3Fixture) => Promise<void>) {
     return { h, io, commits }
 }
 
-/** The seeded session, rewritten to CP-ctx-083's stub and restarted cold (the kept databases' state). */
-async function upgrade() {
+/** The seeded session, rewritten to an earlier form and restarted cold (the kept databases' state): CP-ctx-083's
+ * stub by default, or CP-ctx-088's trial form (`from: "088"`, the daily trial packet's sessions). Both earlier forms
+ * are one input record; neither build wrote a result record. */
+async function upgrade(from: "083" | "088" = "083") {
     const h = await seeded()
-    const [head] = await live(h)
-    assert.ok(head, "the seed wrote an applied-call input")
-    assert.ok(JSON.stringify(head.record.value).includes(NEW), "the seed holds the current form")
+    const [input] = await field(h, "tool.input"), [output] = await field(h, "tool.output")
+    assert.ok(input && output, "the seed wrote the input and result records")
+    assert.ok(await current(h), "the seed holds the current form")
     const view = await h.core.domain.view(h.sid, { presented: false })
-    // CP-ctx-083's record value: the stored keys in order, the stub in `content.summary`, no `applied_as`.
-    const { applied_as: _marker, ...rest } = head.record.value
-    const value = { ...rest, content: { ...rest.content, summary: OLD } }
+    // The stored keys in order: CP-ctx-083 put its stub in `content.summary`; CP-ctx-088 left the summary out and
+    // appended `applied_as`.
+    const { summary: _summary, ...range } = SEED_ARGS.content
+    const value = from === "083"
+        ? { topic: SEED_ARGS.topic, content: { ...range, summary: OLD } }
+        : { topic: SEED_ARGS.topic, content: range, applied_as: "b1" }
     const rewritten = await h.core.domain.commit(h.sid, { base: view.revision, author: { kind: "preparation" },
-        records: [{ ...head.record, id: "icm_applied_old_form", value }], supersede: [{ by: "icm_applied_old_form", ids: [head.id] }] } as any)
+        records: [{ ...input.record, id: "icm_applied_old_form", value }], supersede: [{ by: "icm_applied_old_form", ids: [input.id] }],
+        retire: [output.id] } as any)
     assert.ok(rewritten.ok, JSON.stringify(rewritten))
-    assert.ok((await shown(h)).includes(OLD) && !(await shown(h)).includes(NEW), "the session now holds the old stub only")
+    const old = from === "083" ? OLD : C1
+    assert.ok((await shown(h)).includes(old) && !(await shown(h)).includes(NOTE) && (await live(h)).length === 1,
+        "the session now holds the earlier form only")
     const snapshot = structuredClone(h.core.drive.snapshot())
     await h.close()
     const toasts: any[] = []
@@ -123,7 +138,12 @@ const races = (h: A3Fixture) => h.logs.filter((l) => l.message === RACE).length
 const failed = (h: A3Fixture) => h.logs.filter((l) => l.message === FAILED).length
 const appliedCommits = (h: A3Fixture, from = 0) =>
     h.commits.slice(from).filter((c: any) => (c.records ?? []).some((r: any) => r.meta?.kind === "applied-call")).length
-const current = async (h: A3Fixture) => { const now = await shown(h); return now.includes(NEW) && !now.includes(OLD) }
+/** CP-ctx-090's form: one live input `{}` and one live result note for the call, and no earlier form. */
+const current = async (h: A3Fixture) => {
+    const inputs = await field(h, "tool.input"), outputs = await field(h, "tool.output")
+    return inputs.length === 1 && outputs.length === 1 && JSON.stringify(inputs[0].record.value) === "{}"
+        && String(outputs[0].record.value).startsWith(NOTE) && !(await shown(h)).includes(OLD) && !(await shown(h)).includes(C1)
+}
 
 /** Steps the restarted session through `steps` preparations; `between(k)` runs after each one's background pass. */
 async function walk(g: A3Fixture, io: { bodyViews: number; unbounded: number }, steps: number, between?: (k: number) => Promise<void>) {
@@ -144,8 +164,8 @@ const after = (steps: { k: number; unbounded: number }[], from: number) => steps
 
 // AC-1. Before the fix a plan refused by an intervening state-only write was dropped and its job re-read the
 // whole session (3/6/9 whole-session reads after the cold step for 0/1/2 writes; 1/2/3 races; landing k = 1/2/3).
-for (const injected of [0, 1, 2]) test(`AC-1 an old-stub session converges at its first preparation under ${injected} own state-only writes`, async () => {
-    const { g, io, toasts } = await upgrade()
+for (const from of ["083", "088"] as const) for (const injected of [0, 1, 2]) test(`AC-1 a CP-ctx-${from}-form session converges at its first preparation under ${injected} own state-only writes`, async () => {
+    const { g, io, toasts } = await upgrade(from)
     try {
         const commitsAtCold = g.commits.length
         const { steps, converged } = await walk(g, io, 6, async (k) => { if (k < injected) await stateOnly(g) })
@@ -232,7 +252,7 @@ test("AC-4 a plan refused by a record change is planned again, never rebased", a
         assert.equal(fired, 1)
         assert.equal(races(g), 1)
         assert.equal(converged, 2, "planned again at once and landed at the next preparation")
-        assert.equal((await live(g)).length, 1, "one live input for the call")
+        assert.equal((await live(g)).length, 2, "one live input and one live result for the call")
         assert.ok(after(steps, 1) >= 2, `a new job re-read the session ${JSON.stringify(steps)}`)
         assert.equal(failed(g), 0); assert.deepEqual(toasts, [])
     } finally { await g.close() }
@@ -275,7 +295,7 @@ test("AC-6 an imported v1 session holds no applied-call input and reconciles wit
     const records: any[] = r.batch.records ?? []
     assert.ok(records.length > 0, "the import wrote its records")
     assert.equal(records.filter((record) => record.meta?.kind === "applied-call").length, 0, "the importer compiles no applied-call input")
-    assert.ok(![OLD_077, OLD, NEW, "[Applied to this target; distillation text omitted]"].some((form) => JSON.stringify(records).includes(form)),
+    assert.ok(![OLD_077, OLD, C1, "ICM · Applied as block", "[Applied to this target; distillation text omitted]"].some((form) => JSON.stringify(records).includes(form)),
         "no stored applied-call form of any generation")
     const g = await createA3Fixture({ sessionID: source.session.id as any, snapshot: structuredClone(r.fake.drive.snapshot()), change })
     const io = { bodyViews: 0, unbounded: 0 }
@@ -291,19 +311,19 @@ test("AC-6 an imported v1 session holds no applied-call input and reconciles wit
         assert.ok(g.commits.slice(commitsAtCold).every((c: any) => (c.records ?? []).every((record: any) => record.meta?.kind === "applied-call")),
             "after import, ICM writes only state and, where they qualify, placeholder inputs")
         // CP-ctx-088: this fixture's compress summary is shorter than CP-ctx-083's stub, so the old qualifier
-        // found no saving; leaving the summary out does save, so the ordinary reconciler adds exactly one
-        // input in the C1 form, landing by the third step, and then reads nothing more.
+        // found no saving; leaving the summary out does save. CP-ctx-090: the import commit is a deliberate
+        // author, so its block is admitted, and the ordinary reconciler adds exactly one pair (input `{}` and
+        // result note) in one commit, landing by the third step, and then reads nothing more.
         assert.equal(appliedCommits(g, commitsAtCold), 1, "one ordinary applied-call commit")
-        const added = (await live(g)).map((entry: any) => entry.record.value)
-        assert.equal(added.length, 1)
-        assert.equal(typeof added[0].content, "object", "the preserved content object, not an absent one")
-        assert.equal(typeof added[0].content.startId, "string"); assert.equal(typeof added[0].content.endId, "string")
-        assert.equal(added[0].content.summary, undefined)
-        assert.equal(Object.keys(added[0]).at(-1), "applied_as")
-        // The marker names a block the session actually holds (code review S1: the value, not only its slot).
+        const inputs = (await field(g, "tool.input")).map((entry: any) => entry.record.value)
+        const outputs = (await field(g, "tool.output")).map((entry: any) => entry.record.value)
+        assert.deepEqual(inputs, [{}])
+        assert.equal(outputs.length, 1)
+        const named = /^ICM · Applied as block (b\d+)\. /.exec(outputs[0])?.[1]
+        // The note names a block the session actually holds (code review S1: the value, not only its slot).
         const blocks = (await g.core.domain.view(g.sid, { presented: false, boundary: "latest" })).records
             .filter((entry: any) => entry.kind === "carrier" && !entry.retired).map((entry: any) => `b${entry.meta.blockId}`)
-        assert.ok(blocks.includes(added[0].applied_as), JSON.stringify({ shown: added[0].applied_as, blocks }))
+        assert.ok(named && blocks.includes(named), JSON.stringify({ shown: outputs[0], blocks }))
         assert.ok(steps.filter((s) => s.k >= 3).every((s) => s.bodyViews === 0 && s.allBodies === 0), JSON.stringify(steps))
     } finally { await g.close() }
 })
@@ -318,7 +338,7 @@ for (const injected of [false, true]) test(`AC-7 the deferred placeholder lands 
         assert.equal(races(h), 0)
         assert.equal(failed(h), 0)
         assert.ok(await current(h), "the current stub is in place after the writing preparation")
-        assert.equal((await live(h)).length, 1)
+        assert.equal((await live(h)).length, 2)
         assert.deepEqual([io.bodyViews, io.unbounded], [6, 2], "the same reads as the race-free case")
     } finally { await h.close() }
 })
@@ -351,7 +371,7 @@ for (const times of [1, 2]) test(`AC-8 the deferred write refused ${times} time(
             assert.equal(io.unbounded, 0, "kept, not re-planned")
         }
         await h.prepare("msg_ac_next"); await settle(h); await h.complete("msg_ac_next", 10400)
-        assert.ok(await current(h)); assert.equal((await live(h)).length, 1)
+        assert.ok(await current(h)); assert.equal((await live(h)).length, 2)
         assert.equal(io.unbounded, 2, "the race-free case's whole-session reads, no more")
     } finally { await h.close() }
 })
@@ -398,7 +418,8 @@ async function undoScene() {
 const rawStage = async (s: Awaited<ReturnType<typeof undoScene>>) => {
     const shown = await s.stage()
     assert.ok(shown.includes(AP_SUMMARY.trim().slice(0, 60)), "the staging input is presented raw")
-    assert.ok(!shown.includes("placeholder stub") && !shown.includes(`"applied_as"`), "no placeholder over an undone application")
+    assert.ok(!shown.includes("placeholder stub") && !shown.includes(`"applied_as"`) && !shown.includes("ICM · Applied as block"),
+        "no placeholder or note over an undone application")
 }
 
 test("AC-9a an undo delivered while the plan reads its head leaves the staging input raw", async () => {
@@ -442,8 +463,9 @@ test("AC-9c a plan invalidated while it reads its head is not written; the next 
         assert.equal((await s.heads()).length, 0, "the invalidated plan was not written")
         await s.g.prepare("msg_review_after"); await settle(s.g); await s.g.complete("msg_review_after", 10400)
         const after = await s.heads()
-        assert.equal(after.length, 1, "planned again and landed")
-        assert.ok(JSON.stringify((after[0].record as any).value).includes(`"applied_as":"b`))
+        assert.equal(after.length, 2, "planned again and landed, the input and result together")
+        assert.deepEqual(after.map((entry: any) => entry.record.field).sort(), ["tool.input", "tool.output"])
+        assert.ok(after.some((entry: any) => /^ICM · Applied as block b\d+\. /.test(String(entry.record.value))))
         assert.equal(races(s.g), 0); assert.equal(failed(s.g), 0)
     } finally { s.release(); await s.g.close() }
 })

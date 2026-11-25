@@ -1,6 +1,7 @@
 import type { SessionState, WithParts, CompressSummary } from "../state"
 import { formatBlockRef, formatBlockIdTag, parseBoundaryId } from "../boundary-refs"
 import { isStoredOnlyUserRow, isVisibleHostUserMessage } from "../messages/utils"
+import { isAppliedCompressNote } from "../messages/applied-call-note"
 import { deriveCurrentCompressionSnapshot } from "../state/current-compression"
 import type { CompressionSnapshot } from "../state/compress-journal"
 
@@ -230,10 +231,12 @@ const APPLIED_CALL_PLACEHOLDER_FORMS: readonly RegExp[] = [
 const APPLIED_CALL_MARKER_GRAMMAR =
     /^\[this text is a placeholder stub; (?:this call's|the) (?:summary|distillation) was applied(?: as block b\d+| to this (?:range|target))?\](?: \(b\d+\))*$/i
 
-/** Whole-value only: quoting a placeholder inside substantive text is legitimate. */
+/** Whole-value only: quoting a placeholder inside substantive text is legitimate. CP-ctx-090 C7 adds
+ * the note an applied compress call's result shows, in either variant and with a trailing Core label. */
 export function isAppliedCallPlaceholder(text: string): boolean {
     const value = text.trim()
     if (APPLIED_CALL_PLACEHOLDER_FORMS.some((form) => form.test(value))) return true
+    if (isAppliedCompressNote(value)) return true
     return APPLIED_CALL_MARKER_GRAMMAR.test(value.replace(/\s+/g, " "))
 }
 

@@ -12,6 +12,10 @@
  *
  * Driven on the C0 fake Core with the real reconciler; adapted from the reviewer's probe
  * (ses_e06caa592ffe, reconcile-probe.mts).
+ *
+ * CP-ctx-090: the serving form is now a pair, the call's input `{}` and its result note, installed and
+ * promoted together. The products are committed by the execute call, a deliberate author, so their
+ * blocks are admitted. CP-ctx-088's own form (C1) is now an earlier form that converts like CP-ctx-083's.
  */
 import assert from "node:assert/strict"
 import { test } from "node:test"
@@ -20,6 +24,7 @@ import { SESSION, facts, decodeRow } from "../.c0/packages/core/test/acf/context
 import { FOUNDATION_OWNER } from "../lib/host/v2/capability"
 import { createAppliedCallReconciler } from "../lib/host/v2/applied-calls"
 import { appliedSummaryPlaceholder } from "../lib/messages/active-representation"
+import { appliedCompressNote } from "../lib/messages/applied-call-note"
 import { defaultConfig } from "../lib/config"
 
 const mid = (name: string) => `msg_${name}`
@@ -46,11 +51,15 @@ const FULL = { topic: "handover", content: { startId: "msg0002", endId: "msg0002
 const C1 = { topic: "handover", content: { startId: "msg0002", endId: "msg0002" }, preserve: [], applied_as: "b1" }
 const CP083 = { ...FULL, content: { ...FULL.content, summary: appliedSummaryPlaceholder(1) } }
 const CP077 = { ...FULL, content: { ...FULL.content, summary: "[Applied as block b1; summary text omitted]" } }
+/** CP-ctx-090's serving form for call_STAGE1. */
+const EMPTY = {}
+const NOTE1 = appliedCompressNote(FULL, 1)!
 
 type Setup = Awaited<ReturnType<typeof setup>>
-/** One applied compress call (b1) plus an optional second (b2) and an unrelated third product (b3). */
+/** One applied compress call (b1) plus an optional second (b2) and an unrelated third product (b3). `stored` seeds
+ * an input head, and with `output` a result head beside it, for call_STAGE1. */
 async function setup(opts: {
-    stored?: { value: object; basis: "token" | "character" }
+    stored?: { value: object; output?: string; basis: "token" | "character" }
     second?: object
     counter?: (healthy: ReturnType<typeof characters>) => ReturnType<typeof characters>
 }) {
@@ -77,7 +86,12 @@ async function setup(opts: {
     if (opts.stored) records.push({ id: "stored_head", kind: "replace", field: "tool.input",
         target: { messageID: mid("stage1"), callID: "call_STAGE1" }, value: opts.stored.value,
         meta: { v: 2, kind: "applied-call", counter: "test-characters", basis: opts.stored.basis } })
-    const installed = await f.domain.commit(SESSION, { base: (await view()).revision, author: { kind: "preparation" }, records, units } as any)
+    if (opts.stored?.output !== undefined) records.push({ id: "stored_note", kind: "replace", field: "tool.output",
+        target: { messageID: mid("stage1"), callID: "call_STAGE1" }, value: opts.stored.output,
+        meta: { v: 2, kind: "applied-call", counter: "test-characters", basis: opts.stored.basis } })
+    // The execute call applied the products: a deliberate author, so CP-ctx-090 admits their blocks.
+    const installed = await f.domain.commit(SESSION, { base: (await view()).revision,
+        author: { kind: "tool-call", messageID: mid("execute"), callID: "call_EXECUTE" }, records, units } as any)
     assert.ok(installed.ok, JSON.stringify(installed))
     let down = opts.stored?.basis === "character"
     let budget = Infinity // healthy counts left before counting fails again (a flapping counter)
@@ -98,7 +112,8 @@ async function setup(opts: {
     } as any)
     const slot = { latestViewRevision: installed.revision } as any
     const heads = async (): Promise<any[]> => (await view()).records.filter((x: any) => !x.retired && !x.masked && x.meta?.kind === "applied-call")
-    const head = async (callID = "call_STAGE1"): Promise<any> => (await heads()).find((x: any) => x.record.target.callID === callID)
+    const head = async (callID = "call_STAGE1", field = "tool.input"): Promise<any> =>
+        (await heads()).find((x: any) => x.record.target.callID === callID && x.record.field === field)
     const step = async () => {
         await d.preRender(facts((await view()).revision), slot)
         await Promise.all(jobs)
@@ -118,56 +133,64 @@ const quiet = async (s: Setup, steps = 3) => {
     assert.equal(s.d.status(SESSION).pending, false)
 }
 
-for (const [label, stored] of [["CP-ctx-083 placeholder", CP083], ["CP-ctx-077 placeholder", CP077]] as const)
-    test(`T-12 a ${label} head written while counting failed reaches C1 after recovery, with no other event`, async () => {
+/** The call's serving pair: input `{}` and result note, each on the given basis. */
+const servingPair = async (s: Setup, basis: "token" | "character") => {
+    const input = await s.head(), output = await s.head("call_STAGE1", "tool.output")
+    assert.equal(json(input?.record.value), json(EMPTY), "the serving input, exact bytes")
+    assert.equal(output?.record.value, NOTE1, "the serving result note, exact text")
+    assert.equal(input?.meta.basis, basis); assert.equal(output?.meta.basis, basis)
+    return { input, output }
+}
+
+for (const [label, stored] of [["CP-ctx-083 placeholder", CP083], ["CP-ctx-077 placeholder", CP077], ["CP-ctx-088 trial", C1]] as const)
+    test(`T-12 a ${label} head written while counting failed reaches the serving pair after recovery, with no other event`, async () => {
         const s = await setup({ stored: { value: stored, basis: "character" } })
         for (let n = 0; n < 3; n++) {
             await s.step()
             const kept = await s.head()
             assert.equal(kept?.id, "stored_head", "while counting fails the head keeps its written form")
             assert.equal(json(kept?.record.value), json(stored))
+            assert.equal(await s.head("call_STAGE1", "tool.output"), undefined, "and no result note is installed beside it")
         }
         const failing = s.writes.length
         s.recover()
         for (let n = 0; n < 3; n++) await s.step()
-        const now = await s.head()
-        assert.equal(json(now?.record.value), json(C1), "the serving form, exact bytes and key order")
-        assert.equal(now?.meta.basis, "token")
-        assert.equal(s.writes.length - failing, 2, "the basis promotion, then one re-plan")
+        await servingPair(s, "token")
+        assert.equal(s.writes.length - failing, 2, "the basis promotion, then one re-plan installing the pair")
+        assert.ok(s.writes.slice(failing).at(-1).records.some((r: any) => r.field === "tool.output")
+            && s.writes.slice(failing).at(-1).records.some((r: any) => r.field === "tool.input"), "the pair lands in one commit")
         await quiet(s)
     })
 
-test("T-12 control: a character head already in the serving form gets its promotion and nothing more", async () => {
-    const s = await setup({ stored: { value: C1, basis: "character" } })
+test("T-12 control: a character pair already in the serving form gets its promotion and nothing more", async () => {
+    const s = await setup({ stored: { value: EMPTY, output: NOTE1, basis: "character" } })
     for (let n = 0; n < 3; n++) await s.step()
     const failing = s.writes.length
     s.recover()
     for (let n = 0; n < 3; n++) await s.step()
-    const now = await s.head()
-    assert.equal(json(now?.record.value), json(C1))
-    assert.equal(now?.meta.basis, "token")
-    assert.equal(s.writes.length - failing, 1, "the basis promotion only; the re-plan is a no-op")
+    await servingPair(s, "token")
+    assert.equal(s.writes.length - failing, 1, "the basis promotion of both records in one write; the re-plan is a no-op")
     await quiet(s)
 })
 
-// T-12 flap (code review R2-S1): each recovery grants two healthy counts, enough for the mandatory recount's
-// promotion, then counting fails again through the re-plan and its delivery. A token proof held for the same
-// value and counter must survive those failed counts; only a real change of form is written.
+// T-12 flap (code review R2-S1): each recovery grants enough healthy counts for the mandatory recount's
+// promotion of the serving pair (four under CP-ctx-090: stored input, raw result, `{}` and note; CP-ctx-088's
+// input-only recount needed two), then counting fails again through the re-plan and its delivery. A token
+// proof held for the same value and counter must survive those failed counts; only a real change of form is written.
+const RECOUNT = 4
 const flap = async (s: Setup, cycles: number) => {
     for (let n = 0; n < cycles; n++) {
-        s.allow(2); await s.step()
+        s.allow(RECOUNT); await s.step()
         s.fail(); await s.step()
     }
 }
 test("T-12 flap, same form: one promotion, then the token proof survives every failed re-plan", async () => {
-    const s = await setup({ stored: { value: C1, basis: "character" } })
+    const s = await setup({ stored: { value: EMPTY, output: NOTE1, basis: "character" } })
     await s.step()
     const start = s.writes.length
     await flap(s, 3)
     assert.equal(s.writes.length - start, 1, "the one promotion; no character copy supersedes it")
-    const now = await s.head()
-    assert.equal(json(now?.record.value), json(C1))
-    assert.equal(now?.meta.basis, "token")
+    await servingPair(s, "token")
     s.recover()
     await quiet(s)
 })
@@ -176,39 +199,39 @@ test("T-12 flap, CP-ctx-083 form: the change of form lands once, then the token 
     await s.step()
     const start = s.writes.length
     await flap(s, 3)
-    // Promotion of the old head, the re-plan's character C1 (its count failed), then that head's promotion.
+    // Promotion of the old head, the re-plan's character pair (its count failed), then that pair's promotion.
     assert.equal(s.writes.length - start, 3)
-    const now = await s.head()
-    assert.equal(json(now?.record.value), json(C1))
-    assert.equal(now?.meta.basis, "token")
+    await servingPair(s, "token")
     s.recover()
     await quiet(s)
 })
 
-// T-3b: "ZQ" costs 30 tokens under this counter, so dropping a short summary that holds it lowers the
-// token count while `"applied_as":"b2"` makes the serialized input one character longer.
+// T-3b: "ZQ" costs 30 tokens under this counter, so replacing a short summary that holds it lowers the
+// token count while the result note makes the call's serialized input plus result longer.
 const SHORT = { topic: "handover", content: { startId: "msg0004", endId: "msg0004", summary: "ZQZQ" }, preserve: [] }
 const zq = (healthy: ReturnType<typeof characters>) => ({ ...healthy,
     count: (text: string) => text.length + 30 * (text.match(/ZQ/g)?.length ?? 0) })
 test("T-3b fixture: the token-only candidate really is one (fewer tokens, more characters)", () => {
-    const shaped = { topic: "handover", content: { startId: "msg0004", endId: "msg0004" }, preserve: [], applied_as: "b2" }
+    const note = appliedCompressNote(SHORT, 2)!
     const counter = zq(characters())
-    assert.ok(json(shaped).length > json(SHORT).length)
-    assert.ok(counter.count(json(shaped)) < counter.count(json(SHORT)))
+    const raw = json(SHORT).length + "ok".length, shaped = json(EMPTY).length + note.length
+    assert.ok(shaped > raw, `${shaped} > ${raw}`)
+    assert.ok(counter.count(json(EMPTY)) + counter.count(note) < counter.count(json(SHORT)) + counter.count("ok"))
 })
 for (const trigger of ["unrelated suppression change", "unrelated product retirement"] as const)
-    test(`T-3b ${trigger}: the qualifying head is kept and the token-only candidate never installed`, async () => {
+    test(`T-3b ${trigger}: the qualifying pair is kept and the token-only candidate never installed`, async () => {
         const s = await setup({ second: SHORT, counter: zq })
         for (let n = 0; n < 2; n++) await s.step()
-        const qualifying = await s.head("call_STAGE1")
-        assert.equal(json(qualifying?.record.value), json(C1), "the qualifying call shows C1")
+        const { input: qualifying, output: note } = await servingPair(s, "token")
         assert.equal(await s.head("call_STAGE2"), undefined, "the token-only candidate stays raw")
+        assert.equal(await s.head("call_STAGE2", "tool.output"), undefined)
         await quiet(s)
         const before = s.writes.length
         if (trigger === "unrelated suppression change") s.suppressed.add(53)
         else { await s.f.drive.retire(["product3"]); s.d.invalidate(SESSION, "retired") }
         for (let n = 0; n < 3; n++) await s.step()
         assert.equal(s.writes.length, before, "no retirement, supersession or new record")
-        assert.equal((await s.head("call_STAGE1"))?.id, qualifying?.id, "the same head, never retired and re-hidden")
+        assert.equal((await s.head("call_STAGE1"))?.id, qualifying?.id, "the same input head, never retired and re-hidden")
+        assert.equal((await s.head("call_STAGE1", "tool.output"))?.id, note?.id, "the same result head")
         assert.equal(await s.head("call_STAGE2"), undefined)
     })

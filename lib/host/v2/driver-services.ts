@@ -932,9 +932,11 @@ export function createIcmV2DriverServices(options: {
             // on the next request. Any other record, or a retired record not provably an input
             // replacement, leaves the selection to re-derive as before. "Applied-call" metadata is
             // the selection's own discriminator: the record-graph reader routes exactly those records
-            // out of the graph (records/read.ts), whereas a journal-prune tool.input stays in it.
+            // out of the graph (records/read.ts), whereas a journal-prune tool.input stays in it. CP-ctx-090: a
+            // compress pair's result replacement is the same kind of record, and ICM never retires an applied-call
+            // record another owner's record supersedes, so such a commit's closure reaches only applied-call records.
             const input = (record: { kind?: string; field?: string; meta?: unknown } | undefined) =>
-                record?.kind === "replace" && record.field === "tool.input" &&
+                record?.kind === "replace" && (record.field === "tool.input" || record.field === "tool.output") &&
                 (record.meta as { kind?: unknown } | undefined)?.kind === "applied-call"
             const byID = new Map(view.records.map((entry) => [entry.id, entry.record]))
             if (batch.records.every(input) && (batch.retire ?? []).every((id) => input(byID.get(id))) &&
