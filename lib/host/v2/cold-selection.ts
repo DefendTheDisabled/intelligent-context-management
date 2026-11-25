@@ -362,7 +362,7 @@ export function createIcmV2RestoreSelection(options: Options) {
                 warm.set(slot, { tuple: tuple(facts), presentation: slot.accounting?.recordRevision ?? slot.accounting?.presentationRevision })
         },
         /** Cost fix D5: ICM's own accepted write that changed no record the selection depends on
-         * (applied-call `tool.input` replacements) keeps a warm slot current. `view` is the CAS base
+         * (applied-call `tool.input` and, since CP-ctx-090, `tool.output` replacements) keeps a warm slot current. `view` is the CAS base
          * the write was built from: when none of its records was created or retired after the warm
          * proof's record revision, the records at `revision` are the proved ones plus this write. */
         advance(id: Session.ID, base: number, revision: number,
