@@ -31,7 +31,7 @@ import { createToolOutputRefResolver } from "../messages/tool-output-ref-resolut
 import { classifyAsyncCallbacks, isClassifiedAsyncCallback } from "../messages/async-task-return"
 import { sendCompressNotification } from "../ui/notification"
 import { PHASE_GATE_REFUSAL } from "./manage-rejects"
-import { MISSING_CONTENT_HINT, MISSING_SUMMARY_HINT, whenMissing } from "./argument-hints"
+import { missingContentHint, missingSummaryHint, whenMissing } from "./argument-hints"
 import { parseBoundaryId } from "../boundary-refs"
 import {
     applyManagement,
@@ -133,6 +133,8 @@ function boundaryRefForLog(raw: string): string {
 }
 
 export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof tool> {
+    // CP-ctx-090 C6: the refusal hints name the applied-call display only where it is on.
+    const display = ctx.config?.tools?.settings?.appliedCallPlaceholders !== false
     return tool({
         description: COMPRESS_TOOL_DESCRIPTION,
         args: {
@@ -152,11 +154,11 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                             "Last message or block in the range, at or after startId. Equal message IDs define a single-message range.",
                         ),
                     summary: tool.schema
-                        .string({ error: whenMissing(MISSING_SUMMARY_HINT) })
+                        .string({ error: whenMissing(missingSummaryHint(display)) })
                         .describe(
                             "Replacement synthesis for the range's eligible content, per **Summary quality**; carries any block in the range whose (bN) ends a line. Every block in the range must be carried or named in `replace`.",
                         ),
-                }, { error: whenMissing(MISSING_CONTENT_HINT) }),
+                }, { error: whenMissing(missingContentHint(display)) }),
             preserve: tool.schema
                 .array(tool.schema.string())
                 .optional()

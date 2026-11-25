@@ -45,10 +45,13 @@ import {
 } from "./applied-call-restorations"
 import {
     admittedCompressBlocks,
+    displayFields,
     heldCalls,
     isHeld,
     ordinaryRecordCalls,
     presentAppliedCompress,
+    takesOver,
+    type AppliedField,
     type CallKey,
     type Holdings,
 } from "./applied-call-display"
@@ -261,7 +264,7 @@ export function planAppliedCalls(
     author: CoreAuthor,
     suppressed: ReadonlySet<number> = new Set(),
     excluded: ReadonlySet<string> = new Set(),
-    takenOver: ReadonlySet<CallKey> = new Set(),
+    takenOver: ReadonlyMap<CallKey, ReadonlySet<AppliedField>> = new Map(),
 ): AppliedCallPlan {
     evidence = {
         ...evidence,
@@ -273,6 +276,17 @@ export function planAppliedCalls(
     for (const entry of present)
         if (!isAppliedReplace(entry.record))
             throw new Error("ICM applied-call record is not an input or result replacement")
+    // C5 rule 5: each call's display fields, from its tool and its existing applied-call records.
+    const tools = new Map<string, string>(), history = new Map<string, Set<AppliedField>>()
+    for (const message of evidence.mapped.messages)
+        for (const part of message.parts) if (part.type === "tool") tools.set(`${message.info.id}\0${part.callID}`, part.tool)
+    for (const entry of present) {
+        const record = entry.record as InputRecord, key = recordKey(record)
+        history.set(key, new Set([...(history.get(key) ?? []), record.field]))
+    }
+    const display = (key: string) => displayFields(tools.get(key), history.get(key))
+    const heldBy = (key: string, messageID: string, callID: string) =>
+        takesOver(takenOver, key, display(key)) || isHeld(holdings, messageID, callID, display(key))
     const desired = new Map<string, InputRecord[]>(),
         deferred: InputRecord[] = []
     const later = new Set<string>(),
@@ -286,7 +300,7 @@ export function planAppliedCalls(
                 if (!evidence.index.has(appliedCallKey(message.info.id, part.id, part.callID)))
                     continue
                 const key = `${message.info.id}\0${part.callID}`
-                if (takenOver.has(key) || isHeld(holdings, message.info.id, part.callID)) {
+                if (heldBy(key, message.info.id, part.callID)) {
                     held.add(key)
                     continue
                 }
@@ -329,12 +343,20 @@ export function planAppliedCalls(
         desired.delete(key)
         // A fallback decision pending on any of the call's records leaves the whole call to the recount.
         if (entries.some((entry) => excluded.has(entry.id))) continue
-        if (takenOver.has(key)) {
+        if (takesOver(takenOver, key, display(key))) {
             // An ordinary record in this application takes the call: no applied-call record may stay live.
             retire.push(...inputHistory(present, key, holdings.pinned))
             continue
         }
-        if (held.has(key) || entries.some((entry) => holdings.pinned.has(entry.id))) continue
+        // A record another owner's record depends on: leave the call's history as it is.
+        if (entries.some((entry) => holdings.pinned.has(entry.id))) continue
+        const first = entries[0].record as InputRecord
+        if (held.has(key) || isHeld(holdings, first.target.messageID, first.target.callID, display(key))) {
+            // Another owner already holds part of this call's display (an earlier packet let an ordinary
+            // result record sit beside an input-only hide): restore the call's whole history, keep their edit.
+            retire.push(...inputHistory(present, key, holdings.pinned))
+            continue
+        }
         const heads = new Map(entries.filter((entry) => !entry.masked)
             .map((entry) => [(entry.record as InputRecord).field, entry] as const))
         if (!wanted) {
@@ -387,8 +409,9 @@ export function planApplicationAppliedCalls(
     counter: OverflowTokenCounter,
     author: CoreAuthor,
     suppressed: ReadonlySet<number> = new Set(),
-    /** CP-ctx-090 C5 rule 8: calls this application's ordinary records write (`ordinaryRecordCalls`). */
-    takenOver: ReadonlySet<CallKey> = new Set(),
+    /** CP-ctx-090 C5 rule 8 and D4: what this application's ordinary records write (`applicationOwnership`);
+     * computed here when the caller has not. */
+    ownership: ApplicationOwnership = applicationOwnership(basis, finished, author),
 ): AppliedCallPlan {
     const graph = structuredClone(basis.history.graph),
         regions = structuredClone(basis.history.regions)
@@ -440,11 +463,12 @@ export function planApplicationAppliedCalls(
             regions[key as keyof typeof regions] ?? [],
             stream,
         )
-    // CP-ctx-090 D4: an application authored by `execute-management` or the operator is deliberate, so
-    // its own blocks and every earlier one are admitted; a floor (`preparation`) application admits none.
+    // CP-ctx-090 D4: an application authored by `execute-management` or the operator that creates a
+    // management record is deliberate, so its own blocks and every earlier one are admitted. A floor
+    // (`preparation`) application, and an execute whose queue all dropped, admit none.
     const admitted = admittedCompressBlocks(basis.view, {
         blocks: created.map((item) => Number(blockID(item))),
-        deliberate: author.kind === "tool-call" || author.kind === "operator",
+        deliberate: (author.kind === "tool-call" || author.kind === "operator") && ownership.creates,
     })
     return planAppliedCalls(
         {
@@ -459,18 +483,29 @@ export function planApplicationAppliedCalls(
         author,
         suppressed,
         undefined,
-        takenOver,
+        ownership.takenOver,
     )
 }
 
+/** What an application's own ordinary records do, read once from its compiled change. */
+export interface ApplicationOwnership {
+    /** CP-ctx-090 C5 rule 8: the calls they write (prune, extract-distill, compress-induced siblings,
+     * `dropItem`, withholding recovery the floor planned), with the fields written. */
+    readonly takenOver: ReadonlyMap<CallKey, ReadonlySet<AppliedField>>
+    /** D4: whether the change creates a management record at all (an execute whose queue all dropped does not). */
+    readonly creates: boolean
+}
 /**
- * CP-ctx-090 C5 rule 8: the calls an application's ordinary records write (prune, extract-distill,
- * compress-induced siblings, `dropItem`, withholding). Compile the change without applied-call
- * records, take these calls, and plan with them as `takenOver`, so valuation and the commit see the
- * same finalized plan.
+ * Compile the change without applied-call records and read what it writes, so the applied-call plan,
+ * its valuation and the commit see the same finalized plan.
  */
-export function takenOverCalls(basis: PolicyBasis, finished: FinishedGraph, author: CoreAuthor): Set<CallKey> {
-    return ordinaryRecordCalls(compileRecordChange(basis, finished, author).records)
+export function applicationOwnership(basis: PolicyBasis, finished: FinishedGraph, author: CoreAuthor): ApplicationOwnership {
+    const records = compileRecordChange(basis, finished, author).records
+    return { takenOver: ordinaryRecordCalls(records), creates: records.length > 0 }
+}
+/** The calls an application's ordinary records write (`applicationOwnership`'s `takenOver`). */
+export function takenOverCalls(basis: PolicyBasis, finished: FinishedGraph, author: CoreAuthor): ReadonlyMap<CallKey, ReadonlySet<AppliedField>> {
+    return applicationOwnership(basis, finished, author).takenOver
 }
 
 interface Work {
@@ -962,23 +997,31 @@ export function createAppliedCallReconciler(options: {
                         !skipMandatory &&
                         !(await restore(
                             async (current) => {
-                                // CP-ctx-090 C5 rule 6: never a record another owner's record supersedes
-                                // (Core's closure would retire that record too). A pair shares its counter, so
-                                // a counter mismatch retires both of its records together.
+                                // CP-ctx-090 C5 rule 6, decided per call: a call whose live head mismatches
+                                // (feature off, or a head under another counter) has its whole history retired,
+                                // never a record another owner's record depends on (Core's closure would retire
+                                // that record too). A mismatched masked ancestor under a valid live pair is left:
+                                // retiring it would retire that pair by closure, one field at a time.
+                                // Metadata only (no bodies): a live head takes the records it supersedes, and the
+                                // live heads written beside it (same commit, same row: its pair's other field).
                                 const { pinned } = heldCalls(current)
-                                return {
-                                    records: [],
-                                    retire: current.records
-                                        .filter(
-                                            (entry) =>
-                                                isApplied(entry) &&
-                                                !pinned.has(entry.id) &&
-                                                (!enabled(options.config) ||
-                                                    (entry.meta as IcmRecordMeta).counter !==
-                                                        counter?.kind),
-                                        )
-                                        .map((entry) => entry.id),
+                                const applied = current.records.filter(isApplied)
+                                const byID = new Map(applied.map((entry) => [entry.id, entry] as const))
+                                const retire = new Set<string>()
+                                const take = (entry: CoreRecordView) => {
+                                    if (pinned.has(entry.id) || retire.has(entry.id)) return
+                                    retire.add(entry.id)
+                                    for (const id of entry.supersedes) { const older = byID.get(id); if (older) take(older) }
                                 }
+                                const heads = applied.filter((entry) => !entry.masked)
+                                for (const entry of heads)
+                                    if (!enabled(options.config) || (entry.meta as IcmRecordMeta).counter !== counter?.kind) {
+                                        take(entry)
+                                        for (const peer of heads)
+                                            if (peer.createdSeq === entry.createdSeq &&
+                                                stableCanonicalJson(peer.targets) === stableCanonicalJson(entry.targets)) take(peer)
+                                    }
+                                return { records: [], retire: [...retire] }
                             },
                             enabled(options.config) ? "counter-change" : "feature-off",
                         ))
@@ -1058,8 +1101,6 @@ export function createAppliedCallReconciler(options: {
                                     wantedValues = new Map<string, unknown>()
                                 for (const entry of heads) {
                                     const record = entry.record as InputRecord, key = recordKey(record)
-                                    if (evidence.holdings!.pinned.has(entry.id) ||
-                                        isHeld(evidence.holdings!, record.target.messageID, record.target.callID)) continue
                                     const message = evidence.mapped.messages.find(
                                         (message) => message.info.id === record.target.messageID,
                                     )
@@ -1068,6 +1109,10 @@ export function createAppliedCallReconciler(options: {
                                             part.type === "tool" &&
                                             part.callID === record.target.callID,
                                     )
+                                    // A held call is the planner's (it restores it); a pinned record is left.
+                                    if (evidence.holdings!.pinned.has(entry.id) ||
+                                        isHeld(evidence.holdings!, record.target.messageID, record.target.callID,
+                                            displayFields(part?.type === "tool" ? part.tool : undefined, [record.field]))) continue
                                     if (!decided.has(key)) {
                                         decided.add(key)
                                         const wanted =

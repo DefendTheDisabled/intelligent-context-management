@@ -80,7 +80,9 @@ const NOT_MANAGEMENT = new Set(["applied-call", "withholding"])
  * authors created a management record (anything but applied-call and withholding records): a later
  * deliberate application. Overflow protection's tier zero commits as `preparation`, so a block it
  * creates waits for the next deliberate application (CP-ctx-090 D4). `pending` adds the application
- * being planned: its new blocks, and, when it is deliberate, every earlier block.
+ * being planned: its new blocks, and, when it is deliberate, every earlier block. The caller sets
+ * `deliberate` only for a deliberate author whose change creates a management record, as the durable
+ * rule requires: an execute whose queue all dropped, or display-only upkeep, admits nothing.
  */
 export function admittedCompressBlocks(
     view: Pick<CoreView, "records" | "commits">,
@@ -104,31 +106,59 @@ export function admittedCompressBlocks(
     return admitted
 }
 
+export type AppliedField = "tool.input" | "tool.output"
+const BOTH: ReadonlySet<AppliedField> = new Set<AppliedField>(["tool.input", "tool.output"])
+/** The call fields a non-text record writes: a replacement its own field, a `dropItem` both. */
+const writtenFields = (record: CoreRecord): readonly AppliedField[] =>
+    record.kind === "dropItem" ? [...BOTH] : fieldOf(record) ? [fieldOf(record)!] : []
 /**
- * C5 rule 5 — calls another owner holds, read from the unfiltered view. A call is held when a live
- * record that is not applied-call metadata replaces or drops its input or output, or when such a
- * record supersedes one of the call's applied-call records (`pinned`: ICM never retires those,
- * since Core's closure would retire their consumer with them). A body-less non-applied record holds
- * every call of its target rows (`heldRows`).
+ * C5 rule 5 — the fields a call's applied-call display occupies. A compress call's display is one
+ * unit, its input and result together (`{}` beside anything but its note, or the note beside anything
+ * but `{}`, is a mixed display); an extract-distill call's is its input alone, so an ordinary record on
+ * its result (a prune, a withholding) leaves its placeholder as CP-ctx-077 always did. `history` adds
+ * the fields of the call's existing applied-call records (a result record means a compress pair).
+ */
+export function displayFields(tool: string | undefined, history: Iterable<AppliedField> = []): ReadonlySet<AppliedField> {
+    const fields = new Set<AppliedField>(history)
+    if (tool === "compress" || fields.has("tool.output")) return BOTH
+    fields.add("tool.input")
+    return fields
+}
+const overlaps = (a: ReadonlySet<AppliedField> | undefined, b: ReadonlySet<AppliedField>) =>
+    !!a && [...a].some((field) => b.has(field))
+
+/**
+ * C5 rule 5 — what other owners hold, read from the unfiltered view. `calls` maps each call to the
+ * fields a live record that is not applied-call metadata replaces or drops. `rows` are the rows a
+ * body-less such record targets (every call there counts as held). `pinned` are the applied-call
+ * records such a record supersedes, with every applied-call record those supersede in turn: ICM never
+ * retires them, since Core's closure would retire the dependent record with them.
  */
 export interface Holdings {
-    readonly calls: ReadonlySet<CallKey>
+    readonly calls: ReadonlyMap<CallKey, ReadonlySet<AppliedField>>
     readonly rows: ReadonlySet<string>
     readonly pinned: ReadonlySet<string>
 }
 export function heldCalls(view: Pick<CoreView, "records">): Holdings {
-    const calls = new Set<CallKey>(), rows = new Set<string>(), pinned = new Set<string>()
+    const calls = new Map<CallKey, Set<AppliedField>>(), rows = new Set<string>(), pinned = new Set<string>()
+    const hold = (key: CallKey, fields: Iterable<AppliedField>) => {
+        const set = calls.get(key) ?? new Set<AppliedField>()
+        for (const field of fields) set.add(field)
+        calls.set(key, set)
+    }
     const applied = new Map(view.records.filter(isAppliedEntry).map((entry) => [entry.id, entry] as const))
+    const pin = (id: string) => {
+        const target = applied.get(id)
+        if (!target || pinned.has(id)) return
+        pinned.add(id)
+        const key = entryCallKey(target)
+        if (key) hold(key, target.record ? writtenFields(target.record) : BOTH)
+        else for (const row of target.targets) rows.add(row)
+        for (const older of target.supersedes) pin(older)
+    }
     for (const entry of view.records) {
         if (entry.retired || isAppliedEntry(entry)) continue
-        for (const id of entry.supersedes) {
-            const target = applied.get(id)
-            if (!target) continue
-            pinned.add(id)
-            const key = entryCallKey(target)
-            if (key) calls.add(key)
-            else for (const row of target.targets) rows.add(row)
-        }
+        for (const id of entry.supersedes) pin(id)
         if (entry.masked || (entry.kind !== "replace" && entry.kind !== "dropItem")) continue
         if (!entry.record) {
             for (const row of entry.targets) rows.add(row)
@@ -136,12 +166,16 @@ export function heldCalls(view: Pick<CoreView, "records">): Holdings {
         }
         if (entry.record.kind === "replace" && entry.record.field === "text") continue
         const key = entryCallKey(entry)
-        if (key) calls.add(key)
+        if (key) hold(key, writtenFields(entry.record))
     }
     return { calls, rows, pinned }
 }
-export const isHeld = (holdings: Holdings, messageID: string, callID: string): boolean =>
-    holdings.calls.has(callKey(messageID, callID)) || holdings.rows.has(messageID)
+/** Whether another owner holds any field of a call's display (`displayFields`). */
+export const isHeld = (holdings: Holdings, messageID: string, callID: string, display: ReadonlySet<AppliedField> = BOTH): boolean =>
+    holdings.rows.has(messageID) || overlaps(holdings.calls.get(callKey(messageID, callID)), display)
+/** Whether an application's ordinary records (`ordinaryRecordCalls`) take a call's display over. */
+export const takesOver = (calls: ReadonlyMap<CallKey, ReadonlySet<AppliedField>>, key: CallKey, display: ReadonlySet<AppliedField>): boolean =>
+    overlaps(calls.get(key), display)
 
 /** The plan fields `finalizeAppliedCallPlan` reads and rewrites (a structural `AppliedCallPlan`). */
 export interface FinalizablePlan {
@@ -162,17 +196,27 @@ export interface FinalizablePlan {
 export function finalizeAppliedCallPlan<P extends FinalizablePlan>(
     plan: P,
     view: Pick<CoreView, "records">,
-    calls: ReadonlySet<CallKey>,
+    calls: ReadonlyMap<CallKey, ReadonlySet<AppliedField>>,
 ): P {
     if (!calls.size) return plan
-    const mine = (record: CoreRecord) => calls.has(recordCallKey(record) ?? "")
+    // A call's display here: the fields its planned records and its live applied-call records occupy.
+    const display = new Map<CallKey, Set<AppliedField>>()
+    const note = (key: CallKey | undefined, field: AppliedField | undefined) => {
+        if (!key || !field) return
+        display.set(key, new Set([...(display.get(key) ?? []), field]))
+    }
+    for (const record of [...plan.records, ...plan.deferred]) note(recordCallKey(record), fieldOf(record))
+    for (const entry of view.records) if (!entry.retired && isAppliedEntry(entry)) note(entryCallKey(entry), fieldOf(entry.record))
+    const taken = new Set([...display].filter(([key, fields]) => takesOver(calls, key, displayFields(undefined, fields))).map(([key]) => key))
+    if (!taken.size) return plan
+    const mine = (record: CoreRecord) => taken.has(recordCallKey(record) ?? "")
     const records = plan.records.filter((record) => !mine(record)),
         deferred = plan.deferred.filter((record) => !mine(record))
     const kept = new Set([...records, ...deferred].map((record) => record.id))
     const { pinned } = heldCalls(view)
     const retire = new Set(plan.retire)
     for (const entry of view.records)
-        if (!entry.retired && isAppliedEntry(entry) && !pinned.has(entry.id) && calls.has(entryCallKey(entry) ?? ""))
+        if (!entry.retired && isAppliedEntry(entry) && !pinned.has(entry.id) && taken.has(entryCallKey(entry) ?? ""))
             retire.add(entry.id)
     return {
         ...plan,
@@ -185,13 +229,15 @@ export function finalizeAppliedCallPlan<P extends FinalizablePlan>(
     }
 }
 
-/** C5 rule 8: the calls a set of compiled records writes, other than through applied-call records. */
-export function ordinaryRecordCalls(records: readonly CoreRecord[]): Set<CallKey> {
-    const calls = new Set<CallKey>()
+/** C5 rule 8: the calls a set of compiled records writes other than through applied-call records, each with the
+ * fields written (`dropItem` writes both). */
+export function ordinaryRecordCalls(records: readonly CoreRecord[]): Map<CallKey, Set<AppliedField>> {
+    const calls = new Map<CallKey, Set<AppliedField>>()
     for (const record of records) {
         if (isAppliedRecord(record) || (record.kind === "replace" && record.field === "text")) continue
         const key = recordCallKey(record)
-        if (key) calls.add(key)
+        if (!key) continue
+        calls.set(key, new Set([...(calls.get(key) ?? []), ...writtenFields(record)]))
     }
     return calls
 }

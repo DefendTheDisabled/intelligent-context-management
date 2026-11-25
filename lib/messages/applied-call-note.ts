@@ -70,7 +70,11 @@ export function appliedCompressNote(
     const refs = (preserve.length ? `, preserve ${preserve.join(", ")}` : "") +
         (replace.length ? `, replace ${replace.join(", ")}` : "")
     const body = `Applied as block b${blockId}. This call's summary became that block; ICM omits its arguments here (topic ${topic}, range ${range}${refs}).`
-    return variant === "label" ? APPLIED_NOTE_LABEL + body : `<system-reminder>${body}</system-reminder>`
+    const note = variant === "label" ? APPLIED_NOTE_LABEL + body : `<system-reminder>${body}</system-reminder>`
+    // One contract with the copy guard (code review M07): ICM shows only a note the guard refuses as a summary, so a
+    // call whose note would exceed the recognizer's bounds (more than 64 refs in a list, or 6,000 characters) keeps
+    // its display instead.
+    return isAppliedCompressNote(note) ? note : undefined
 }
 
 // The recognizer accepts exactly what the encoder writes, in either variant, with any block and

@@ -14,6 +14,7 @@ import { readAppliedCallEvidence, authoredAt } from "../lib/host/v2/records/read
 import { readRecordGraph } from "./host-v2-record-oracle"
 import {
     createAppliedCallReconciler,
+    applicationOwnership,
     planApplicationAppliedCalls,
     planAppliedCalls,
     readAppliedCallAccounting as readAccountingAt,
@@ -42,6 +43,7 @@ import { encodeIcmV2State } from "../lib/host/v2/state"
 import type { AppliedCallSelectionContext } from "../lib/host/v2/applied-call-policy"
 import { beginIcmApplication } from "../lib/host/v2/state-commit"
 import { ICM_RECORD_META_VERSION } from "../lib/host/v2/records/meta"
+import { appliedCompressNote } from "../lib/messages/applied-call-note"
 
 import { v1PresenterOracle, v1PresenterOracleSkip } from "./v1-phase-oracle"
 const logger: any = { info() {}, debug() {}, error() {}, warn() {}, forSession: () => logger }
@@ -1718,6 +1720,10 @@ test("T-077 application historical evidence retains repeated equal products rath
                 messageID: mid("execute"),
                 callID: "call_EXECUTE",
             },
+            undefined,
+            // The duplicated revisions are a planner input the record compiler refuses, so this test states the
+            // application's ownership (CP-ctx-090: a deliberate change taking no call) instead of compiling it.
+            { takenOver: new Map(), creates: true },
         )
         assert.ok(plan.records[0], "two applied products must yield a replacement")
         const targets = (plan.records[0].value as any).targets
@@ -2133,4 +2139,122 @@ test("CP-083: a record an earlier build wrote with CP-077's stub is superseded b
         .find((row) => row.id === mid("stage")) as any
     assert.deepEqual(stored.content.find((item: any) => item.id === "call_STAGE123").state.input, input,
         "stored input is unchanged")
+})
+
+// CP-ctx-090 code review r2 (review-r2-code.md): admission, inherited ownership, and the field-scoped hold.
+const COMPRESS_INPUT = { topic: "findings", content: { startId: "msg0002", endId: "msg0002", summary: product } }
+/** The staging call made a compress call, with its block's carrier committed by `author`. */
+async function compressFixture(author: any, install = false) {
+    const rows = source()
+    const staged: any = rows.find((row) => row.message.id === mid("stage"))!.message
+    staged.content[0].name = "compress"
+    staged.content[0].state.input = structuredClone(COMPRESS_INPUT)
+    const f = await fixture(false, false, install, rows)
+    const carrier = await f.core.domain.commit(SESSION, {
+        base: (await f.view()).revision,
+        author,
+        records: [
+            {
+                id: "carrier", kind: "carrier", anchor: mid("body"), text: product + "\n",
+                meta: { v: 2, kind: "exact-compress", blockId: 1, authored: { seq: 3, callId: "call_STAGE123" },
+                    range: { startSeq: 2, endSeq: 2 }, direct: [[2, 2]],
+                    effects: [{ callId: "call_body123", parentSeq: 2, disposition: "subsumed-by-parent-removal" }] },
+            },
+            { id: "omit", kind: "omit", intervals: [{ lo: 2, hi: 2 }], unit: "carrier", meta: { v: 2, kind: "floor" } },
+        ],
+    } as any)
+    assert.ok(carrier.ok, JSON.stringify(carrier))
+    return f
+}
+const EXECUTE = { kind: "tool-call", messageID: mid("execute"), callID: "call_EXECUTE" } as const
+const prunedResult = (id: string) => ({
+    id, kind: "replace", field: "tool.output", target: { messageID: mid("stage"), callID: "call_STAGE123" },
+    value: "pruned: the staging call's result", meta: { v: 2, kind: "tool", source: "prune", form: "prune", authored: { seq: 4, callId: "call_EXECUTE" } },
+}) as CoreRecord
+
+test("CP-090 r2 M01: an overflow-applied block is admitted only by a deliberate application that creates a management record", async () => {
+    const f = await compressFixture({ kind: "preparation" })
+    await f.quiesce()
+    assert.deepEqual(await f.live(), [], "a floor-applied block gets no display of its own")
+    assert.deepEqual((await f.shownCall()).input, COMPRESS_INPUT)
+    const basis = (await readPolicyView(f.domain, SESSION, f.entry, f.cfg, logger)).basis
+    const unchanged: FinishedGraph = { graph: basis.policyGraph.graph, regions: basis.policyGraph.regions, state: f.entry.ownerState }
+    const ownership = applicationOwnership(basis, unchanged, EXECUTE)
+    assert.equal(ownership.creates, false, "an execute whose queue all dropped creates no management record")
+    assert.deepEqual(planApplicationAppliedCalls(basis, unchanged, f.cfg, counter(), EXECUTE, undefined, ownership).records, [],
+        "so it admits no earlier block")
+    const deliberate = planApplicationAppliedCalls(basis, unchanged, f.cfg, counter(), EXECUTE, undefined, { takenOver: new Map(), creates: true })
+    assert.deepEqual(deliberate.records.map((record: any) => record.field).sort(), ["tool.input", "tool.output"],
+        "a deliberate application that creates a record admits it: the pair, in one plan")
+    assert.deepEqual(planApplicationAppliedCalls(basis, unchanged, f.cfg, counter(), { kind: "preparation" }, undefined, { takenOver: new Map(), creates: true }).records, [],
+        "a floor application never admits")
+    f.close()
+})
+
+test("CP-090 r2 M02: an inherited input-only hide beside another owner's result record is restored; the owner's edit stays", async () => {
+    const f = await compressFixture(EXECUTE)
+    const old = { ...COMPRESS_INPUT, content: { ...COMPRESS_INPUT.content, summary: appliedSummaryPlaceholder(1) } }
+    const seeded = await f.core.domain.commit(SESSION, {
+        base: (await f.view()).revision,
+        author: EXECUTE,
+        records: [
+            { id: "old_hide", kind: "replace", field: "tool.input", target: { messageID: mid("stage"), callID: "call_STAGE123" }, value: old,
+                meta: { v: ICM_RECORD_META_VERSION, kind: "applied-call", counter: "A", basis: "token" } } as CoreRecord,
+            prunedResult("pruned"),
+        ],
+    })
+    assert.ok(seeded.ok, JSON.stringify(seeded))
+    await f.quiesce()
+    assert.deepEqual(await f.live(), [], "the whole applied-call history is retired")
+    const shown = await f.shownCall()
+    assert.deepEqual(shown.input, COMPRESS_INPUT, "full arguments")
+    assert.equal(shown.output, "pruned: the staging call's result", "beside the other owner's result, unchanged")
+    assert.ok((await f.view()).records.some((entry: any) => entry.id === "pruned" && !entry.retired && !entry.masked))
+    f.close()
+})
+
+test("CP-090 r2 M02 control: an extract-distill placeholder beside another owner's result record stays (its display is its input)", async () => {
+    const f = await fixture()
+    await f.quiesce()
+    const before = await f.live()
+    assert.equal(before.length, 1, "the placeholder input")
+    const seeded = await f.core.domain.commit(SESSION, { base: (await f.view()).revision, author: EXECUTE, records: [prunedResult("pruned")] })
+    assert.ok(seeded.ok, JSON.stringify(seeded))
+    f.driver.invalidate(SESSION)
+    await f.quiesce()
+    assert.deepEqual((await f.live()).map((entry: any) => entry.id), before.map((entry: any) => entry.id), "the placeholder is kept")
+    assert.equal((await f.shownCall()).output, "pruned: the staging call's result")
+    f.close()
+})
+
+test("CP-090 r2 S02: a mismatched masked ancestor under a valid live pair is left, so the pair is not split by closure", async () => {
+    const f = await compressFixture(EXECUTE)
+    f.setCounter(counter("B"))
+    const target = { messageID: mid("stage"), callID: "call_STAGE123" }
+    const note = appliedCompressNote(COMPRESS_INPUT, 1)!
+    const meta = (kind: string) => ({ v: ICM_RECORD_META_VERSION, kind: "applied-call", counter: kind, basis: "token" })
+    const first = await f.core.domain.commit(SESSION, { base: (await f.view()).revision, author: EXECUTE, records: [
+        { id: "in_A", kind: "replace", field: "tool.input", target, value: {}, meta: meta("A") } as CoreRecord,
+    ] })
+    assert.ok(first.ok, JSON.stringify(first))
+    const second = await f.core.domain.commit(SESSION, { base: (await f.view()).revision, author: EXECUTE,
+        supersede: [{ by: "in_B", ids: ["in_A"] }],
+        records: [
+            { id: "in_B", kind: "replace", field: "tool.input", target, value: {}, meta: meta("B") } as CoreRecord,
+            { id: "out_B", kind: "replace", field: "tool.output", target, value: note, meta: meta("B") } as CoreRecord,
+        ] } as any)
+    assert.ok(second.ok, JSON.stringify(second))
+    const pair = async (when: string) => {
+        const shown = await f.shownCall()
+        assert.equal(JSON.stringify(shown.input) === "{}", shown.output === note, `${when}: both fields of the pair or neither`)
+        return JSON.stringify(shown.input) === "{}"
+    }
+    await f.pre() // the mandatory pass runs before any background plan
+    assert.equal(await pair("after the mandatory pass"), true, "the valid B pair is kept")
+    const live = (await f.view()).records.filter((entry: any) => !entry.retired).map((entry: any) => entry.id)
+    assert.ok(live.includes("in_A") && live.includes("in_B") && live.includes("out_B"), JSON.stringify(live))
+    await f.drain()
+    await f.quiesce()
+    await pair("after reconciliation")
+    f.close()
 })

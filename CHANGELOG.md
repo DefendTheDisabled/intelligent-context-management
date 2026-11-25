@@ -11,7 +11,8 @@ development session.
 ## [3.1.0-trial.2] - trial build, not released
 
 A second display for earlier applied `compress` calls (CP-ctx-090), replacing 3.1.0-trial.1's, built for our own
-use. Agents copied each earlier display into new calls; this one leaves nothing in the call to copy. It changes
+use. Agents copied each earlier display into new calls; this one shows the applied call's arguments as `{}` and
+records its block in the call's result, a display whose effect on copying the replay pilot is to measure. It changes
 three texts agents read: the system prompt's sentence about applied calls, and the refusals for a `compress` call
 missing `content` or `content.summary`. Other templates, the offered tool schemas and the other refusals are
 unchanged from 3.1.0-trial.1's. It also carries CP-ctx-089, 3.0.4's mode change: where the mode is left to ICM
@@ -23,18 +24,20 @@ or rule still wins. `icm-cmd version` reports 3.1.0-trial.2.
   its topic and range: `ICM · Applied as block b7. This call's summary became that block; ICM omits its
   arguments here (topic "…", range msg0012 to msg0040).` While staged, a call shows its real arguments.
 - **Only after a deliberate application.** A call takes this form once `execute-management` has applied it, or
-  has applied later work in the same session. A call that overflow protection applied keeps its full form until
-  then.
+  has applied later management in the same session; an execute whose queue all dropped does not count. A call
+  that overflow protection applied keeps its full form until then.
 - **One owner per call.** Pruning or distilling the note's result returns the call to its full arguments beside
   that new result; ICM's display records for the call are retired in the same commit, so turning the feature off
-  later cannot undo the agent's edit.
+  later cannot undo the agent's edit. An earlier hide beside another owner's edit of the same `compress` call is
+  restored the same way. An `extract-distill` placeholder stays beside an edit of that call's result.
 - **Overflow protection never withholds a `compress` call's result.**
 - **The note is refused as a summary or distillation**, as the earlier placeholder forms are; a note quoted
   inside a longer synthesis is accepted.
 - **Extract-distill is unchanged**: an applied target still shows the placeholder sentence.
-- **A one-time prefix change per session.** After the update each session's earlier qualifying calls are
-  rewritten once, from its first such call on, at the first plan the reconciler can complete; the restart's new
-  system text has already changed the request's start.
+- **A one-time prefix change per resumed session.** After the update, each resumed session's earlier qualifying
+  calls are rewritten once, from the first such call on, when the reconciler's background plan lands: in a settled
+  session, usually at its second request after the restart, sometimes later. What that costs in cache and kept
+  reasoning varies by provider and route, and is not measured.
 - **Recovery is forward.** Packets before this one cannot read a result record this one writes, even a retired
   one. To recover from a problem with the new form, set `tools.settings.appliedCallPlaceholders: false` on this
   packet and stay on it. Run an older packet only for fresh sessions or sessions that never held such a record.

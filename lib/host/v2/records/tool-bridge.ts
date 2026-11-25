@@ -10,8 +10,8 @@ import { CorePreInstallRefusal } from "./errors"
 import type { CoreAuthor, CoreView, RecordCore } from "./types"
 import type { IcmV2State } from "../state"
 import {
+    applicationOwnership,
     planApplicationAppliedCalls,
-    takenOverCalls,
     type AppliedCallPlan,
     type AppliedCallRestore,
 } from "../applied-calls"
@@ -197,7 +197,7 @@ export function recordsToolBridge(
                     counter,
                     author,
                     suppressed,
-                    takenOverCalls(basis, finished, author),
+                    applicationOwnership(basis, finished, author),
                 )
                 if (!options.valueApplication) {
                     if (plan.records.length || plan.retire.length || finished.withholding!.retire.length)

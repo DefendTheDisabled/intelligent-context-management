@@ -9,7 +9,7 @@ import { describe, it } from "node:test"
 import { appliedCompressNote, encodeNoteTopic, isAppliedCompressNote } from "../lib/messages/applied-call-note"
 import { isAppliedCallPlaceholder } from "../lib/tools/compress-utils"
 import {
-    admittedCompressBlocks, callKey, finalizeAppliedCallPlan, heldCalls, isHeld, ordinaryRecordCalls,
+    admittedCompressBlocks, callKey, displayFields, finalizeAppliedCallPlan, heldCalls, isHeld, ordinaryRecordCalls, takesOver,
     presentAppliedCompress,
 } from "../lib/host/v2/applied-call-display"
 import { beforeCp090, CP090_CLAUSE, CP090_RENDERS } from "./cp090-prompt-fences"
@@ -182,43 +182,84 @@ describe("CP-ctx-090 C5 rule 5 one owner per call", () => {
             onCall("apA1", "A", "tool.input", AP), onCall("apA2", "A", "tool.output", AP),
             onCall("pB", "B", "tool.output", { kind: "prune" }),
             onCall("wC", "C", "tool.output", { kind: "withholding" }),
-            onCall("apD", "D", "tool.output", AP), onCall("oD", "D", "tool.output", undefined, { supersedes: ["apD"] }),
+            onCall("apD0", "D", "tool.output", AP),
+            onCall("apD", "D", "tool.output", AP, { supersedes: ["apD0"] }), onCall("oD", "D", "tool.output", undefined, { supersedes: ["apD"] }),
             record("rowE", 1, undefined, { targets: ["msg_E"], kind: "dropItem" }),
             record("textF", 1, undefined, { targets: ["msg_F"], record: { id: "textF", kind: "replace", field: "text", target: { messageID: "msg_F", ordinal: 0 }, value: "t" } }),
             onCall("oG", "G", "tool.output", undefined, { retired: { reason: "owner", rev: 2 } }),
             onCall("oH", "H", "tool.output", undefined, { masked: true }),
+            onCall("dI", "I", "tool.input", undefined, { kind: "dropItem", record: { id: "dI", kind: "dropItem", target: { messageID: "msg_I", callID: "I" } } }),
         ],
     } as any
-    it("a live ordinary record or a superseder holds its call; text records, retired and masked records do not", () => {
+    it("a live ordinary record or a superseder holds the fields it writes; text, retired and masked records hold nothing", () => {
         const held = heldCalls(view)
-        assert.deepEqual([...held.calls].sort(), [callKey("msg_B", "B"), callKey("msg_C", "C"), callKey("msg_D", "D")].sort())
-        assert.deepEqual([...held.pinned], ["apD"], "the superseded applied-call record is pinned")
+        const fields = (key: string) => [...(held.calls.get(key) ?? [])].sort()
+        assert.deepEqual([...held.calls.keys()].sort(), [callKey("msg_B", "B"), callKey("msg_C", "C"), callKey("msg_D", "D"), callKey("msg_I", "I")].sort())
+        assert.deepEqual(fields(callKey("msg_B", "B")), ["tool.output"])
+        assert.deepEqual(fields(callKey("msg_I", "I")), ["tool.input", "tool.output"], "a dropItem holds both fields")
+        assert.deepEqual([...held.pinned].sort(), ["apD", "apD0"], "the superseded record is pinned, with every applied-call record it supersedes")
         assert.deepEqual([...held.rows], ["msg_E"], "a body-less record holds its rows")
         assert.equal(isHeld(held, "msg_E", "any"), true)
         for (const call of ["A", "F", "G", "H"]) assert.equal(isHeld(held, `msg_${call}`, call), false, call)
     })
+    it("whether a call is held depends on its display: a compress pair is one unit, an extract-distill input stands alone", () => {
+        const held = heldCalls(view)
+        assert.deepEqual([...displayFields("compress")].sort(), ["tool.input", "tool.output"])
+        assert.deepEqual([...displayFields("extract-distill")], ["tool.input"])
+        assert.deepEqual([...displayFields(undefined, ["tool.output"])].sort(), ["tool.input", "tool.output"], "a result record means a pair")
+        assert.equal(isHeld(held, "msg_B", "B", displayFields("compress")), true, "a prune of a compress result holds the pair")
+        assert.equal(isHeld(held, "msg_B", "B", displayFields("extract-distill")), false, "a prune of an extract-distill result leaves its input placeholder")
+        assert.equal(takesOver(new Map([[callKey("msg_B", "B"), new Set(["tool.output"] as const)]]), callKey("msg_B", "B"), displayFields("extract-distill")), false)
+        assert.equal(takesOver(new Map([[callKey("msg_B", "B"), new Set(["tool.input"] as const)]]), callKey("msg_B", "B"), displayFields("extract-distill")), true)
+    })
     it("finalize drops a taken-over call's planned records and retires its live applied-call history, never a pinned record", () => {
         const newA = onCall("newA", "A", "tool.input", AP).record, newB = onCall("newB", "B", "tool.output", AP).record
         const defC = onCall("defC", "C", "tool.output", AP).record, newD = onCall("newD", "D", "tool.input", AP).record
-        const plan = { records: [newA, newB, newD], deferred: [defC], retire: ["old"], waiting: 1,
+        const newX = onCall("newX", "X", "tool.input", AP).record
+        const plan = { records: [newA, newB, newD, newX], deferred: [defC], retire: ["old"], waiting: 1,
             supersede: [{ by: "newA", ids: ["apA1"] }, { by: "newB", ids: [] }], deferredSupersede: [{ by: "defC", ids: [] }] }
-        const out = finalizeAppliedCallPlan(plan as any, view, new Set([callKey("msg_A", "A"), callKey("msg_C", "C"), callKey("msg_D", "D")]))
-        assert.deepEqual(out.records.map((r: any) => r.id), ["newB"])
+        const out = finalizeAppliedCallPlan(plan as any, view, new Map<string, ReadonlySet<"tool.input" | "tool.output">>([
+            [callKey("msg_A", "A"), new Set(["tool.input"] as const)], [callKey("msg_C", "C"), new Set(["tool.output"] as const)],
+            [callKey("msg_D", "D"), new Set(["tool.output"] as const)],
+            // X plans an input-only (extract-distill) record; a withholding of its result does not take it.
+            [callKey("msg_X", "X"), new Set(["tool.output"] as const)],
+        ]))
+        assert.deepEqual(out.records.map((r: any) => r.id), ["newB", "newX"])
         assert.deepEqual(out.deferred, [])
-        assert.deepEqual([...out.retire].sort(), ["apA1", "apA2", "old"], "apD stays: its superseder would be retired by closure")
+        assert.deepEqual([...out.retire].sort(), ["apA1", "apA2", "old"], "apD and apD0 stay: their dependent would be retired by closure")
         assert.deepEqual(out.supersede, [{ by: "newB", ids: [] }])
         assert.deepEqual(out.deferredSupersede, [])
         assert.equal(out.waiting, 0)
-        assert.equal(finalizeAppliedCallPlan(plan as any, view, new Set()), plan, "no taken-over call: the plan is unchanged")
+        assert.equal(finalizeAppliedCallPlan(plan as any, view, new Map()), plan, "no taken-over call: the plan is unchanged")
     })
-    it("the ordinary-record census names calls written other than through applied-call or text records", () => {
+    it("the ordinary-record census names calls written other than through applied-call or text records, with their fields", () => {
         const records = [onCall("a", "A", "tool.input", AP).record, onCall("p", "P", "tool.output", { kind: "prune" }).record,
             { id: "d", kind: "dropItem", target: { messageID: "msg_Y", callID: "Y" } },
             { id: "t", kind: "replace", field: "text", target: { messageID: "msg_T", ordinal: 0 }, value: "x" }]
-        assert.deepEqual([...ordinaryRecordCalls(records as any)].sort(), [callKey("msg_P", "P"), callKey("msg_Y", "Y")].sort())
+        const calls = ordinaryRecordCalls(records as any)
+        assert.deepEqual([...calls.keys()].sort(), [callKey("msg_P", "P"), callKey("msg_Y", "Y")].sort())
+        assert.deepEqual([...calls.get(callKey("msg_P", "P"))!], ["tool.output"])
+        assert.deepEqual([...calls.get(callKey("msg_Y", "Y"))!].sort(), ["tool.input", "tool.output"])
     })
 })
 
+describe("CP-ctx-090 code review M07: ICM shows only a note its guard refuses", () => {
+    const refs = (n: number, fragment = "abc") => Array.from({ length: n }, (_, i) => `msg${String(i + 10).padStart(4, "0")}-${fragment}${i}`)
+    const args = (preserve: string[]) => ({ ...INPUT, preserve })
+    it("64 preserve refs encode, and the exact note (with or without Core's label) is refused as a summary", () => {
+        const note = appliedCompressNote(args(refs(64)), 3)!
+        assert.ok(note)
+        for (const copy of [note, `${note}\n<icm-id>msg0042</icm-id>`, `${note} <icm-id>msg0042</icm-id>`])
+            assert.equal(isAppliedCallPlaceholder(copy), true, copy.slice(-40))
+        assert.equal(isAppliedCallPlaceholder(`The earlier call read: ${note} It established the retry path.`), false, "a synthesis quoting it stays legal")
+    })
+    it("65 refs, or a note over 6,000 characters, do not encode: the call keeps its display", () => {
+        assert.equal(appliedCompressNote(args(refs(65)), 3), undefined)
+        assert.equal(appliedCompressNote({ ...INPUT, replace: Array.from({ length: 65 }, (_, i) => `b${i + 1}`) }, 3), undefined)
+        assert.equal(appliedCompressNote(args(refs(40, "f".repeat(150))), 3), undefined, "long fragments exceed the total bound")
+        assert.ok(appliedCompressNote(args(refs(40, "f".repeat(100))), 3), "the same refs under the bound encode")
+    })
+})
 describe("CP-ctx-090 C3 system-prompt fence", () => {
     const source = readFileSync(new URL("../lib/prompts/system.md", import.meta.url), "utf8").replace(/\r\n/g, "\n")
     it("system.md carries the proposed clause exactly once and not the current one", () => {

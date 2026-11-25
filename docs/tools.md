@@ -44,22 +44,23 @@ built.
   `refreshInstructions` argument lets the agent consolidate instruction updates that arrived during
   the session.
 
-**Applied calls show a shorter form.** Once a staged `compress` or `extract-distill` is applied, its
-summary or distillation lives in the result, so the old tool call no longer carries a second copy. An
-applied `compress` call shows its arguments as `{}`, and its result as a note from ICM recording the
-block it became, for example `ICM · Applied as block b7. This call's summary became that block; ICM
+**Applied calls can show a shorter form.** Once a staged `compress` or `extract-distill` is applied, its
+summary or distillation is carried by its product (the block, or the distilled target), so the old tool
+call need not carry a second copy. A qualifying applied `compress` call shows its arguments as `{}`, and
+its result as a note from ICM recording the block it became, for example `ICM · Applied as block b7. This call's summary became that block; ICM
 omits its arguments here (topic "auth findings", range msg0012 to msg0040).` The note records which
 block the call became; it does not say the block still exists, since later management can replace it.
-A `compress` call takes this form once `execute-management` has applied it, or applied later work in
-the same session; one that overflow protection applied keeps its full form until then. While a call is
+A `compress` call takes this form once `execute-management` has applied it, or has applied later
+management in the same session; one that overflow protection applied keeps its full form until then. While a call is
 staged it shows its real arguments and its `Queued …` result. An applied `extract-distill` target
 shows `[this text is a placeholder stub; the distillation was applied to this target]` in place of
 its distillation. ICM shows the shorter form only when what the call shows then gets shorter (for
 `compress`, its arguments and result together) and, when counting works, also counts fewer tokens.
-Rejected, cleared and partly applied calls stay whole, and an applied `compress` call whose result is
-later pruned or distilled shows its full arguments beside that new result. A new `compress` call
-missing `content` or `content.summary` is refused with a message saying that each call carries its own
-arguments. OpenCode's storage keeps every input and result unchanged, and undoing the application
+Rejected, cleared and partly applied calls stay whole. An applied `compress` call whose result is later
+pruned or distilled shows its full arguments beside that new result; an applied `extract-distill` call
+keeps its placeholder when its result is pruned. A new `compress` call missing `content` or
+`content.summary` is refused with a message saying what the field holds and, while this display is on,
+that an applied call's display can omit its arguments and a new call carries its own. OpenCode's storage keeps every input and result unchanged, and undoing the application
 restores the full text.
 `tools.settings.appliedCallPlaceholders: false` turns this off; ICM reads it when it activates for a
 project, so a project already active keeps its value until it is rebuilt. `opencode reload` rebuilds

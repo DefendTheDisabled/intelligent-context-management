@@ -30,7 +30,7 @@ import type { OwnerHooks, ContextDomain, Reading, View } from "./owner-contract"
 import { ICM_HOOK_BUDGETS } from "./owner-contract"
 import { readPolicyView, type PolicyBasis, type RecordsSession } from "./policy-view"
 import { lateReadPoint, missedError } from "./row-index"
-import { planApplicationAppliedCalls, takenOverCalls, type AppliedCallPlan } from "./applied-calls"
+import { applicationOwnership, planApplicationAppliedCalls, type AppliedCallPlan } from "./applied-calls"
 import { compileRecordChange, type FinishedGraph } from "./records/compile"
 import type { CoreRecord } from "./records/types"
 import { ICM_RECORD_META_VERSION } from "./records/meta"
@@ -518,7 +518,7 @@ export function createIcmV2Floor(options: Accounting & {
             // CP-ctx-090: a floor application is not deliberate, so it admits no new pair (D4); it plans with the calls
             // its ordinary records write (C5 rule 8) so valuation and the commit see the same plan.
             plan = planApplicationAppliedCalls(basis, finished, config, selection.counter, { kind: "preparation" }, selection.suppressed,
-                takenOverCalls(basis, finished, { kind: "preparation" }))
+                applicationOwnership(basis, finished, { kind: "preparation" }))
             if (clock() - start > 100) plan = deferred(plan)
             const beforeInputs = activeInputs(basis), value = token?.valueApplication ?? options.valueFloorApplication
             const run = async () => {
@@ -699,7 +699,7 @@ export function createIcmV2Floor(options: Accounting & {
                             if (!zero(next, source)) return null
                             const freshFinished = { ...next.finished, withholding: planWithholdingRecovery(source, next.finished, draft.policy, config, logger) }
                             const freshInputs = planApplicationAppliedCalls(source, freshFinished, config, next.selection.counter,
-                                { kind: "preparation" }, next.selection.suppressed, takenOverCalls(source, freshFinished, { kind: "preparation" }))
+                                { kind: "preparation" }, next.selection.suppressed, applicationOwnership(source, freshFinished, { kind: "preparation" }))
                             const change = compileRecordChange(source, freshFinished, { kind: "preparation" }, freshInputs)
                             if (change.records.length || change.retire?.length || change.supersede?.length) return null
                             completed = { state: { ...fresh.state, stats: structuredClone(next.projected.stats) }, view: source.view }

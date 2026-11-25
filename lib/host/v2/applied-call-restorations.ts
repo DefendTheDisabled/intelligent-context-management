@@ -283,7 +283,11 @@ export async function readAppliedCallAccounting(
             .flatMap((entry) => entry.targets),
     )
     if (!changedRows.size) return { revision: view.revision, afterRevision, calls: [] }
-    if (view.records.some((entry) => applied(entry) && !entry.record)) {
+    // CP-ctx-090 (code review M04): a live ordinary replacement of the same call and field is what that field presents
+    // once no applied-call head is live, so it is the field's no-head value here. The ordinary graph prices it.
+    const ordinary = (entry: CoreRecordView) => !applied(entry) && !entry.retired && !entry.masked && entry.kind === "replace" &&
+        entry.targets.some((id) => changedRows.has(id))
+    if (view.records.some((entry) => (applied(entry) || ordinary(entry)) && !entry.record)) {
         view = await core.view(facts.sessionID, { presented: false, bodies: true })
         view = scopeToHandover(view, await readHandoverBoundary(core, facts.sessionID, view))
     }
@@ -305,6 +309,10 @@ export async function readAppliedCallAccounting(
     const byID = new Map(rows.map((row) => [row.id, row])),
         seqs = new Map(view.rows.map((row) => [row.id, row.seq]))
     const commits = new Map(view.commits.map((commit) => [commit.revision, commit]))
+    const successors = new Map<string, unknown>()
+    for (const entry of view.records)
+        if (ordinary(entry) && isAppliedReplace(entry.record))
+            successors.set(`${entry.record.target.messageID}\0${entry.record.target.callID}\0${entry.record.field}`, entry.record.value)
     const head = (entries: readonly CoreRecordView[], at: number): AppliedCallHead | null => {
         const live = entries.filter(
             (entry) => entry.createdSeq <= at && (!entry.retired || entry.retired.rev > at),
@@ -332,7 +340,8 @@ export async function readAppliedCallAccounting(
                 ? row.content.find((item) => item.type === "tool" && item.id === target.callID)
                 : undefined
         if (part?.type !== "tool") continue // A removed call is not presented or charged.
-        const full = rawFieldValue(part, field) as Readonly<Record<string, unknown>> | string | undefined,
+        const successor = successors.get(`${target.messageID}\0${target.callID}\0${field}`)
+        const full = (successor !== undefined ? successor : rawFieldValue(part, field)) as Readonly<Record<string, unknown>> | string | undefined,
             seq = seqs.get(target.messageID)
         if (full === undefined || seq === undefined)
             throw new Error("ICM accounting raw input or row sequence unavailable")
