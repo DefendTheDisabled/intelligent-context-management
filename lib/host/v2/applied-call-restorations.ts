@@ -355,8 +355,15 @@ export async function readAppliedCallAccounting(
         if (raw === undefined || seq === undefined)
             throw new Error("ICM accounting raw input or row sequence unavailable")
         const ordinaryEntries = successors.get(`${target.messageID}\0${target.callID}\0${field}`) ?? []
-        /** The field with no applied-call head at revision `at`: the ordinary record effective then, else raw. */
-        const bare = (at: number) => structuredClone(head(ordinaryEntries, at)?.value ?? raw) as Readonly<Record<string, unknown>> | string
+        /** The field with no applied-call head at revision `at`: the ordinary record effective then, else raw. Core can
+         * hold overlapping ordinary siblings after a revert or fork and presents the later one (`present.ts`, records
+         * applied in order), so this takes the last live, unsuperseded one rather than asserting there is one (R4-S1). */
+        const bare = (at: number) => {
+            const live = ordinaryEntries.filter((entry) => entry.createdSeq <= at && (!entry.retired || entry.retired.rev > at))
+            const masked = new Set(live.flatMap((entry) => entry.supersedes))
+            const effective = live.filter((entry) => !masked.has(entry.id)).at(-1)
+            return structuredClone((effective?.record as InputRecord | undefined)?.value ?? raw) as Readonly<Record<string, unknown>> | string
+        }
         const full = bare(view.revision)
         const revisions = [
             ...new Set(
