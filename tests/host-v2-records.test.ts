@@ -1038,7 +1038,7 @@ test(
     },
 )
 
-test("A1 oracle is canonical v1 at 92e6c4f: mapped raw form matrix", { skip: v1OracleSkip() }, async () => {
+test("A1 oracle is canonical v1 at 8881b75: mapped raw form matrix", { skip: v1OracleSkip() }, async () => {
     const oracle = await import(
         pathToFileURL(
             v1PhaseOracle().replaceAll("\\", "/").replace(/\/?$/, "/lib/") + "messages/active-representation.ts",
@@ -1121,7 +1121,7 @@ async function canonicalModelParity(
     assert.deepEqual(
         canonical(policy.messages, policy.basis),
         canonical(messages, policy.basis),
-        "canonical A1 applyManagement at 92e6c4f",
+        "canonical A1 applyManagement at 8881b75",
     )
 }
 

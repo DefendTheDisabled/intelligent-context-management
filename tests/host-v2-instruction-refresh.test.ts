@@ -429,7 +429,7 @@ describe("CP-ctx-080 I-4 and I11: the rendered prompt corpus", () => {
         const raw = readFileSync(new URL("../lib/prompts/system.md", import.meta.url), "utf8").replaceAll("\r\n", "\n")
         assert.match(raw.split("\n")[0], CP080_PROVENANCE)
         const current = payload(raw)
-        const base = payload(execFileSync("git", ["show", "af42d1ea:lib/prompts/system.md"],
+        const base = payload(execFileSync("git", ["show", "d0292231:lib/prompts/system.md"],
             { encoding: "utf8", cwd: new URL("..", import.meta.url) }))
         const boundary = "Let signal value decide what deserves refinement."
         assert.equal(base.split(boundary).length - 1, 1)

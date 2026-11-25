@@ -34,7 +34,7 @@ import { CP080_PROVENANCE } from "./cp080-prompt-fences.js"
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..")
 /** The CP's source basis: its anchors and CURRENT texts were verified here. */
-const BASE = "b2cd574f0cb5b2a21f34dc8d3ae933708dc621d3"
+const BASE = "5dd75414cd3183f9d6aa0baf0d64e98c2de41092"
 
 const lf = (text: string): string => text.replaceAll("\r\n", "\n")
 // CP066's entire historical layer is retained; cp065-modes independently pins the new layer.

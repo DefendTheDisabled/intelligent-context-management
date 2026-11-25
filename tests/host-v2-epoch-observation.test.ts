@@ -172,7 +172,7 @@ test("epoch: with no prior preparation, a declined project still records the req
 })
 
 test("epoch: the stale refusal is v1's text plus the command that recovers", () => {
-    const v1 = execFileSync("git", ["show", "7e205dda:lib/tools/execute.ts"], { cwd: new URL("..", import.meta.url), encoding: "utf8" })
+    const v1 = execFileSync("git", ["show", "94626833:lib/tools/execute.ts"], { cwd: new URL("..", import.meta.url), encoding: "utf8" })
     assert.equal(v1.split(JSON.stringify(V1_STALE)).length - 1, 2, "canonical v1 refuses with exactly this text at both sites")
     assert.equal(STALE, `${V1_STALE} Run \`icm-cmd queue-clear\`, then stage again the operations you still want.`)
 })
@@ -237,7 +237,7 @@ async function v1AfterRestart(sessionID: string, registry: unknown, saved: Saved
     const v1 = await pinnedV1(["lib/state/reading-provenance.ts", "lib/messages/sync.ts", "lib/state/ordinary-counter-epoch.ts"])
     const state = v1.createSessionState(registry)
     state.sessionId = sessionID
-    // V lib/state/state.ts:548-581 @7e205dda.
+    // V lib/state/state.ts:548-581 @94626833.
     const binding = v1.validateAcceptedReadingBinding(saved?.binding, saved?.epoch, sessionID)
     const counter = binding ? v1.resolveEpochBodyCounter(state, saved!.epoch) : null
     state.acceptedReadingBinding = binding
@@ -362,7 +362,7 @@ test("epoch R-92: a fork child never trusts its parent's copied binding, as v1; 
 })
 // F3 (fresh review, b38778f5): CP-ctx-068 R1 infers a restored binding's continuity only when every stored reading
 // between the saved one and the selected one carries the saved model (V lib/state/reading-provenance.ts:294-340,
-// 374-404 @7e205dda; v1 passes its whole transcript). The process before the restart saved its binding; two
+// 374-404 @94626833; v1 passes its whole transcript). The process before the restart saved its binding; two
 // tokenized assistant rows completed after that save, which it never accepted: one of model A (CONTROL) or B, then
 // the selected reading, of model A. Pinned v1's own guard over those stored readings is the oracle.
 async function interveningRestart(intermediate: string) {
@@ -417,7 +417,7 @@ test(`epoch R-92 F3: after a restart, a stored reading of ${name} between the sa
 })
 
 // F7 (re-check at 3904ecac): v1's guard bounds "between" by creation time, inclusively, not by stored position (V
-// lib/state/reading-provenance.ts:294-340 @7e205dda: "a reading created in the same millisecond as either end must agree
+// lib/state/reading-provenance.ts:294-340 @94626833: "a reading created in the same millisecond as either end must agree
 // too"). The saved reading is msg_reading, created at 400. msg_spare, stored just before it, becomes a tokenized reading
 // created at that same 400, of model A (CONTROL) or B; the restarted process then accounts a later reading of A.
 async function sameMillisecondRestart(spareModel: string) {

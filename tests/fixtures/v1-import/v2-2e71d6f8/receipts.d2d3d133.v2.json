@@ -1,7 +1,7 @@
 {
   "format": "icm.v1-import-v2rows/1",
   "source": "v1/receipts.d2d3d133.json",
-  "sourceSha256": "f31a882eb1c541c72c915b6e49925440b452b8cdb47c45c5297bfb55ae5d1e6a",
+  "sourceSha256": "b3b6910a1b57bd7069bb60bf2e5a11d6ee8af4788cf4f14dcd0f13b0690423ef",
   "host": "2e71d6f82affeae1a5ea04b6169c92b2ed7e533f",
   "rows": [
     {

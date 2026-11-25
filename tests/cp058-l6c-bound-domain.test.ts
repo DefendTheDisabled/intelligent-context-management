@@ -38,7 +38,7 @@ import { saveSessionState } from "./v1-sidecar-save.js"
  * driving the old build's own fixture.
  */
 
-const PIN = "aa4b993957c07a62a20b4212595a21808f4e6a87"
+const PIN = "030fa7de2529e108c8616af1754a028efb0f9d64"
 
 /**
  * The `originBoundFingerprint` the PIN produces — pinned code reading PINNED DATA.

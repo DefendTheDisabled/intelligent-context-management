@@ -42,8 +42,8 @@ import {
 } from "./cp070-prompt-fences.js"
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..")
-/** The CP's source basis: canonical code 9acf6b1 (prompt sources unchanged through HEAD 8358f79). */
-const BASE = "9acf6b1"
+/** The CP's source basis: canonical code 61aa993 (prompt sources unchanged through HEAD 8358f79). */
+const BASE = "61aa993"
 
 const lf = (text: string): string => text.replaceAll("\r\n", "\n")
 const read = (rel: string): string => lf(readFileSync(join(ROOT, rel), "utf8"))

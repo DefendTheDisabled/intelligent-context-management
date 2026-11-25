@@ -378,7 +378,7 @@ describe("CP-ctx-062 T-TEXT - the shipped strings are the approved fences", () =
         // CURRENT replaced by its PROPOSED. A later approved edit outside these spans fails here by
         // design: it adds its own CURRENT/PROPOSED pairs after these, or replaces this test with its
         // own contract, rather than loosening it.
-        const base = "6a50df99d23f843ab499d403caed148a4059e953"
+        const base = "81d9a175697e8db4c2eef5a8869344ae49027408"
         const shown = spawnSync("git", ["show", `${base}:lib/prompts/system.md`], {
             cwd: ROOT,
             encoding: "utf8",

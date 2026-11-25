@@ -12,7 +12,7 @@ import { GENERATOR, generatorDrift } from "./generator-pin.mjs"
 
 const mode = process.env.CP054_TEST_OVERLAY
 const root = fileURLToPath(new URL("../", import.meta.url))
-const version = "a69608d2a80152a20810079a74a2218d81dd64d6"
+const version = "2ab6de287b8058f023650cec78d3aa645794c433"
 const historicalPaths = mode === "v6"
     ? new Set(execFileSync("git", ["ls-tree", "-r", "--name-only", version, "--", "lib"], {
         cwd: root, encoding: "utf8",

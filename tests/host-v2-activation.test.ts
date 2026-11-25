@@ -933,7 +933,7 @@ test("native IPC explicit reporter seam: real log-sweep delivery and failed-deli
 
 // --- C-33 wiring: `/icm`, S7 storage stripping. Expected v1 behaviour comes from the pinned v1
 // checkout's own code (ICM_V1_PHASE_ORACLE), never from strings written here.
-const V1_PIN = "92e6c4f4528ee08ebfd58f9c5d9dd90db4ef6d8e"
+const V1_PIN = "8881b757daf91247a065de2bf4f61535c7893c4b"
 async function v1Oracle() {
     const root = process.env.ICM_V1_PHASE_ORACLE
     assert.ok(root, "REQUIRED: ICM_V1_PHASE_ORACLE must name pinned canonical v1; no skip or local fallback")

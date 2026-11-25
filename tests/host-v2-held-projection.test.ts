@@ -1,4 +1,4 @@
-// 567cc26a's additional-6/T2 data and existing pinned conversion instrument.
+// 14f5f12d's additional-6/T2 data and existing pinned conversion instrument.
 // Actual owned kernel/floor + C0; no unmerged C5 driver, NativeWindow or provider.
 import assert from "node:assert/strict"
 import { hostRepo } from "./local-checkouts"
@@ -30,7 +30,7 @@ import type { RecordsSession } from "../lib/host/v2/policy-view"
 function peerConversion() {
     const root = dirname(dirname(fileURLToPath(import.meta.url)))
     const gitRoot = process.env.ICM_V1_ORACLE_GIT_ROOT || root
-    const source = execFileSync("git", ["show", "567cc26a:tests/host-v2-a3-phaseb-host.ts"], { cwd: gitRoot, encoding: "utf8" })
+    const source = execFileSync("git", ["show", "14f5f12d:tests/host-v2-a3-phaseb-host.ts"], { cwd: gitRoot, encoding: "utf8" })
     const tree = ts.createSourceFile("peer.ts", source, ts.ScriptTarget.Latest, true)
     const body = tree.statements.filter((node) => !ts.isImportDeclaration(node)).map((node) => node.getText(tree)).join("\n")
     const js = ts.transpileModule(body, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText

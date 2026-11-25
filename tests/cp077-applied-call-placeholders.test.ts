@@ -53,7 +53,7 @@ const index = (f: ReturnType<typeof fixture>, raw = f.raw) => deriveAppliedCallI
     f.state.outputAuthority, f.state.manage.regionRevisions,
     candidateCommitSurvival(buildRawMessageIndex(raw), computeOrderedPartIdsFingerprint),
 )
-const source = (file: string, commit = "87688ca") => execFileSync("git", ["show", `${commit}:${file}`], { encoding: "utf8", cwd: resolve(import.meta.dirname, "..") })
+const source = (file: string, commit = "c2cfa13") => execFileSync("git", ["show", `${commit}:${file}`], { encoding: "utf8", cwd: resolve(import.meta.dirname, "..") })
 const input = (messages: any[], call = "compress-call") => findTool(messages, call).state.input
 /** CP-ctx-088 C1: what an applied compress call shows for stored input `raw` applied as `bN`. */
 const shownCompress = (raw: any, n = 1) => {
@@ -780,8 +780,8 @@ async function compressCallAndRenderOff(f: ReturnType<typeof fixture>) {
 
 describe("CP-ctx-083 — history applied before the change presents the self-describing stub", () => {
     /** The presenter this branch replaced, run from Git with its imports bound to this tree. */
-    // LINE-SPECIFIC: this line's base, agent/icm3-v2 8b5a11ae (v1 uses ba8c8686).
-    const BEFORE = "8b5a11ae"
+    // LINE-SPECIFIC: this line's base, agent/icm3-v2 29f09c53 (v1 uses ba8c8686).
+    const BEFORE = "29f09c53"
     async function presenterBefore() {
         const file = resolve(import.meta.dirname, "../lib/messages/active-representation.ts")
         const compiled = ts.transpile(source("lib/messages/active-representation.ts", BEFORE), { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext })
@@ -822,7 +822,7 @@ describe("CP-ctx-083 — history applied before the change presents the self-des
 
 describe("CP-ctx-088 — an applied compress call shows `applied_as`, not text in `content.summary`", () => {
     /** CP-ctx-083's presenter at this cut's base, run from Git with its imports bound to this tree. */
-    const BASE = "72dc3f5d"
+    const BASE = "ea8b9415"
     async function presenterAtBase() {
         const file = resolve(import.meta.dirname, "../lib/messages/active-representation.ts")
         const compiled = ts.transpile(source("lib/messages/active-representation.ts", BASE), { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext })

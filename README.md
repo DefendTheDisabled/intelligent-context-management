@@ -177,6 +177,14 @@ allows; everything else stays as it was, apart from a short placeholder a fully 
 context*, what the model receives, not the session history, which stays raw in OpenCode's storage. ICM
 makes no content judgments of its own: it does not deduplicate, purge errors or prune on a schedule.
 
+![OpenCode's terminal during an ICM management phase: two compress edits staged, then applied together](docs/images/ICM-management-phase-collapsed-view.png)
+
+*A management phase in OpenCode's terminal. The agent stages two `compress` edits, then applies both at once with `execute-management`; ICM's receipts in chat report each step.*
+
+![The same management phase with ICM's receipts expanded](docs/images/ICM-management-phase-expanded-view.png)
+
+*The same pass with the receipts expanded: each staged edit's topic and what it covers, then the applied batch.*
+
 ### What this lets an agent do
 
 - **Keep working in one continuous session**, releasing what it no longer needs instead of being

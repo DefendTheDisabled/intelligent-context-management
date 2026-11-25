@@ -1,7 +1,7 @@
 {
   "format": "icm.v1-import-fixture/1",
   "scenario": "receipts",
-  "pin": "54e39f494f2f6b59ce1933a9db2274dd296e62db",
+  "pin": "11ad92c95866c8817df79b636e473fac5d819e48",
   "persistedVersion": 7,
   "generator": "tests/fixtures/v1-import/generate-v1.ts",
   "session": {
