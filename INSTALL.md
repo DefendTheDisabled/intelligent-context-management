@@ -192,7 +192,9 @@ project; restart OpenCode so every project picks up a change. A small example:
 {
     "$schema": "https://raw.githubusercontent.com/DefendTheDisabled/intelligent-context-management/main/icm.schema.json",
     "contextAwareness": {
-        "mode": "optimize",                 // "cyclic" (the default) | "optimize" | "compact" | "auto"
+        // This example sets no global "mode"; inherited settings and matching model or agent
+        // settings still apply, and where none sets a mode ICM makes its built-in choice.
+        // A global "cyclic", "optimize" or "compact" would turn that choice off; "auto" keeps it.
         "disabledAgents": ["my-subagent"],  // subagents that keep native compaction
         "modelModes": {
             "<provider>/<model-id>": "compact"  // a mode for one model
@@ -201,20 +203,25 @@ project; restart OpenCode so every project picks up a change. A small example:
 }
 ```
 
-With no mode configured, ICM uses `cyclic`. `"auto"` chooses `optimize` for a model whose context
-window (not its input window or usable capacity) is at least a configurable cutoff,
-`modeAutoThreshold`, 300,000 tokens by default, and `cyclic` otherwise; ICM never
-selects `compact` by itself. A `modelModes` rule for the model in use outranks `mode`. Its key is
-exact: a `provider/model` key, using the provider and model IDs OpenCode uses for that model, is
-checked before a bare model ID, and neither matches a later model released under a different ID; with
-no matching rule, the agent's own mode applies if it has one, and otherwise `mode`. For Claude on a route that enforces Anthropic's prefix check, we
-recommend `compact`
+With no mode configured, ICM makes its built-in choice: `compact` for Claude 5.1 or later on the
+`anthropic` and `amazon-bedrock` providers and for GPT-6.2 or later on `openai`, recognized by the
+model ID sent to the provider when that is supplied (so an alias is covered when the ID it sends is a
+covered model), and `cyclic` for other models. `"auto"` keeps
+`compact` for those models and, for others, chooses `optimize` for a model whose context window (not
+its input window or usable capacity) is at least a configurable cutoff, `modeAutoThreshold`, 300,000
+tokens by default, and `cyclic` otherwise. Any other `mode` turns the built-in choice off for every
+model without a rule or agent mode of its own
 ([Choosing a mode](https://github.com/DefendTheDisabled/intelligent-context-management/blob/main/docs/modes.md#modes)).
-When you add or upgrade a Claude model you want in `compact`, add a rule for every ID that can serve
-those requests: the IDs you select, the aliases you use, and any fallback model that also enforces the
-prefix check. A request whose serving model has no rule uses the agent's own mode, then `mode`, and
-either can itself be `compact`; `compact` also needs stored notice delivery, the default. `acf models` lists the `provider/model` IDs available where you
-run it, not which one will serve a request
+A `modelModes` rule for the model in use outranks the agent's mode, `mode` and the built-in choice:
+use one to keep a model out of `compact`, or to give `compact` to a route the built-in choice does not
+cover, such as Claude on `google-vertex`. Its key is exact: a `provider/model` key, using the provider
+and model IDs OpenCode uses for that model, is checked before a bare model ID, and neither matches a
+later model released under a different ID; for such a route, add a rule for every ID that can serve
+those requests: the IDs you select, the aliases you use, and any fallback model on that route. With no
+matching rule, the agent's own mode applies if it has one, then `mode`; where none is set, or the
+one found is `auto`, the built-in choice applies.
+`compact` also needs stored notice delivery, the default. `acf models` lists the `provider/model` IDs
+available where you run it, not which one will serve a request
 ([Per-agent and per-model settings](https://github.com/DefendTheDisabled/intelligent-context-management/blob/main/docs/configuration.md#per-agent-and-per-model-settings)).
 `disabledAgents` names subagents by the agent name defined in OpenCode's configuration; sessions run
 by a listed subagent use native compaction, and a primary session with the same agent name is still

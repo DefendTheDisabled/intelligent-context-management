@@ -132,16 +132,25 @@ change anything. Which mode to use depends largely on the model and how its prov
   work phase, then opens a management phase or simply carries on. Checkpoints let it refine its context
   as understanding forms, before capacity forces management.
 - `compact`, which despite its name is not compaction, is designed to compensate for the loss of
-  preserved thinking on Claude routes that enforce Anthropic's prefix check (see:
+  reasoning on models whose provider drops it after an edit to earlier conversation: Claude with
+  Anthropic's preserved thinking, and GPT-6.2 or later on OpenAI's API (see:
   [What it costs](#what-it-costs)). It aims to change earlier context on fewer occasions: its
   scheduled checkpoints come less often than in `optimize` by default, though the agent can open a
   management phase at any time during work, and capacity can still require further passes. In each
   pass, its *Structured Context Renewal* has the agent review its whole working context and stage
   selective edits with the same management tools.
-- `cyclic`, the mode ICM uses when none is configured, has no scheduled checkpoints by default.
+- `cyclic` has no scheduled checkpoints by default.
 
-ICM never selects `compact` by itself: an `auto` setting chooses only between `optimize` and `cyclic`,
-by the size of the model's context window ([Modes, thresholds and phases](docs/modes.md)).
+Unless you set a mode, ICM makes a *built-in choice* for each request: `compact` for Claude 5.1 or
+later on the `anthropic` and `amazon-bedrock` providers (Anthropic's API and Amazon Bedrock) and for
+GPT-6.2 or later on the `openai` provider (OpenAI's API), recognizing the model by the ID sent to the
+provider, and `cyclic` for every other model. `compact` needs stored notice delivery, the default;
+under request-only delivery, which you opt into per model, it runs as `optimize`. Setting `auto`
+keeps the built-in choice for the covered models and picks `optimize` or `cyclic` for the rest by the
+size of the model's context window. Any other mode you set takes precedence, whether for one model,
+for an agent or globally: a global `"mode": "optimize"` gives Claude and GPT-6.2 `optimize` too,
+unless a rule for the model or the agent's own mode says otherwise
+([Choosing a mode](docs/modes.md#modes)).
 
 Refinement has a natural end, the *optimization-plateau*: the point the agent reaches when every
 further edit would cost more useful context than it adds in organization or room for the work.
@@ -322,24 +331,33 @@ These items use the terms set out under [Core concepts](#core-concepts).
   the categories classify writes rather than establishing their causes.
   [Cache cost in our own use, November 2026](docs/field-cache-cost-2026-11.md) gives the method and
   the full limits.
-- **Claude's preserved thinking.** On Claude models with Anthropic's
-  [preserved thinking](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking),
-  when acf-opencode sends eligible earlier thinking blocks back with later requests, a supporting API
-  checks each against the content that preceded it when it was produced (Anthropic's
+- **Reasoning dropped after an edit to earlier context.** Anthropic, for Claude models with
+  [preserved thinking](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking), and
+  OpenAI, for GPT-6.2 and later, both document what we call a *reasoning binding*: reasoning carried
+  forward to later requests is tied to the conversation that preceded it, and changing that
+  conversation can make the API drop the reasoning (for Claude, when the request asks it to, as
+  acf-opencode does by default), so the model may have to redo it. On Claude, when acf-opencode
+  sends eligible earlier thinking blocks back with later requests, a supporting API checks each
+  against the content that preceded it when it was produced (Anthropic's
   [prefix check](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks)),
   so applying a staged queue that edits that earlier content invalidates each replayed thinking block
   that follows the edit. On routes where acf-opencode recognizes support for dropping invalid blocks,
   with thinking on (normally Claude 5.1 or later), it by default asks the API to drop them rather than
-  reject the request for that mismatch; the model loses the dropped reasoning
+  reject the request for that mismatch; the model loses the dropped reasoning. From GPT-6.2 on, OpenAI's
+  Responses API [drops eligible reasoning items](https://developers.openai.com/api/docs/guides/keep-prefix-unchanged)
+  that follow content inserted or edited before them, such as a shortened tool result or older turns
+  replaced by a summary, the kinds of edit ICM's compress, extract-distill and prune stubs make;
+  deleting whole items alone does not trigger this removal, and OpenAI does not say whether GPT-6.2
+  carries reasoning from earlier turns. We have not measured how often it happens on our GPT route
   ([Choosing a mode](docs/modes.md#modes)). `compact` ([described above](#work-then-manage-then-work))
-  is designed to compensate for that loss, though it does not restore the dropped blocks. We, ICM's
-  developers, run these models in `compact`. If Anthropic removes or fixes preserved thinking, we will
-  revisit which mode we set for those models, with the aim of moving them back to `optimize`. Anthropic
-  documents this binding; we know of no equivalent documented binding for the other models we run,
-  though that is not proof that they keep all earlier reasoning. Sean holds that preserved thinking
-  puts Claude models at a disadvantage under ICM relative to other models: he expects GPT-6.2 Sol in
-  `optimize` to attain greater performance gains from ICM, relative to compaction, than Claude Opus 5.5
-  in `compact` does. That is his expectation; it has not yet been quantitatively measured.
+  is designed to compensate for that loss,
+  though it does not restore the dropped reasoning, and ICM's built-in choice selects it for these
+  models. If Anthropic or OpenAI removes or fixes this behavior, we will revisit that choice, with the
+  aim of moving those models back to `optimize`. Sean holds that the binding puts the models that have
+  it at a disadvantage under ICM relative to other models: he expects models without it, such as
+  open-weight models served without one, to attain greater performance gains from ICM in
+  `optimize`, relative to compaction, than models with the binding attain in `compact`. That is his
+  expectation; it has not yet been quantitatively measured.
 - **Some slower requests.** In synthetic measurements, ICM's own work took far less time than ICM
   2.x's did on OpenCode v1 on an ordinary request, but more on the request after a staged queue is
   applied and on requests where overflow protection acted. Preparing the first request after a restart
@@ -560,11 +578,14 @@ These slower figures are for particular events, not every request, and they buy 
 upgrading and removing it. Two OpenCode settings matter: `compaction.buffer`, the reserve OpenCode
 subtracts from the input window to give usable capacity, on which ICM's thresholds are based, and
 `compaction.auto`, which should stay on, its default, so that sessions ICM does not manage keep
-automatic native compaction. With no mode configured, ICM uses `cyclic`. For Claude on a route that
-enforces Anthropic's prefix check (for example, Claude 5.1 or later through Anthropic's API or Amazon
-Bedrock), we recommend setting `compact` in ICM's settings file, `icm.jsonc`, under
-`contextAwareness.modelModes`, with an exact `provider/model` key. Keys do not match other model IDs,
-so map each serving model ID you want in `compact`, including aliases and later versions you use
+automatic native compaction. Where no mode is set, or the setting that wins is `auto`, ICM's built-in
+choice runs Claude 5.1 or later on Anthropic's API or Amazon Bedrock, and GPT-6.2 or later on OpenAI's
+API, in `compact`; other models get `cyclic` with no setting, and `optimize` or `cyclic` by context
+window under `auto`. A rule for the model outranks an agent's mode, which outranks the global `mode`.
+A rule under `contextAwareness.modelModes` in ICM's settings file, `icm.jsonc`, gives one model a mode
+of its own: use one to keep a model out of `compact`, or to give `compact` to a route the built-in
+choice does not recognize, such as Claude on Google Vertex AI. A rule's `provider/model` key uses the IDs OpenCode
+uses for the model, an alias included, and matches no other ID
 ([Choosing a mode](docs/modes.md#modes)). ICM's diagnostics are off by default.
 
 **Documentation:**

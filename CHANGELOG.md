@@ -8,18 +8,71 @@ development session.
 
 ---
 
-## [3.0.3] — 2026-11-25
+## [3.0.4] — not yet released
 
-The first public release of ICM 3.x. It carries the changes of 3.0.0, 3.0.1 and 3.0.2, which were not
-published on their own, and fixes two checks that refused valid use. The templates of its prompts, tool
-descriptions and schemas, notices, injected text and refusals are unchanged from 3.0.2's. An
-`agentOverrides` entry with an unknown key now applies where 3.0.2 ignored it, so for that agent the mode,
-thresholds and checkpoint intervals can differ; without such a key, configuration applies as in 3.0.2.
-`icm-cmd version` reports 3.0.3.
+The first public release of ICM 3.x. It carries the changes of 3.0.0, 3.0.1, 3.0.2 and 3.0.3, which were
+not published on their own, and makes `compact` ICM's default on recognized Claude and GPT routes whose
+providers document dropping reasoning after an edit to earlier conversation. The templates of its
+prompts, tool descriptions and tool-call schemas, notices, injected text and refusals are unchanged from
+3.0.3's, but which mode a session runs in, and so which mode's system prompt it receives, can change, as
+described below. `icm-cmd version` reports 3.0.4.
 
-Field evidence for this release is 3.0.2's, from daily use. The two fixes below are covered by their own
-tests, and the release is published only after its packet passes our release qualification run (A6) on
-the acf-opencode release tag, with Bun 1.4.4.
+Daily-use evidence carries forward from 3.0.2. The 3.0.3 guard fixes and the 3.0.4 mode-selection changes
+have targeted tests, not separate field qualification, and the release is published only after its own
+packet passes our release qualification run (A6) on the final acf-opencode release tag, with Bun 1.4.4.
+
+- **`compact` by default on recognized Claude and GPT routes.** Anthropic documents that an edit to
+  earlier conversation invalidates the preserved thinking that follows it, which acf-opencode by default
+  asks the API to drop, and OpenAI documents that from GPT-6.2 on its Responses API removes eligible
+  reasoning items carried forward past content inserted or edited before them. `compact` is designed for
+  such models, but 3.0.3 gave it to a model only through an explicit setting, such as an exact
+  `modelModes` rule for every ID that could serve its requests, and a missing ID silently left the model
+  in `optimize` or `cyclic`. Now, with no mode set, or with `auto`, ICM chooses `compact` for Claude 5.1
+  or later on the `anthropic` and `amazon-bedrock` providers and for GPT-6.2 or later on `openai`. It
+  checks the model ID OpenCode sends to the provider when that is supplied, so an alias is covered when
+  the ID it sends is a covered model. Other models resolve as in 3.0.3: `cyclic` with no mode set, and
+  `optimize` or `cyclic` by context window under `auto`. For each request ICM checks a `modelModes` rule (a `provider/model`
+  key, then a bare model ID), then the agent's mode in `agentOverrides`, then a legacy `agentModes` entry,
+  then the global `mode`; the built-in choice applies when none is set or the one that wins is `auto`.
+  To use `compact` on other routes, such as Claude on `google-vertex` or any model on a provider ID of
+  your own, select it explicitly, for example with a `modelModes` rule. ICM's built-in settings no longer
+  set `mode` to `cyclic`, and `icm.schema.json` no longer declares `cyclic` as `mode`'s default, so an
+  editor that fills in declared defaults does not turn the choice off. With `debug` on, a `Mode selected`
+  entry in the session's debug log records, on the ordinary request path, the mode selected and its
+  source, `reasoningBinding` for this choice, at a session's first selection and when either changes
+  ([Choosing a mode](docs/modes.md#modes)).
+- **What changes on upgrade.** Recognized requests with no setting, or a winning `auto`, now select
+  `compact`: a configuration with no mode set runs covered Claude and GPT-6.2 models in `compact`, and
+  one with `"mode": "auto"` and `compact` rules for Claude alone now runs GPT-6.2 and later on `openai`
+  in `compact` too. A would-be `compact` request under request-only delivery uses `optimize`, as before.
+  At the default intervals, `compact` offers assessment checkpoints
+  after 250,000 tokens of accumulated work, against none in `cyclic` and 150,000 in `optimize`; it lets
+  the agent open a management phase at any time during work, has no `sunsetSteps` close, and uses an
+  applicable configured `compactThreshold`. A session that continues from an earlier version under a new
+  mode receives that mode's system prompt at its next request, a change to earlier context that can
+  invalidate reusable reasoning on a route that checks its prefix. To keep a model out of `compact`, give
+  it a `modelModes` rule.
+- **Each attempt of a request chooses its own mode.** In 3.0.3 ICM chose the mode once for each reply, so
+  a retry that acf-opencode sent for the same reply on another model, or under another notice-delivery
+  policy, kept the first attempt's mode: it could ignore a `modelModes` rule for the new model, or send
+  `compact`'s system prompt alongside request-only notices. Each attempt now reselects the mode for its own
+  serving model, agent and delivery policy; a retry does not repeat the reply's notice capture or stored
+  write.
+- **Corrections.** We previously said we knew of no equivalent binding documented for the other models we
+  run; OpenAI documents one for GPT-6.2 and later. The warning for an unrecognized `mode` value now lists
+  `compact` among the modes.
+
+## [3.0.3] — not published on its own
+
+Prepared as the first public release of ICM 3.x; its changes first shipped in 3.0.4. It carries the
+changes of 3.0.0, 3.0.1 and 3.0.2, which were not published on their own, and fixes two checks that
+refused valid use. The templates of its prompts, tool descriptions and schemas, notices, injected text
+and refusals are unchanged from 3.0.2's. An `agentOverrides` entry with an unknown key now applies where
+3.0.2 ignored it, so for that agent the mode, thresholds and checkpoint intervals can differ; without
+such a key, configuration applies as in 3.0.2. `icm-cmd version` reports 3.0.3.
+
+Field evidence for it was 3.0.2's, from daily use, and the two fixes below are covered by their own
+tests.
 
 - **An unknown key in an `agentOverrides` entry no longer discards the entry.** A misspelled key, or one
   from a newer ICM, at the top of an entry or inside its `thresholds` or `accumulationInterval`, made ICM
@@ -47,11 +100,12 @@ the acf-opencode release tag, with Bun 1.4.4.
   verified bytes, not as a guarantee about where they are stored. Sealing still runs only on the
   maintainers' pinned Bun 1.4.4 executable: an official packet's receipt records it as evidence of the
   release's qualification, not as a requirement for installing, running or verifying a packet.
-- **Documentation: Claude models and `compact`.** When you add or upgrade a Claude model you want in
-  `compact`, add a rule for every ID that can serve those requests: the IDs you select, the aliases you
-  use, and any fallback model that also enforces Anthropic's prefix check. `acf models` lists the IDs
-  available, not which one will serve a request. A request whose serving ID has no rule uses the agent's
-  own mode if it has one, and otherwise the global mode
+- **Documentation: Claude models and `compact`.** 3.0.3's documentation said that when you add or
+  upgrade a Claude model you want in `compact`, you add a rule for every ID that can serve those
+  requests: the IDs you select, the aliases you use, and any fallback model that also enforces
+  Anthropic's prefix check; a request whose serving ID has no rule uses the agent's own mode if it has
+  one, and otherwise the global mode. From 3.0.4 the built-in choice covers Claude 5.1 or later on
+  `anthropic` and `amazon-bedrock` without rules; rules remain for other routes
   ([docs/configuration.md](docs/configuration.md#per-agent-and-per-model-settings), INSTALL.md step 5).
 
 ## [3.0.2] — not published on its own

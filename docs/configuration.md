@@ -160,36 +160,51 @@ process, not context management, and prints a warning naming the folder and reas
 checkpoint intervals and `compactThreshold`. Omitted values inherit the global settings; changing the
 mode does not reset numeric values.
 
-`contextAwareness.modelModes` sets a mode per model. Keys are exact: `provider/model`, or a bare model
-ID. They are not version patterns, so add a rule for each new model ID you want covered. A matching
-`modelModes` rule outranks the agent's mode for that request; numeric settings stay as the session
-enrolled them. `auto` resolves to optimize or cyclic by the current model's context window (OpenCode's
+`contextAwareness.modelModes` sets a mode per model: `cyclic`, `optimize` or `compact`. Keys are
+exact: `provider/model`, or a bare model ID. They are not version patterns. On each request a matching
+`modelModes` rule overrides whatever mode the model would otherwise get, an explicit agent or global
+mode and the built-in choice included; numeric settings stay as the session enrolled them.
+`auto`, global or an agent's, leaves the choice to ICM: `compact` for the models the built-in choice
+covers, and for other models `optimize` or `cyclic` by the current model's context window (OpenCode's
 `limit.context` for it), not its input window or usable capacity ([Modes](modes.md#modes)).
 
-**When you add or upgrade a Claude model, add its IDs to your `compact` rules.** On Claude routes that
-enforce Anthropic's
-[prefix check](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks),
-an edit to earlier context invalidates the preserved thinking after it, and `compact` makes such edits
-at fewer points ([Choosing a mode](modes.md#modes)). ICM matches `modelModes` against the model that
-serves each request, so cover every ID that can serve the requests you want kept in `compact`: each
-`provider/model` ID you select in OpenCode or name in an agent's `model` setting, an alias as well as the
-full ID if you use both, and any fallback model that also enforces the prefix check, such as a
-content-filter fallback in acf-opencode on such a route, which serves requests under its own ID. A request whose serving
-ID has no rule uses the agent's own mode if it has one, and otherwise the global `mode`. Either can
-itself be `compact`; otherwise the new model runs outside `compact`, for example in `optimize` under
-`auto` for a large window. `compact` also needs stored notice delivery, the default: under request-only
-delivery it runs as `optimize` ([Notices](#notices)). `acf models` lists the `provider/model` IDs
-available where you run it, in the form `modelModes` keys use; it does not show which model will serve
-a given request.
+**Use a model rule to override the mode a model would otherwise get:** to keep a model out of
+`compact`, to give `compact` to a route the built-in choice does not cover, or to give a covered model
+`compact` again under an explicit agent or global mode. The built-in choice gives `compact` to Claude
+5.1 or later on the `anthropic` and
+`amazon-bedrock` providers and GPT-6.2 or later on `openai`. It checks the model ID sent to the
+provider when that is supplied, so an alias is covered when the ID it sends is a covered model
+([Choosing a mode](modes.md#modes)). For a route the built-in choice does not cover, such as Claude on
+`google-vertex`, where acf-opencode's adapter can also ask the API to drop invalid thinking blocks,
+ICM matches `modelModes` against the model that serves each request, so cover every ID that can serve
+the requests
+you want in `compact`: each `provider/model` ID you select in OpenCode or name in an agent's `model`
+setting, an alias as well as the full ID if you use both, and any fallback model on such a route, such
+as a content-filter fallback in acf-opencode, which serves requests under its own ID. A request whose
+serving ID has no rule uses the agent's own mode if it has one, and otherwise the global `mode`; where
+none is set, or the one found is `auto`, the built-in choice applies. `compact` also needs stored
+notice delivery, the default: under request-only delivery it runs as `optimize` ([Notices](#notices)).
+`acf models` lists the `provider/model` IDs available where you run it, in the form `modelModes` keys
+use; it does not show which model will serve a given request.
+
+With `debug` on, the session's debug log records the choice in a `Mode selected` entry, written on the
+ordinary request path at a session's first selection and whenever the mode in use or its source
+changes. It names the mode in use; `configuredMode`, the mode selected after the built-in choice and
+before `auto` and the request-only fallback are resolved; its source (`modelMode`, `agentOverride`,
+`legacyAgentMode`, `global`, or `reasoningBinding` for the built-in `compact` choice); the serving
+model; the model ID sent to the provider; and the agent.
 
 ```jsonc
 {
     "contextAwareness": {
         "modelModes": {
+            // for example, a route that drops reasoning but that the built-in choice does not cover
             "<provider>/<model-id>": "compact"
         },
         "agentOverrides": {
             "review-agent": {
+                // An agent mode outranks the built-in choice: this agent runs optimize
+                // on every model without a modelModes rule, Claude 5.1+ and GPT-6.2+ included
                 "mode": "optimize",
                 "thresholds": { "managementPhase": 92, "critical": 96 },
                 "accumulationInterval": { "optimize": 200000 }
@@ -208,8 +223,11 @@ manageable history, rather than added to the end of one request only. acf-openco
 model's notices this way unless you set `notices.requestOnly: "allow"` on that model in your OpenCode
 configuration; that opt-in is yours alone, since a plugin's recommendation can only make delivery
 stricter. Under request-only delivery, `compact` mode is not available: a request that would
-otherwise use `compact` uses `optimize` instead, with one warning. `icm-cmd context-status` gives the
-live phase and figure.
+otherwise use `compact`, by your setting or the built-in choice, uses `optimize` instead. ICM attempts
+one warning about this per process, in the affected session's debug log; it appears only when that
+log is enabled, and is not a toast. Each attempt of a request reselects the mode for its own serving
+model, agent and delivery policy; a retry does not repeat the reply's notice capture or stored write.
+`icm-cmd context-status` gives the live phase and figure.
 
 *Request-only* delivery injects a notice into one request without storing it in the session history,
 so it is not replayed from history in later requests. A notice present in one request and absent
@@ -218,7 +236,10 @@ that spans it, and on Claude routes that enforce Anthropic's
 [prefix check](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks),
 a thinking block sent back whose original prefix included the notice fails that check
 ([Choosing a mode](modes.md#modes)). On GPT models, request-only notices can reduce prompt-cache
-reuse.
+reuse. OpenAI's rule for dropping reasoning on GPT-6.2 and later concerns content inserted or edited
+before a reasoning item; OpenAI says deleting whole items without editing the rest does not by itself
+trigger it. ICM edits that rewrite a tool result or insert a summary can trigger that rule
+([Choosing a mode](modes.md#modes)).
 
 Notices are separate from the notes ICM keeps for the user in chat (receipts, which are configurable
 reports it can post after `execute-management` applies a staged queue, `/icm` output and warnings):
@@ -329,8 +350,9 @@ The most-used settings and their defaults; [`icm.schema.json`](../icm.schema.jso
 
     "contextAwareness": {
         "enabled": true,
-        // "cyclic" | "optimize" | "compact" | "auto"
-        "mode": "cyclic",
+        // "mode" is unset by default, which leaves it to ICM's built-in choice (compact for
+        // Claude 5.1+ and GPT-6.2+ on their providers' routes, cyclic otherwise; see Modes).
+        // Setting "cyclic" | "optimize" | "compact" turns that choice off; "auto" keeps it.
         // Percentages of usable capacity
         "thresholds": {
             "advisory": 0,
