@@ -58,8 +58,8 @@ packet passes our release qualification run (A6) on the final acf-opencode relea
   `compact`'s system prompt alongside request-only notices. Each attempt now reselects the mode for its own
   serving model, agent and delivery policy; a retry does not repeat the reply's notice capture or stored
   write.
-- **Corrections.** We previously said we knew of no equivalent binding documented for the other models we
-  run; OpenAI documents one for GPT-6.2 and later. The warning for an unrecognized `mode` value now lists
+- **Corrections.** We previously said we knew of no comparable prefix constraint documented for the other
+  models we run; OpenAI documents prefix-bound reasoning for GPT-6.2 and later on its Responses API. The warning for an unrecognized `mode` value now lists
   `compact` among the modes.
 
 ## [3.0.3] — not published on its own

@@ -44,10 +44,10 @@ accumulated toward the next checkpoint.
 
 **Choosing a mode.** Which mode to use depends largely on the model and how its provider serves it.
 The [README](../README.md#work-then-manage-then-work) states what each mode is designed for, and its
-[What it costs](../README.md#what-it-costs) explains the constraint `compact` answers, a *reasoning
-binding*: two providers document that earlier reasoning a request carries forward is tied to the
-conversation that preceded it, so an edit to that conversation can cost the model the reasoning that
-follows the edit.
+[What it costs](../README.md#what-it-costs) explains the constraint `compact` answers,
+*prefix-bound reasoning*: two providers document that earlier reasoning a request carries forward is
+tied to the conversation that preceded it, its prefix, so an edit to that conversation can cost the
+model the reasoning that follows the edit.
 
 - **Claude.** On Claude routes that enforce Anthropic's
   [prefix check](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks),

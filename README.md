@@ -333,10 +333,10 @@ These items use the terms set out under [Core concepts](#core-concepts).
   the full limits.
 - **Reasoning dropped after an edit to earlier context.** Anthropic, for Claude models with
   [preserved thinking](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking), and
-  OpenAI, for GPT-6.2 and later, both document what we call a *reasoning binding*: reasoning carried
-  forward to later requests is tied to the conversation that preceded it, and changing that
-  conversation can make the API drop the reasoning (for Claude, when the request asks it to, as
-  acf-opencode does by default), so the model may have to redo it. On Claude, when acf-opencode
+  OpenAI, for GPT-6.2 and later, both document what we call *prefix-bound reasoning*: reasoning
+  carried forward to later requests is tied to the conversation that preceded it, its prefix, and
+  changing that conversation can make the API drop the reasoning (for Claude, when the request asks it
+  to, as acf-opencode does by default), so the model may have to redo it. On Claude, when acf-opencode
   sends eligible earlier thinking blocks back with later requests, a supporting API checks each
   against the content that preceded it when it was produced (Anthropic's
   [prefix check](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks)),
@@ -350,14 +350,17 @@ These items use the terms set out under [Core concepts](#core-concepts).
   deleting whole items alone does not trigger this removal, and OpenAI does not say whether GPT-6.2
   carries reasoning from earlier turns. We have not measured how often it happens on our GPT route
   ([Choosing a mode](docs/modes.md#modes)). `compact` ([described above](#work-then-manage-then-work))
-  is designed to compensate for that loss,
-  though it does not restore the dropped reasoning, and ICM's built-in choice selects it for these
-  models. If Anthropic or OpenAI removes or fixes this behavior, we will revisit that choice, with the
-  aim of moving those models back to `optimize`. Sean holds that the binding puts the models that have
-  it at a disadvantage under ICM relative to other models: he expects models without it, such as
-  open-weight models served without one, to attain greater performance gains from ICM in
-  `optimize`, relative to compaction, than models with the binding attain in `compact`. That is his
-  expectation; it has not yet been quantitatively measured.
+  is designed to compensate for that loss, though it does not restore the dropped reasoning. On the
+  covered routes described above, ICM selects it by default when no mode is set or `auto` wins, with
+  stored notice delivery. If Anthropic or OpenAI removes or fixes this behavior, we will revisit that
+  choice, with the aim of moving those models back to `optimize`. Sean expects models served without
+  prefix-bound reasoning, such as open-weight models on routes without it, to gain more from ICM,
+  relative to compaction, in `optimize` than models with prefix-bound reasoning gain in `compact`. In
+  his view, an agent in `optimize` can fit its context entirely to the task, while an agent in
+  `compact` trades some of that optimization to protect its reasoning: where compressing an earlier
+  range would invalidate reasoning carried forward after it, the agent weighs compressing that later
+  range too, or carrying forward in writing the understanding it needs. That is his expectation; it
+  has not yet been quantitatively measured.
 - **Some slower requests.** In synthetic measurements, ICM's own work took far less time than ICM
   2.x's did on OpenCode v1 on an ordinary request, but more on the request after a staged queue is
   applied and on requests where overflow protection acted. Preparing the first request after a restart
