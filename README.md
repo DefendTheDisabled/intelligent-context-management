@@ -172,7 +172,7 @@ rules.
   remove a compressed block outright. Genuine noise can go straight here.
 
 The agent's deliberate edits change only the items it names, each only as far as its operation
-allows; everything else stays as it was, apart from a short placeholder a fully applied `compress` or
+allows; everything else stays as it was, apart from the shorter form an applied `compress` or
 `extract-distill` call can show for text that now lives in its result. ICM changes the *managed
 context*, what the model receives, not the session history, which stays raw in OpenCode's storage. ICM
 makes no content judgments of its own: it does not deduplicate, purge errors or prune on a schedule.

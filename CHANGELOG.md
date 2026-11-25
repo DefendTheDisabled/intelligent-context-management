@@ -8,7 +8,36 @@ development session.
 
 ---
 
-## [3.1.0-trial.1] — trial build, not released
+## [3.1.0-trial.2] - trial build, not released
+
+A second display for earlier applied `compress` calls (CP-ctx-090), replacing 3.1.0-trial.1's, built for our own
+use. Agents copied each earlier display into new calls; this one leaves nothing in the call to copy. It changes
+three texts agents read: the system prompt's sentence about applied calls, and the refusals for a `compress` call
+missing `content` or `content.summary`. Other templates, the offered tool schemas and the other refusals are
+unchanged from 3.1.0-trial.1's. `icm-cmd version` reports 3.1.0-trial.2.
+
+- **An applied compress call shows `{}` and a note.** A qualifying `compress` call shows its arguments as `{}`,
+  and its result, in place of `Queued compress …`, as a note from ICM naming the block it was applied as, with
+  its topic and range: `ICM · Applied as block b7. This call's summary became that block; ICM omits its
+  arguments here (topic "…", range msg0012 to msg0040).` While staged, a call shows its real arguments.
+- **Only after a deliberate application.** A call takes this form once `execute-management` has applied it, or
+  has applied later work in the same session. A call that overflow protection applied keeps its full form until
+  then.
+- **One owner per call.** Pruning or distilling the note's result returns the call to its full arguments beside
+  that new result; ICM's display records for the call are retired in the same commit, so turning the feature off
+  later cannot undo the agent's edit.
+- **Overflow protection never withholds a `compress` call's result.**
+- **The note is refused as a summary or distillation**, as the earlier placeholder forms are; a note quoted
+  inside a longer synthesis is accepted.
+- **Extract-distill is unchanged**: an applied target still shows the placeholder sentence.
+- **A one-time prefix change per session.** After the update each session's earlier qualifying calls are
+  rewritten once, from its first such call on, at the first plan the reconciler can complete; the restart's new
+  system text has already changed the request's start.
+- **Recovery is forward.** Packets before this one cannot read a result record this one writes, even a retired
+  one. To recover from a problem with the new form, set `tools.settings.appliedCallPlaceholders: false` on this
+  packet and stay on it. Run an older packet only for fresh sessions or sessions that never held such a record.
+
+## [3.1.0-trial.1] - trial build, not released
 
 A display change for earlier applied `compress` calls (CP-ctx-088), built for a field trial in our own use. The
 templates of ICM's prompts, tool descriptions and schemas, notices, injected text and refusals are unchanged from
