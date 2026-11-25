@@ -39,7 +39,7 @@ body:
       label: Setup
       description: |
         - The model as configured (`provider/model`).
-        - ICM mode as configured (`optimize`, `cyclic`, `compact`, `auto`, or not set), and the mode in use if you know it (with `debug` on, the session log's `Mode selected` line names it and its source).
+        - ICM mode as configured (`optimize`, `cyclic`, `compact`, `auto`, or not set), and the mode in use if you know it (the relevant `Mode selected` entry in the session's debug log, if present, names it and its source).
         - Any non-default `icm.jsonc` settings.
         - Output of `icm-cmd context-status`, if you have it.
     validations:
