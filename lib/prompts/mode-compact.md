@@ -1,4 +1,4 @@
-<!-- Edited by: Partner-Opus 2026-11-25T03:10-06:00 — CP-ctx-091: prepare the whole context; the plan is ready when the context it would leave passes the convergence test -->
+<!-- Edited by: Partner-Opus 2026-11-25T03:41-06:00 — CP-ctx-091: prepare the whole context; the staged result's review checks that the context it would leave passes the convergence test -->
 **Respect phase boundaries.** Apply **Phase Discipline**.
 
 This mode uses periodic **assessment** checkpoints. Between them, focus on the task: context accumulation supplies the working material from which insight emerges.
@@ -15,4 +15,4 @@ Use separate summaries where distinct lines of work need them. Coverage of the u
 
 Your reasoning may not carry through management, even beside content you retain — including what you conclude while assessing and planning now. Prepare the next stage to work from what you retain, what you summarize and, where they leave a gap, `continuity`. Choose edits for the context they leave, not to keep earlier reasoning in place.
 
-Plan the renewed context and stage its operations. Your plan is ready to execute when the context it would leave passes the convergence test; review the combined result before applying the queue with `execute-management`. If capacity still binds afterwards, assess the resulting context for the next batch.
+Plan the renewed context and stage its operations. Before applying the queue with `execute-management`, review the combined result: the plan is ready when the context it would leave passes the convergence test. If capacity still binds afterwards, assess the resulting context for the next batch.

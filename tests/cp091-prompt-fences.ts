@@ -49,7 +49,7 @@ export const CP091_SOURCE_PAIRS = [
         current:
             "Plan the renewed context, stage its operations, and review the combined result before applying the queue with `execute-management`. If capacity still binds afterwards, assess the resulting context for the next batch.",
         proposed:
-            "Plan the renewed context and stage its operations. Your plan is ready to execute when the context it would leave passes the convergence test; review the combined result before applying the queue with `execute-management`. If capacity still binds afterwards, assess the resulting context for the next batch.",
+            "Plan the renewed context and stage its operations. Before applying the queue with `execute-management`, review the combined result: the plan is ready when the context it would leave passes the convergence test. If capacity still binds afterwards, assess the resulting context for the next batch.",
     },
     {
         section: "3.5",
@@ -73,7 +73,7 @@ export const CP091_SOURCE_PAIRS = [
         current:
             "In sessions that have been through prior management cycles, context is already substantially refined. Expect fewer easy calls. If remaining items are predominantly active work and refined signal, management is complete — even at higher utilization.",
         proposed:
-            "In sessions that have been through prior management cycles, much of your context may already be refined, and fewer calls may be easy. When what remains is active work and refined signal that still serves, management is complete — even at higher utilization.",
+            "In sessions that have been through prior management cycles, much of your context may already be refined, and fewer calls may be easy. When what remains still serves the work ahead, management is complete — even at higher utilization.",
     },
     {
         section: "3.7",

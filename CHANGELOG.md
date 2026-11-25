@@ -58,10 +58,9 @@ mechanism, threshold, interval or tool changes.
   sentence optimize and cyclic carried since CP-ctx-070. Compact's `init-management` line now leads with its
   condition: an assessment of the whole context concluding that preparation would serve the work ahead.
 - **Compact's plan has an end.** Compact and optimize prepare the "whole context" (was "whole working model"),
-  and compact's plan is ready to execute when the context it would leave passes the convergence test, as
-  optimize's was, stated before the apply step. Optimize's "warranted small pass" is now "warranted pass"; cyclic
-  ends management when what remains is active work and refined signal that still serves, not when most of it is
-  refined.
+  and compact's review of the staged result checks that the context it would leave passes the convergence test,
+  as optimize's plan does. Optimize's "warranted small pass" is now "warranted pass"; cyclic ends management when
+  what remains still serves the work ahead, not when most of it is refined.
 - **The system prompt changes in every mode**, so a running session's first request after the update can lose
   its warm cache and earlier reasoning, as with any system-prompt change. Only notices written after the update
   carry the new notice wording.
