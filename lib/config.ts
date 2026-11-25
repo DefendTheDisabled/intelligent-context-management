@@ -170,7 +170,7 @@ export interface ContextAwarenessConfig {
     sunsetSteps: number
     /** Step-based recency protection. 0 = disabled, >0 = steps before eligible for management. */
     stepProtection: number
-    modeAutoThreshold: number // models >= this context limit get mode-optimize
+    modeAutoThreshold: number // under auto, models >= this context limit get optimize, others cyclic; built-in compact routes excepted (CP-ctx-089)
     modelModes: Record<string, string> // per-model mode overrides
     agentModes: Record<string, string> // per-agent mode overrides
     agentOverrides: AgentContextAwarenessOverrides
