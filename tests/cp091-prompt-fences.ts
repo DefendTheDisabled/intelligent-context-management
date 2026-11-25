@@ -1,3 +1,5 @@
+import { beforeCp090r8 } from "./cp090-r8-prompt-fences.js"
+
 /**
  * CP-ctx-091: the exact CURRENT/PROPOSED pairs of the CP's §3 fences, generated from the CP itself
  * (scratch make-fences.mjs), and their inverse for the historical prompt contracts.
@@ -133,10 +135,11 @@ export const CP091_PROVENANCE =
 /**
  * Exact inverse on a source (LF), a system or mode render, or a rendered directive; anything else is
  * left as it is. A compact render gets back compact's own cost-beat sentence; optimize and cyclic
- * renders already carried the one-plan sentence. Provenance lines are the callers'.
+ * renders already carried the one-plan sentence. Provenance lines are the callers'. CP-ctx-090 Revision 8's
+ * later layer is inverted first.
  */
 export function beforeCp091(input: string): string {
-    let text = input
+    let text = beforeCp090r8(input)
     // system.md's pairs restore conditional tags, so they apply only to a source; a render has no mode tags.
     const source = /<mode-(compact|standard)>/.test(input)
     for (const pair of CP091_SOURCE_PAIRS)

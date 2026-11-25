@@ -47,9 +47,9 @@ built.
 **Applied calls can show a shorter form.** Once a staged `compress` or `extract-distill` is applied, its
 summary or distillation is carried by its product (the block, or the distilled target), so the old tool
 call need not carry a second copy. A qualifying applied `compress` call shows its arguments as `{}`, and
-its result as a note from ICM recording the block it became, for example `ICM · Applied as block b7. This call's summary became that block; ICM
-omits its arguments here (topic "auth findings", range msg0012 to msg0040).` The note records which
-block the call became; it does not say the block still exists, since later management can replace it.
+its result as a note from ICM recording the block its summary became, for example `ICM · This call's summary became
+block b7, after which ICM pruned this call's arguments (topic "auth findings", range msg0012 to msg0040).` The note
+records which block the summary became; it does not say the block still exists, since later management can replace it.
 A `compress` call takes this form once `execute-management` has applied it, or has applied later
 management in the same session; one that overflow protection applied keeps its full form until then. While a call is
 staged it shows its real arguments and its `Queued …` result. An applied `extract-distill` target
@@ -60,7 +60,7 @@ Rejected, cleared and partly applied calls stay whole. An applied `compress` cal
 pruned or distilled shows its full arguments beside that new result; an applied `extract-distill` call
 keeps its placeholder when its result is pruned. A new `compress` call missing `content` or
 `content.summary` is refused with a message saying what the field holds and, while this display is on,
-that an applied call's display can omit its arguments and a new call carries its own. OpenCode's storage keeps every input and result unchanged, and undoing the application
+that ICM can prune an applied call's arguments from its display and a new call carries its own. OpenCode's storage keeps every input and result unchanged, and undoing the application
 restores the full text.
 `tools.settings.appliedCallPlaceholders: false` turns this off; ICM reads it when it activates for a
 project, so a project already active keeps its value until it is rebuilt. `opencode reload` rebuilds

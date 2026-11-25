@@ -3312,7 +3312,7 @@ async function releaseHeadScenario(omitAuthor: boolean, ctx: TestContext, option
         assert.ok(head?.record?.kind === "replace" && head.record.field === "tool.input")
         // CP-ctx-090: A's compress call carries its pair, the result note beside the input `{}`, installed in the same commit.
         const noteHead = apHeads.find((record) => record.record?.kind === "replace" && record.record.field === "tool.output")!
-        assert.ok(noteHead && noteHead.createdSeq === head.createdSeq && /^ICM · Applied as block b1\. /.test(String((noteHead.record as any).value)))
+        assert.ok(noteHead && noteHead.createdSeq === head.createdSeq && /^ICM · This call's summary became block b1, after which ICM pruned /.test(String((noteHead.record as any).value)))
         const r = head.createdSeq, original = applied.commits.find((commit) => commit.revision === r)!
         assert.ok(reading.revision! < r); assert.equal(original.deltaStale, false)
         const price = decodeAccountingDelta(original.delta, counter.kind)!

@@ -4,6 +4,7 @@
  * from the CP itself (tests/cp091-prompt-fences.ts); the runtime directives are pinned in
  * cp065-modes (entry) and cache-injection-gating (checkpoint) against the same constants.
  */
+import { beforeCp090r8, CP090_R8_PROVENANCE } from "./cp090-r8-prompt-fences.js"
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
@@ -183,7 +184,8 @@ describe("CP-ctx-091 - the approved C1-C7 texts ship exactly, and nothing else m
                 expected = expected.replace(pair.current, () => pair.proposed)
             }
             const actual = isPrompt(rel) ? payload(read(rel)) : read(rel)
-            assert.equal(actual, expected, `${rel}: only the approved texts differ from the base`)
+            // CP-ctx-090 Revision 8 (system.md's applied-call clause) landed after this CP; its exact inverse comes first.
+            assert.equal(beforeCp090r8(actual), expected, `${rel}: only the approved texts differ from the base`)
             assert.equal(beforeCp091(actual), base, `${rel}: beforeCp091 restores the base`)
         }
     })
@@ -191,7 +193,8 @@ describe("CP-ctx-091 - the approved C1-C7 texts ship exactly, and nothing else m
     it("each edited prompt source carries CP-ctx-091's provenance line only, and its payload is the generated constant", () => {
         for (const rel of PROMPTS) {
             const source = read(rel)
-            assert.match(source.slice(0, source.indexOf("\n")), CP091_PROVENANCE, `${rel}: line 1`)
+            const latest = rel === "lib/prompts/system.md" ? CP090_R8_PROVENANCE : CP091_PROVENANCE
+            assert.match(source.slice(0, source.indexOf("\n")), latest, `${rel}: line 1`)
             assert.equal(
                 count(source, "<!--"),
                 1,

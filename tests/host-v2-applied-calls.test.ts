@@ -33,7 +33,7 @@ import { asyncRegionKey, classifyAsyncCallbacks } from "../lib/messages/async-ta
 /** CP-ctx-090: an applied compress call shows input `{}` beside a result note naming its block. */
 const assertMarker = (call: { input: any; output: string }, block = 1) => {
     assert.deepEqual(call.input, {})
-    assert.match(call.output, new RegExp(`^ICM · Applied as block b${block}\\. `))
+    assert.match(call.output, new RegExp(`^ICM · This call's summary became block b${block}, after which ICM pruned `))
 }
 import {
     recordsToolBridge,

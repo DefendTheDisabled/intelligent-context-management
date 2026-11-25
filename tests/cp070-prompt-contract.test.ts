@@ -31,6 +31,7 @@ import { MODE_COMPACT } from "../lib/prompts/_codegen/mode-compact.generated.js"
 import { ASSESSMENT_CHECKPOINT_PROTOCOL } from "../lib/prompts/_codegen/assessment-checkpoint-protocol.generated.js"
 import { beforeCp073 } from "./cp073-prompt-fences.js"
 import { beforeCp091, CP091_PROVENANCE } from "./cp091-prompt-fences.js"
+import { CP090_R8_PROVENANCE } from "./cp090-r8-prompt-fences.js"
 import {
     CP070_C1_DELETED_SENTENCE,
     CP070_C2_ADDED_SENTENCE,
@@ -154,7 +155,8 @@ describe("CP-ctx-070 — the approved C1-C3 texts ship, and compact is untouched
     it("each edited source carries its latest provenance line, and its actual payload is the generated constant", () => {
         for (const rel of EDITED) {
             const source = read(rel)
-            assert.match(source.slice(0, source.indexOf("\n")), CP091_PROVENANCE, `${rel}: line 1 (CP-ctx-091's, latest-only)`)
+            const latest = rel === "lib/prompts/system.md" ? CP090_R8_PROVENANCE : CP091_PROVENANCE
+            assert.match(source.slice(0, source.indexOf("\n")), latest, `${rel}: line 1 (latest-only)`)
             assert.equal(count(source, "<!--"), 1, `${rel}: one comment only - latest-only provenance`)
         }
         for (const rel of [...EDITED, ...UNCHANGED]) {

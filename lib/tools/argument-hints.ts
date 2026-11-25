@@ -12,7 +12,7 @@
  * an agent modelling an applied call's `{}` display lacks: that display is ICM's, and a new call
  * supplies its own arguments. Extract-distill keeps its arguments on display in this cut, so it has no hint.
  */
-const DISPLAY_FACT = "An applied call's display can omit its arguments; a new call carries its own."
+const DISPLAY_FACT = "ICM can prune an applied call's arguments from its display; a new call carries its own."
 const CONTENT = "Invalid input: expected object, received undefined. `content` holds the range (startId, endId) and its synthesis (summary)."
 const SUMMARY = "Invalid input: expected string, received undefined. `summary` holds this range's synthesis."
 

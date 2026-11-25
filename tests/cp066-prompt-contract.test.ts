@@ -31,6 +31,7 @@ import { beforeCp065 } from "./cp065-prompt-fences.js"
 import { CP066_FENCES, cp066Fence } from "./cp066-prompt-fences.js"
 import { CP067_FENCES, CP067_B2_LEGEND } from "./cp067-prompt-fences.js"
 import { beforeCp091, CP091_PROVENANCE } from "./cp091-prompt-fences.js"
+import { CP090_R8_PROVENANCE } from "./cp090-r8-prompt-fences.js"
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..")
 /** The CP's source basis: its anchors and CURRENT texts were verified here. */
@@ -73,8 +74,8 @@ function payloadOf(rel: string): string {
     if (LATEST_091.has(rel)) {
         assert.match(
             source.slice(0, eol),
-            CP091_PROVENANCE,
-            `${rel}: line 1 is its latest CP-ctx-091 provenance`,
+            rel === "lib/prompts/system.md" ? CP090_R8_PROVENANCE : CP091_PROVENANCE,
+            `${rel}: line 1 is its latest provenance (CP-ctx-090 Revision 8 for system.md, else CP-ctx-091)`,
         )
     } else {
         assert.match(

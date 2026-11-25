@@ -4,7 +4,7 @@ import { formatBlockRef, parseBlockRef, parseBoundaryId } from "../boundary-refs
  * CP-ctx-090 C2 — the note ICM 3.x shows as the result of a deliberately applied `compress` call,
  * whose displayed arguments become `{}`.
  *
- * The note is historical attribution: it names the block the call was applied as and restates the
+ * The note is historical attribution: it names the block the call's summary became and restates the
  * call's own arguments, so a later carry, replacement or prune of that block leaves it true. Its
  * variable parts are encoded so they stay inert data: the topic is cut, JSON-quoted and has `<`/`>`
  * escaped; endpoints and refs must be canonical, or there is no note and the call keeps its display.
@@ -51,7 +51,9 @@ const list = (values: unknown, canonical: (value: unknown) => string | undefined
     return out
 }
 
-/** The note for a compress call's stored input applied as block `blockId`; undefined when any part cannot be encoded. */
+/** The note for a compress call's stored input whose summary became block `blockId`; undefined when any part cannot be
+ * encoded. CP-ctx-090 Revision 8 (Sean's wording review): it leads with what became of the summary, then says ICM pruned
+ * the call's arguments, so the `{}` above it is not read as the call that was applied. */
 export function appliedCompressNote(
     input: unknown,
     blockId: number,
@@ -69,7 +71,7 @@ export function appliedCompressNote(
     const range = start === end ? start : `${start} to ${end}`
     const refs = (preserve.length ? `, preserve ${preserve.join(", ")}` : "") +
         (replace.length ? `, replace ${replace.join(", ")}` : "")
-    const body = `Applied as block b${blockId}. This call's summary became that block; ICM omits its arguments here (topic ${topic}, range ${range}${refs}).`
+    const body = `This call's summary became block b${blockId}, after which ICM pruned this call's arguments (topic ${topic}, range ${range}${refs}).`
     const note = variant === "label" ? APPLIED_NOTE_LABEL + body : `<system-reminder>${body}</system-reminder>`
     // One contract with the copy guard (code review M07): ICM shows only a note the guard refuses as a summary, so a
     // call whose note would exceed the recognizer's bounds (more than 64 refs in a list, or 6,000 characters) keeps
@@ -82,7 +84,7 @@ export function appliedCompressNote(
 // to a call's last text item. Each slot is bounded, so it cannot consume real prose around a note.
 const NOTE_TOPIC = String.raw`"(?:[^"\\\n]|\\.){1,700}"`
 const NOTE_REF = String.raw`(?:msg\d+(?:-[a-z0-9_]+)?|b\d+)`
-const NOTE_BODY = String.raw`applied as block b\d+\. this call's summary became that block; icm omits its arguments here \(topic ${NOTE_TOPIC}, range ${NOTE_REF}(?: to ${NOTE_REF})?(?:, preserve ${NOTE_REF}(?:, ${NOTE_REF}){0,63})?(?:, replace ${NOTE_REF}(?:, ${NOTE_REF}){0,63})?\)\.`
+const NOTE_BODY = String.raw`this call's summary became block b\d+, after which icm pruned this call's arguments \(topic ${NOTE_TOPIC}, range ${NOTE_REF}(?: to ${NOTE_REF})?(?:, preserve ${NOTE_REF}(?:, ${NOTE_REF}){0,63})?(?:, replace ${NOTE_REF}(?:, ${NOTE_REF}){0,63})?\)\.`
 const NOTE_FORMS = new RegExp(
     String.raw`^(?:(?:icm · )?${NOTE_BODY}|<system-reminder> ?${NOTE_BODY} ?</system-reminder>)$`,
     "i",

@@ -35,7 +35,7 @@ const OLD = appliedSummaryPlaceholder(1)
 /** CP-ctx-088's form, as it appears in a serialized record value. */
 const C1 = `"applied_as":"b1"`
 /** CP-ctx-090's result note for this session's one block (its fixed start). */
-const NOTE = "ICM · Applied as block b1. This call's summary became that block;"
+const NOTE = "ICM · This call's summary became block b1, after which ICM pruned this call's arguments"
 const RACE = "ICM applied-call CAS race"
 const FAILED = "ICM applied-call preparation failed; peer work continues"
 const SEED_ARGS = { topic: "primary evidence", content: { startId: "msg0001", endId: "msg0001",
@@ -295,7 +295,7 @@ test("AC-6 an imported v1 session holds no applied-call input and reconciles wit
     const records: any[] = r.batch.records ?? []
     assert.ok(records.length > 0, "the import wrote its records")
     assert.equal(records.filter((record) => record.meta?.kind === "applied-call").length, 0, "the importer compiles no applied-call input")
-    assert.ok(![OLD_077, OLD, C1, "ICM · Applied as block", "[Applied to this target; distillation text omitted]"].some((form) => JSON.stringify(records).includes(form)),
+    assert.ok(![OLD_077, OLD, C1, "ICM · This call's summary became block", "[Applied to this target; distillation text omitted]"].some((form) => JSON.stringify(records).includes(form)),
         "no stored applied-call form of any generation")
     const g = await createA3Fixture({ sessionID: source.session.id as any, snapshot: structuredClone(r.fake.drive.snapshot()), change })
     const io = { bodyViews: 0, unbounded: 0 }
@@ -319,7 +319,7 @@ test("AC-6 an imported v1 session holds no applied-call input and reconciles wit
         const outputs = (await field(g, "tool.output")).map((entry: any) => entry.record.value)
         assert.deepEqual(inputs, [{}])
         assert.equal(outputs.length, 1)
-        const named = /^ICM · Applied as block (b\d+)\. /.exec(outputs[0])?.[1]
+        const named = /^ICM · This call's summary became block (b\d+), after which ICM pruned /.exec(outputs[0])?.[1]
         // The note names a block the session actually holds (code review S1: the value, not only its slot).
         const blocks = (await g.core.domain.view(g.sid, { presented: false, boundary: "latest" })).records
             .filter((entry: any) => entry.kind === "carrier" && !entry.retired).map((entry: any) => `b${entry.meta.blockId}`)
@@ -418,7 +418,7 @@ async function undoScene() {
 const rawStage = async (s: Awaited<ReturnType<typeof undoScene>>) => {
     const shown = await s.stage()
     assert.ok(shown.includes(AP_SUMMARY.trim().slice(0, 60)), "the staging input is presented raw")
-    assert.ok(!shown.includes("placeholder stub") && !shown.includes(`"applied_as"`) && !shown.includes("ICM · Applied as block"),
+    assert.ok(!shown.includes("placeholder stub") && !shown.includes(`"applied_as"`) && !shown.includes("ICM · This call's summary became block"),
         "no placeholder or note over an undone application")
 }
 
@@ -465,7 +465,7 @@ test("AC-9c a plan invalidated while it reads its head is not written; the next 
         const after = await s.heads()
         assert.equal(after.length, 2, "planned again and landed, the input and result together")
         assert.deepEqual(after.map((entry: any) => entry.record.field).sort(), ["tool.input", "tool.output"])
-        assert.ok(after.some((entry: any) => /^ICM · Applied as block b\d+\. /.test(String(entry.record.value))))
+        assert.ok(after.some((entry: any) => /^ICM · This call's summary became block b\d+, after which ICM pruned /.test(String(entry.record.value))))
         assert.equal(races(s.g), 0); assert.equal(failed(s.g), 0)
     } finally { s.release(); await s.g.close() }
 })

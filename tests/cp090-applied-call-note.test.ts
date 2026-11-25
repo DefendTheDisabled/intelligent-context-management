@@ -13,11 +13,12 @@ import {
     presentAppliedCompress,
 } from "../lib/host/v2/applied-call-display"
 import { beforeCp090, CP090_CLAUSE, CP090_RENDERS } from "./cp090-prompt-fences"
+import { CP090_R8_CLAUSE, CP090_R8_RENDERS } from "./cp090-r8-prompt-fences"
 
 const SUMMARY = "The evidence establishes the retry path and its two failure modes. ".repeat(6)
 const INPUT = { topic: "findings", content: { startId: "msg0002", endId: "msg0009", summary: SUMMARY } }
 const QUEUED = "Queued compress for message range msg0002 to msg0009: 8 message(s) planned for summary replacement."
-const NOTE = "ICM · Applied as block b3. This call's summary became that block; ICM omits its arguments here (topic \"findings\", range msg0002 to msg0009)."
+const NOTE = "ICM · This call's summary became block b3, after which ICM pruned this call's arguments (topic \"findings\", range msg0002 to msg0009)."
 const chars = { kind: "chars", count: (t: string) => t.length, countBatch: (ts: string[]) => ts.reduce((n, t) => n + t.length, 0) }
 const failing = { kind: "failing", count: (): number => { throw new Error("counter down") }, countBatch: (): number => { throw new Error("counter down") } }
 const entry = (block?: number) => ({ compressBlockId: block, distillRevisionCount: 0, distillProducts: [] as string[] })
@@ -32,13 +33,13 @@ describe("CP-ctx-090 C2 note encoder", () => {
     it("writes the exact note for a range, and one ref when the endpoints are equal", () => {
         assert.equal(appliedCompressNote(INPUT, 3), NOTE)
         assert.equal(appliedCompressNote({ ...INPUT, content: { ...INPUT.content, endId: "msg0002" } }, 3),
-            "ICM · Applied as block b3. This call's summary became that block; ICM omits its arguments here (topic \"findings\", range msg0002).")
+            "ICM · This call's summary became block b3, after which ICM pruned this call's arguments (topic \"findings\", range msg0002).")
     })
     it("adds canonical preserve and replace refs; block endpoints are canonical too", () => {
         const input = { topic: "t", content: { startId: "b2", endId: "msg0009", summary: "s" },
             preserve: [" msg0004-01NFqK ", "msg0042-task_result"], replace: ["B2", " b5 "] }
         assert.equal(appliedCompressNote(input, 7),
-            "ICM · Applied as block b7. This call's summary became that block; ICM omits its arguments here (topic \"t\", range b2 to msg0009, preserve msg0004-01NFqK, msg0042-task_result, replace b2, b5).")
+            "ICM · This call's summary became block b7, after which ICM pruned this call's arguments (topic \"t\", range b2 to msg0009, preserve msg0004-01NFqK, msg0042-task_result, replace b2, b5).")
     })
     it("renders the replay-only system-reminder variant around the same body", () => {
         assert.equal(appliedCompressNote(INPUT, 3, "system-reminder"), `<system-reminder>${NOTE.slice("ICM · ".length)}</system-reminder>`)
@@ -90,7 +91,7 @@ describe("CP-ctx-090 C7 / T-12 the copy guard refuses the note's own form", () =
         `${NOTE} The retry path also has a third failure mode under load.`,
         `${NOTE} Between them: the findings changed. ${NOTE}`,
         "The tests pass.",
-        "ICM · Applied as block b3.",
+        "ICM · This call's summary became block b3.",
         NOTE.replace('(topic "findings"', "(topic findings"),
     ]
     for (const value of accepted)
@@ -304,12 +305,19 @@ describe("CP-ctx-090 re-review R3-M1: one test of what a record proves", () => {
 })
 describe("CP-ctx-090 C3 system-prompt fence", () => {
     const source = readFileSync(new URL("../lib/prompts/system.md", import.meta.url), "utf8").replace(/\r\n/g, "\n")
-    it("system.md carries the proposed clause exactly once and not the current one", () => {
-        assert.equal(source.split(CP090_CLAUSE.proposed).length, 2)
+    it("system.md carries Revision 8's clause exactly once, and neither the Revision 2-7 clause nor the one before", () => {
+        assert.equal(source.split(CP090_R8_CLAUSE.proposed).length, 2)
+        assert.equal(source.includes(CP090_CLAUSE.proposed), false)
         assert.equal(source.includes(CP090_CLAUSE.current), false)
         assert.equal(beforeCp090(source).split(CP090_CLAUSE.current).length, 2)
     })
     it("the inverse is exact: a confusable clause or render is left as it is", () => {
+        for (const render of CP090_R8_RENDERS) {
+            const r7 = CP090_RENDERS.find((candidate) => candidate.proposed === render.current)!
+            assert.equal(beforeCp090(`x${render.proposed}y`), `x${r7.current}y`, "Revision 8 inverts through Revision 7 to the text before")
+            const confusable = render.proposed.replace("arguments pruned", "arguments trimmed")
+            assert.equal(beforeCp090(confusable), confusable)
+        }
         for (const render of CP090_RENDERS) {
             assert.equal(beforeCp090(`x${render.proposed}y`), `x${render.current}y`)
             const confusable = render.proposed.replace("A new call", "Each new call")

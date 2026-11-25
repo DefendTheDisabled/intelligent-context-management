@@ -52,6 +52,7 @@ import { admitsGenerator, G01_CURRENT, G01_PROPOSED } from "./generator-pin.mjs"
 import { CP066_FENCES, cp066Fence } from "./cp066-prompt-fences.js"
 import { CP067_FENCES, CP067_B2_LEGEND, cp067Fence } from "./cp067-prompt-fences.js"
 import { beforeCp091, CP091_PROVENANCE } from "./cp091-prompt-fences.js"
+import { CP090_R8_PROVENANCE } from "./cp090-r8-prompt-fences.js"
 import { createSessionState } from "../lib/state/state.js"
 import { formatContextFigure, formatTokenCount } from "../lib/messages/inject.js"
 import { formatTopologyTokens } from "../lib/messages/topology-surface.js"
@@ -306,7 +307,9 @@ const loadPrompt = (name: string): string => loadCurrentPrompt(name)
 function payloadOf(rel: string): string {
     const source = read(rel)
     const eol = source.indexOf("\n")
-    const pattern = LATEST_091.has(rel)
+    const pattern = rel === "lib/prompts/system.md"
+        ? CP090_R8_PROVENANCE
+        : LATEST_091.has(rel)
         ? CP091_PROVENANCE
         : LATEST_070.has(rel)
         ? PROVENANCE_070
@@ -317,7 +320,9 @@ function payloadOf(rel: string): string {
           : LATEST_066.has(rel)
             ? PROVENANCE_066
             : PROVENANCE
-    const latest = LATEST_091.has(rel)
+    const latest = rel === "lib/prompts/system.md"
+        ? "CP-ctx-090 Revision 8"
+        : LATEST_091.has(rel)
         ? "CP-ctx-091"
         : LATEST_070.has(rel)
         ? "CP-ctx-070"

@@ -8,6 +8,48 @@ development session.
 
 ---
 
+## [3.1.0-trial.3] - trial build, not released
+
+The candidate for testing CP-ctx-090's display with its own prompts steering it, built for our own use. It rewords
+3.1.0-trial.2's note and the two texts that describe it after Sean's review, and adds CP-ctx-091's whole-context
+planning text. Mechanisms, thresholds, tool schemas and other refusals are unchanged from 3.1.0-trial.2.
+`icm-cmd version` reports 3.1.0-trial.3.
+
+- **The note leads with what became of the summary.** An applied `compress` call's result now reads, for example,
+  `ICM · This call's summary became block b7, after which ICM pruned this call's arguments (topic "…", range
+  msg0012 to msg0040).` In 3.1.0-trial.2 it opened `ICM · Applied as block b7.`, which put the claim that the call
+  was applied directly beside the `{}` it shows.
+- **The prompt and the refusals say "pruned" too.** The system prompt's sentence about applied calls now says an
+  applied compress call can show "with its arguments pruned and a result recording its block"; the refusals for a
+  `compress` call missing `content` or `content.summary` end "ICM can prune an applied call's arguments from its
+  display; a new call carries its own." while the display is on.
+- **The copy guard refuses the new wording.** A summary or distillation that is the note's exact form, in either
+  variant and with or without a trailing message label, is refused; 3.1.0-trial.2's wording, which no deployed build
+  showed, is no longer a refused form.
+
+### Whole-context planning (CP-ctx-091)
+
+Also in this build: the text agents read when they open and plan a management phase asks them to plan from
+their whole context, not only the work finished since their last pass. It changes text in every mode; no
+mechanism, threshold, interval or tool changes.
+
+- **Plan from the whole context.** The system prompt's *Plan* paragraph says that whatever prompted management -
+  a finished stretch of work, a checkpoint or capacity pressure - the plan comes from the whole context, earlier
+  summaries and older finished material included, each part judged by its current fitness; keeping what still
+  serves is a sound result. The management-entry notice names the same span; the checkpoint notice asks about
+  the whole context.
+- **Every application is priced.** The cost paragraph says an application can make the next request reprocess
+  the whole conversation however small its changes are, and every mode, compact included, now reads the one-plan
+  sentence optimize and cyclic carried since CP-ctx-070. Compact's `init-management` line now leads with its
+  condition: an assessment of the whole context concluding that preparation would serve the work ahead.
+- **Compact's plan has an end.** Compact and optimize prepare the "whole context" (was "whole working model"),
+  and compact's review of the staged result checks that the context it would leave passes the convergence test,
+  as optimize's plan does. Optimize's "warranted small pass" is now "warranted pass"; cyclic ends management when
+  what remains still serves the work ahead, not when most of it is refined.
+- **The system prompt changes in every mode**, so a running session's first request after the update can lose
+  its warm cache and earlier reasoning, as with any system-prompt change. Only notices written after the update
+  carry the new notice wording.
+
 ## [3.1.0-trial.2] - trial build, not released
 
 A second display for earlier applied `compress` calls (CP-ctx-090), replacing 3.1.0-trial.1's, built for our own
@@ -41,29 +83,6 @@ or rule still wins. `icm-cmd version` reports 3.1.0-trial.2.
 - **Recovery is forward.** Packets before this one cannot read a result record this one writes, even a retired
   one. To recover from a problem with the new form, set `tools.settings.appliedCallPlaceholders: false` on this
   packet and stay on it. Run an older packet only for fresh sessions or sessions that never held such a record.
-
-### Whole-context planning (CP-ctx-091)
-
-Also in this build: the text agents read when they open and plan a management phase asks them to plan from
-their whole context, not only the work finished since their last pass. It changes text in every mode; no
-mechanism, threshold, interval or tool changes.
-
-- **Plan from the whole context.** The system prompt's *Plan* paragraph says that whatever prompted management -
-  a finished stretch of work, a checkpoint or capacity pressure - the plan comes from the whole context, earlier
-  summaries and older finished material included, each part judged by its current fitness; keeping what still
-  serves is a sound result. The management-entry notice names the same span; the checkpoint notice asks about
-  the whole context.
-- **Every application is priced.** The cost paragraph says an application can make the next request reprocess
-  the whole conversation however small its changes are, and every mode, compact included, now reads the one-plan
-  sentence optimize and cyclic carried since CP-ctx-070. Compact's `init-management` line now leads with its
-  condition: an assessment of the whole context concluding that preparation would serve the work ahead.
-- **Compact's plan has an end.** Compact and optimize prepare the "whole context" (was "whole working model"),
-  and compact's review of the staged result checks that the context it would leave passes the convergence test,
-  as optimize's plan does. Optimize's "warranted small pass" is now "warranted pass"; cyclic ends management when
-  what remains still serves the work ahead, not when most of it is refined.
-- **The system prompt changes in every mode**, so a running session's first request after the update can lose
-  its warm cache and earlier reasoning, as with any system-prompt change. Only notices written after the update
-  carry the new notice wording.
 
 ## [3.1.0-trial.1] - trial build, not released
 

@@ -76,8 +76,8 @@ describe("CP-ctx-090 C6 — missing-argument hints", () => {
     })
 
     it("T-9h the exact shipped hints (CP §2 C6); with the display off they keep only what the field holds", async () => {
-        assert.equal(MISSING_CONTENT_HINT, "Invalid input: expected object, received undefined. `content` holds the range (startId, endId) and its synthesis (summary). An applied call's display can omit its arguments; a new call carries its own.")
-        assert.equal(MISSING_SUMMARY_HINT, "Invalid input: expected string, received undefined. `summary` holds this range's synthesis. An applied call's display can omit its arguments; a new call carries its own.")
+        assert.equal(MISSING_CONTENT_HINT, "Invalid input: expected object, received undefined. `content` holds the range (startId, endId) and its synthesis (summary). ICM can prune an applied call's arguments from its display; a new call carries its own.")
+        assert.equal(MISSING_SUMMARY_HINT, "Invalid input: expected string, received undefined. `summary` holds this range's synthesis. ICM can prune an applied call's arguments from its display; a new call carries its own.")
         const off = z.object((createCompressTool({ config: { tools: { settings: { appliedCallPlaceholders: false } } } } as any) as any).args)
         const result = await (off as any)["~standard"].validate({})
         assert.deepEqual(result.issues.map((issue: any) => issue.message), [
