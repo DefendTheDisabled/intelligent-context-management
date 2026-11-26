@@ -815,6 +815,18 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                 // widen together: a region-only call is a successful call, and leaving these keyed
                 // on `successes` alone would report it as a total failure while its record staged.
                 const anySuccess = successes.length > 0 || regionSuccesses.length > 0
+                if (!anySuccess) {
+                    // CP-ctx-087 C7: a call that stages nothing fails as an error, as prune's does
+                    // (`prune-shared.ts`, "failed for all targets"), with the text it used to return.
+                    // Thrown before the queue, plan, notification and timestamp writes below; the catch
+                    // sets the retry flag and leaves `lastManagementSucceeded` false.
+                    throw new Error(
+                        [
+                            "Extract-distill failed for all targets:",
+                            ...failures.map((f) => `Failed: ${f.message}`),
+                        ].join("\n"),
+                    )
+                }
                 if (anySuccess) {
                     state.lastManagementSucceeded = true
 
@@ -959,46 +971,38 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
 
                 state.contextAwareness.lastManagementTimestamp = Date.now()
 
-                // Build result string
-                let result: string
-                if (anySuccess) {
-                    result = `Queued extract-distill for ${successes.length + regionSuccesses.length} target(s):`
-                    for (const s of successes) {
-                        result += `\n- ${s.ref}: ~${formatTokens(s.originalTokens, false)} → ~${formatTokens(s.replacementTokens)} planned`
-                    }
-                    // The same line shape, over the COMPLETE canonical part rather than the body:
-                    // the envelope survives, so reporting the interior's before/after would show a
-                    // reduction larger than the one the queue will actually deliver (§3.5.3).
-                    for (const s of regionSuccesses) {
-                        result += `\n- ${s.ref}: ~${formatTokens(s.target.beforeTokens, false)} → ~${formatTokens(s.target.afterTokens)} planned`
-                    }
+                // Build result string. At least one target staged: a call that staged none threw above.
+                let result = `Queued extract-distill for ${successes.length + regionSuccesses.length} target(s):`
+                for (const s of successes) {
+                    result += `\n- ${s.ref}: ~${formatTokens(s.originalTokens, false)} → ~${formatTokens(s.replacementTokens)} planned`
+                }
+                // The same line shape, over the COMPLETE canonical part rather than the body:
+                // the envelope survives, so reporting the interior's before/after would show a
+                // reduction larger than the one the queue will actually deliver (§3.5.3).
+                for (const s of regionSuccesses) {
+                    result += `\n- ${s.ref}: ~${formatTokens(s.target.beforeTokens, false)} → ~${formatTokens(s.target.afterTokens)} planned`
+                }
 
-                    for (const f of failures) {
-                        result += `\nFailed: ${f.message}`
-                    }
+                for (const f of failures) {
+                    result += `\nFailed: ${f.message}`
+                }
 
-                    result += `\nPlanned reduction: ~${formatSignedTopologyTokens(totalTokensSaved)}.`
-                    result += `\n${buildQueuedProjectionLines(state, config, messages).join("\n")}`
-                    const notes = [
-                        ...formatSupersessionNotes(stagedSuperseded, refsByCallID),
-                        ...formatQueuedCompressSubsumptionNotes(
-                            state,
-                            successes,
-                            "extract-distill",
-                            regionSuccesses.map((s) => ({
-                                ref: s.ref,
-                                parentMessageId: s.target.parentMessageId,
-                            })),
-                        ),
-                    ]
-                    if (notes.length > 0) {
-                        result += `\n${notes.join("\n")}`
-                    }
-                } else {
-                    result = `Extract-distill failed for all targets:`
-                    for (const f of failures) {
-                        result += `\nFailed: ${f.message}`
-                    }
+                result += `\nPlanned reduction: ~${formatSignedTopologyTokens(totalTokensSaved)}.`
+                result += `\n${buildQueuedProjectionLines(state, config, messages).join("\n")}`
+                const notes = [
+                    ...formatSupersessionNotes(stagedSuperseded, refsByCallID),
+                    ...formatQueuedCompressSubsumptionNotes(
+                        state,
+                        successes,
+                        "extract-distill",
+                        regionSuccesses.map((s) => ({
+                            ref: s.ref,
+                            parentMessageId: s.target.parentMessageId,
+                        })),
+                    ),
+                ]
+                if (notes.length > 0) {
+                    result += `\n${notes.join("\n")}`
                 }
 
                 // Staged records are process-local; v2 saves no sidecar (CP-ctx-074 S-31).

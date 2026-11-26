@@ -1118,8 +1118,8 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             // stays countable. Without a presented view (a kernel fixture) a tool counts by its
             // message. A message an earlier block folded is counted as that block. The blocks are
             // `injected.consumedBlockIds`, carried and replaced: after `validateSummaryPlaceholders`
-            // that is exactly the range's in-range blocks. The agent-facing result below keeps
-            // counting the span until the next model-visible cut.
+            // that is exactly the range's in-range blocks. The agent-facing result below reports these
+            // same counts (CP-ctx-092).
             let presentedById: Map<string, WithParts> | undefined
             if (policyView.messages) {
                 presentedById = new Map()
@@ -1197,25 +1197,30 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             state.contextAwareness.lastManagementTimestamp = Date.now()
             state.lastManagementSucceeded = true
 
-            // 19. Return result. Report the ACTUAL removal counts (§1.3.5), not the span:
-            // messagesCompressed was endIndex−startIndex+1 (the whole range), which overstates
-            // what was removed when the range contains protected/preserved/user messages.
-            const messagesCompressed = manageableMessageIds.length
+            // 19. Return result. Report the ACTUAL removal counts (§1.3.5), not the span. The span
+            // (endIndex−startIndex+1) overstated what was removed when the range held protected,
+            // preserved or user messages; the raw removal lists still overstated it when the range
+            // held messages an earlier compression had folded, which the agent no longer sees.
+            // CP-ctx-092: the receipt's counts above, what this operation takes out of the model's
+            // view, plus the earlier blocks the summary carries or replaces.
+            const blockClause = consolidatedBlocks > 0 ? ` and ${consolidatedBlocks} earlier block(s)` : ""
             // CP-ctx-082 C1 — a normalized side reports the ref actually used and says why; an
             // unnormalized side echoes the agent's argument, so the ordinary result is unchanged.
             const normalizedStart = normalized.find((n) => n.side === "start")
             const normalizedEnd = normalized.find((n) => n.side === "end")
             const usedStart = normalizedStart?.used ?? compressArgs.content.startId
             const usedEnd = normalizedEnd?.used ?? compressArgs.content.endId
-            let compressResult = `Queued compress for message range ${usedStart} to ${usedEnd}: ${messagesCompressed} message(s) (${manageableToolIds.length} tool call(s)) planned for summary replacement.`
+            let compressResult = `Queued compress for message range ${usedStart} to ${usedEnd}: ${receiptMessageIds.length} message(s) (${receiptToolIds.length} tool call(s))${blockClause} planned for summary replacement.`
             if (normalizedStart) {
                 compressResult += ` ${normalizedStart.named} is not shown to you (such as an ICM receipt); the range starts at ${usedStart}.`
             }
             if (normalizedEnd) {
                 compressResult += ` ${normalizedEnd.named} is not shown to you (such as an ICM receipt); the range ends at ${usedEnd}.`
             }
-            if (protectedToolIds.size > 0) {
-                compressResult += ` ${protectedToolIds.size} tool output(s) preserved within range.`
+            // Preserved outputs the agent can see (CP-ctx-092): a configured hold can match an output an
+            // earlier compression already removed.
+            if (receiptPreservedCount > 0) {
+                compressResult += ` ${receiptPreservedCount} tool output(s) preserved within range.`
             }
             // CP-ctx-084 C-8: the operation's delta minus the reasoning it will not be credited where the
             // removal-credit policy holds, keeping the sibling allowance. Statistics and logs stay raw.

@@ -423,21 +423,16 @@ async function refused(
         if (expected instanceof RegExp) assert.match(message, expected)
         else expected(message)
     }
-    if (operation === "prune") {
-        await assert.rejects(
-            () => stage(h, operation, ref),
-            (error: unknown) => {
-                assert.ok(error instanceof Error)
-                check(error.message)
-                return true
-            },
-        )
-    } else {
-        // The retained distill handler returns per-target refusals; prune throws an all-failed call.
-        const result = await ok(() => stage(h, operation, ref))
-        assert.match(result, /^Extract-distill failed for all targets:/)
-        check(result)
-    }
+    // Both tools throw an all-failed call (CP-ctx-087 C7 for extract-distill).
+    await assert.rejects(
+        () => stage(h, operation, ref),
+        (error: unknown) => {
+            assert.ok(error instanceof Error)
+            if (operation === "extract-distill") assert.match(error.message, /^Extract-distill failed for all targets:/)
+            check(error.message)
+            return true
+        },
+    )
     assert.equal(h.state.lastManagementSucceeded, false)
     assert.deepEqual(h.state.stagedOps, before)
 }

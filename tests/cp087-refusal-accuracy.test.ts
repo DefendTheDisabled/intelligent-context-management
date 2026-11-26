@@ -1,5 +1,6 @@
 /**
- * CP-ctx-087 stage 1 — management refusals that state what is true.
+ * CP-ctx-087 stages 1 and 3 — management refusals that state what is true, and an extract-distill
+ * call that stages nothing recorded as an error.
  *
  * Each block pins one change's text against the evidence that licenses it, with a contrasting
  * control so a refusal cannot pass by the fixture failing for another reason:
@@ -8,6 +9,7 @@
  *   T-3  enumerate with nothing recorded: the recording condition and retry (C3)
  *   T-4  promote of a message ref with nothing to release (C4)
  *   T-6  the phase gate's single constant (C6)
+ *   T-7  an extract-distill call that stages nothing fails as an error (C7, stage 3)
  *   T-10 the step-hold texts (C10)
  *   T-11 the edited-placeholder grammar (C11)
  *   T-12 the copy refusals and the compress refusal suffix (C12, C12b)
@@ -34,7 +36,7 @@ import { createSessionState } from "../lib/state/state.js"
 import { buildObservationSpine } from "../lib/messages/observation-spine.js"
 import { censusComposition, decideObservationCounter } from "../lib/messages/context-observation.js"
 import { LEGACY_MANAGED_PROTECTION } from "./legacy-protection-fixture.js"
-import { PHASE_GATE_REFUSAL, stepHeldReject } from "../lib/tools/manage-rejects.js"
+import { identityReject, PHASE_GATE_REFUSAL, stepHeldReject } from "../lib/tools/manage-rejects.js"
 import {
     COMPRESS_PLACEHOLDER_COPY_REFUSAL,
     isAppliedCallPlaceholder,
@@ -361,6 +363,21 @@ describe("CP-ctx-087 T-6 — the phase gate states the condition", () => {
 // T-10 — the step-hold texts (C10)
 // ===========================================================================
 
+/** CP-ctx-058 L9-R's anchor shape: `lateBBB` at the current step is held; older outputs are not (hold 1). */
+function held() {
+    const f = productionFixture()
+    f.config.contextAwareness.stepProtection = 1
+    const raw = f.raw.slice()
+    const last: any = raw[raw.length - 1]
+    const rebuilt = message(last.info.id, last.info.time.created,
+        [{ id: "ss-1", type: "step-start" }, toolPart("earlyAA"), { id: "ss-2", type: "step-start" }, toolPart("lateBBB"), ...last.parts])
+    for (const key of Object.keys(last.info)) (rebuilt.info as any)[key] = last.info[key]
+    ;(rebuilt.info as any).tokens = { input: 10_000, output: 1, reasoning: 0, cache: { read: 0, write: 0 } }
+    raw[raw.length - 1] = rebuilt
+    f.raw = raw
+    return f
+}
+
 describe("CP-ctx-087 T-10 — step-hold texts say promotion does not lift the hold", () => {
     it("T-10a: the shared text exactly; `no action needed` appears nowhere in lib/", () => {
         assert.equal(
@@ -370,21 +387,6 @@ describe("CP-ctx-087 T-10 — step-hold texts say promotion does not lift the ho
         const hits = libFiles().filter((path) => /no action needed/i.test(readFileSync(path, "utf8")))
         assert.deepEqual(hits, [])
     })
-
-    /** CP-ctx-058 L9-R's anchor shape: `lateBBB` at the current step is held; older outputs are not (hold 1). */
-    function held() {
-        const f = productionFixture()
-        f.config.contextAwareness.stepProtection = 1
-        const raw = f.raw.slice()
-        const last: any = raw[raw.length - 1]
-        const rebuilt = message(last.info.id, last.info.time.created,
-            [{ id: "ss-1", type: "step-start" }, toolPart("earlyAA"), { id: "ss-2", type: "step-start" }, toolPart("lateBBB"), ...last.parts])
-        for (const key of Object.keys(last.info)) (rebuilt.info as any)[key] = last.info[key]
-        ;(rebuilt.info as any).tokens = { input: 10_000, output: 1, reasoning: 0, cache: { read: 0, write: 0 } }
-        raw[raw.length - 1] = rebuilt
-        f.raw = raw
-        return f
-    }
 
     it("T-10b: each caller reports the text in its own line form; the held ref stages nothing, valid siblings stage", async () => {
         // extract-distill: a `Failed:` line beside a staged sibling.
@@ -433,6 +435,80 @@ describe("CP-ctx-087 T-10 — step-hold texts say promotion does not lift the ho
 })
 
 // ===========================================================================
+// T-7 — an extract-distill call that stages nothing fails as an error (C7, stage 3)
+// ===========================================================================
+
+/** A nonempty queue to protect (one staged prune) and known call-state fields the refusal must leave or set. */
+async function seeded(f: Production) {
+    f.ready()
+    await f.own("body-author")
+    await createPruneTool(f.context).execute({ ids: [f.outputRef("keepAA")] } as any, f.callContext("body-author", "prune-call"))
+    assert.equal(f.state.stagedOps.length, 1, "PREMISE: one operation already queued")
+    f.state.contextAwareness.lastManagementTimestamp = 12345
+    f.state.turnHasUnresolvedManagementRetry = false
+    f.state.lastManagementSucceeded = true
+    return { queue: [...f.state.stagedOps], snapshot: queueSnapshot(f.state.stagedOps), plan: f.state.planGeneration }
+}
+
+/** The queue's content, Maps and null-prototype records included, as comparable text. */
+const queueSnapshot = (ops: unknown[]) =>
+    JSON.stringify(ops, (_key, value) => (value instanceof Map ? [...value] : value instanceof Set ? [...value] : value))
+
+describe("CP-ctx-087 T-7 — an extract-distill call that stages nothing fails as an error", () => {
+    const distillTargets = (f: Production, targets: unknown[]) =>
+        createDistillTool(f.context).execute({ targets } as any, f.callContext("body-author", "distill-call"))
+
+    for (const arm of ["identity miss", "hold only"] as const) {
+        it(`T-7a (${arm}): rejects with the all-failed text; the queue, plan and timestamp are untouched; the retry flag is set`, async () => {
+            const f = arm === "hold only" ? held() : productionFixture()
+            const before = await seeded(f)
+            const ref = arm === "hold only" ? `${f.ref("execute-author")}-lateBB` : `${f.ref("execute-author")}-nomatch`
+            if (arm === "hold only") assert.equal(f.state.toolParameters.has("lateBBB"), false, "PREMISE: the hold kept lateBBB out of the cache")
+            const line = arm === "hold only" ? stepHeldReject(ref) : identityReject(ref)
+            await assert.rejects(distillTargets(f, [{ id: ref, distillation: "a distillation" }]), (error: any) => {
+                assert.equal(error?.message, `Extract-distill failed for all targets:\nFailed: ${line}`)
+                return true
+            })
+            assert.equal(f.state.stagedOps.length, before.queue.length, "the queue is unchanged")
+            before.queue.forEach((op, i) => assert.equal(f.state.stagedOps[i], op, "the same operations"))
+            assert.equal(queueSnapshot(f.state.stagedOps), before.snapshot, "with the same content")
+            assert.equal(f.state.planGeneration, before.plan, "the plan is not recomposed")
+            assert.equal(f.state.contextAwareness.lastManagementTimestamp, 12345, "the timestamp is not written")
+            assert.equal(f.state.turnHasUnresolvedManagementRetry, true)
+            assert.equal(f.state.lastManagementSucceeded, false)
+        })
+    }
+
+    it("T-7b: a call that stages one target and fails another still completes and lists the failure", async () => {
+        const f = productionFixture()
+        const before = await seeded(f)
+        const miss = `${f.ref("execute-author")}-nomatch`
+        let result = ""
+        await assert.doesNotReject(async () => {
+            result = String(await distillTargets(f, [
+                { id: miss, distillation: "a distillation" },
+                { id: f.outputRef("bodyBB"), distillation: "A real distillation of this output, with its facts." },
+            ]))
+        }, "a call that stages a target completes")
+        assert.match(result, /^Queued extract-distill for 1 target\(s\):/)
+        assert.ok(result.includes(`\nFailed: ${identityReject(miss)}`), result)
+        assert.equal(f.state.stagedOps.length, before.queue.length + 1, "the valid target stages beside the earlier work")
+        before.queue.forEach((op, i) => assert.equal(f.state.stagedOps[i], op, "earlier queued work stays intact"))
+        assert.equal(queueSnapshot(f.state.stagedOps.slice(0, before.queue.length)), before.snapshot, "with its content unchanged")
+        assert.ok(f.state.planGeneration > before.plan, "the plan is recomposed")
+        assert.notEqual(f.state.contextAwareness.lastManagementTimestamp, 12345)
+        assert.equal(f.state.lastManagementSucceeded, true)
+        assert.equal(f.state.turnHasUnresolvedManagementRetry, true, "a failed target still asks for a retry")
+    })
+
+    it("T-7 structural: the all-failed header is produced only by a throw", () => {
+        const source = readFileSync(join(REPO, "lib", "tools", "distill.ts"), "utf8")
+        assert.equal(source.split("Extract-distill failed for all targets:").length - 1, 1, "one producer")
+        assert.match(source, /if \(!anySuccess\) \{[\s\S]{0,600}?throw new Error\(\s*\[\s*"Extract-distill failed for all targets:"/)
+    })
+})
+
+// ===========================================================================
 // T-11 / T-12 — the copy guard and its refusals (C11, C12, C12b)
 // ===========================================================================
 
@@ -463,10 +539,15 @@ describe("CP-ctx-087 T-11 — the copy guard also refuses edited placeholders", 
             f.ready()
             await f.own("body-author")
             const refused = f.outputRef("bodyBB"), both = f.outputRef("keepAA")
-            const result = String(await createDistillTool(f.context).execute({ targets: [
+            // Both targets refused, so the call fails as an error (C7).
+            let result = ""
+            await assert.rejects(createDistillTool(f.context).execute({ targets: [
                 { id: refused, distillation: value },
                 { id: both, extractions: [{ startString: "RAW", endString: "keepAA" }], distillation: value },
-            ] } as any, f.callContext("body-author", "distill-call")))
+            ] } as any, f.callContext("body-author", "distill-call")), (error: any) => {
+                result = String(error?.message)
+                return true
+            })
             assert.ok(result.includes(`Failed: ${DISTILL_PLACEHOLDER_COPY_REFUSAL(refused)}`), result)
             assert.ok(result.includes(`Failed: ${DISTILL_PLACEHOLDER_COPY_REFUSAL(both)}`), result)
             assert.equal(f.state.stagedOps.length, 0, "neither the distillation nor the extractions of a refused target stage")

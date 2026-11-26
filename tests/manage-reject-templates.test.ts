@@ -189,7 +189,20 @@ function revise(state: any, representation: ToolRevision["representation"]): voi
     state.outputAuthority.outputs.revisions[CALL] = { renderFrom: 0, revisions: [{ representation, commit }] }
 }
 
-async function distill(state: any, messages: any[], config = makeConfig()): Promise<string> {
+/**
+ * CP-ctx-087 C7: extract-distill reports an all-target refusal by THROWING, as prune does; a call
+ * that stages at least one target returns its result. `threw` records the channel, `text` the
+ * report from either.
+ */
+async function outcome(run: Promise<unknown>): Promise<{ threw: boolean; text: string }> {
+    try {
+        return { threw: false, text: String(await run) }
+    } catch (e) {
+        return { threw: true, text: (e as Error).message }
+    }
+}
+
+function distillOutcome(state: any, messages: any[], config = makeConfig()) {
     const client: any = {
         session: {
             messages: async () => ({ data: messages }),
@@ -204,16 +217,22 @@ async function distill(state: any, messages: any[], config = makeConfig()): Prom
         logger: noopLogger,
         getState: () => state,
     } as any) as any
-    return (await tool.execute(
-        { targets: [{ id: REF, distillation: "short core" }] },
-        { sessionID: null as any, messageID: "" },
-    )) as string
+    return outcome(
+        tool.execute(
+            { targets: [{ id: REF, distillation: "short core" }] },
+            { sessionID: null as any, messageID: "" },
+        ),
+    )
+}
+
+async function distill(state: any, messages: any[], config = makeConfig()): Promise<string> {
+    return (await distillOutcome(state, messages, config)).text
 }
 
 /**
- * Prune reports an all-target refusal by throwing, where extract-distill returns a failure
- * string. Both channels are read the same way here so one table can cover either tool: the
- * thrown message IS the per-ref report.
+ * Prune and extract-distill both report an all-target refusal by throwing (CP-ctx-087 C7). Both
+ * channels are read the same way here so one table can cover either tool: the thrown message
+ * IS the per-ref report.
  */
 async function prune(
     state: any,
@@ -285,21 +304,21 @@ describe("CP-ctx-054 L7a E=false config reaches both synchronous body-tool rejec
 
 describe("CP-038 §4.15.6 — extract-distill per-ref reject causes", () => {
     // Each entry: a fixture that genuinely produces the variant, and the §4.15.6 string.
-    const cases: Array<{ cause: string; run: () => Promise<string>; expect: string }> = [
+    const cases: Array<{ cause: string; run: () => Promise<{ threw: boolean; text: string }>; expect: string }> = [
         {
             cause: "identity — ref resolves to no callID",
-            run: () => distill(makeState({ mapped: false }), conversation(toolPart({}))),
+            run: () => distillOutcome(makeState({ mapped: false }), conversation(toolPart({}))),
             expect: `${REF}: no matching tool output.`,
         },
         {
             cause: "identity — stale map entry, callID has no tool part to sync from",
-            run: () => distill(makeState({ mapTo: "call-ghost" }), conversation(toolPart({}))),
+            run: () => distillOutcome(makeState({ mapTo: "call-ghost" }), conversation(toolPart({}))),
             expect: `${REF}: no matching tool output.`,
         },
         {
             cause: "authority — protected tool, not promoted",
             run: () =>
-                distill(
+                distillOutcome(
                     makeState({ tool: "task" }),
                     conversation(toolPart({ tool: "task" })),
                     makeConfig({ tools: { settings: { protectedTools: ["task"] } } }),
@@ -309,7 +328,7 @@ describe("CP-038 §4.15.6 — extract-distill per-ref reject causes", () => {
         {
             cause: "hard guard — protected file path",
             run: () =>
-                distill(
+                distillOutcome(
                     makeState(),
                     conversation(toolPart({})),
                     makeConfig({ protectedFilePatterns: ["**/target.txt"] }),
@@ -318,17 +337,17 @@ describe("CP-038 §4.15.6 — extract-distill per-ref reject causes", () => {
         },
         {
             cause: "hard guard — user message",
-            run: () => distill(makeState(), conversation(toolPart({}), "user")),
+            run: () => distillOutcome(makeState(), conversation(toolPart({}), "user")),
             expect: `${REF}: user message — not manageable.`,
         },
         {
             cause: "nonterminal — running",
-            run: () => distill(makeState(), conversation(toolPart({ status: "running" }))),
+            run: () => distillOutcome(makeState(), conversation(toolPart({ status: "running" }))),
             expect: `${REF}: still running — manage it once it has completed.`,
         },
         {
             cause: "nonterminal — pending",
-            run: () => distill(makeState(), conversation(toolPart({ status: "pending" }))),
+            run: () => distillOutcome(makeState(), conversation(toolPart({ status: "pending" }))),
             expect: `${REF}: still pending — manage it once it has completed.`,
         },
         {
@@ -336,7 +355,7 @@ describe("CP-038 §4.15.6 — extract-distill per-ref reject causes", () => {
             run: () => {
                 const state = makeState()
                 state.overflowWithheldCallIds.add(CALL)
-                return distill(state, conversation(toolPart({})))
+                return distillOutcome(state, conversation(toolPart({})))
             },
             expect: `${REF}: no live body to distill (its output was withheld to keep the request sendable).`,
         },
@@ -350,7 +369,7 @@ describe("CP-038 §4.15.6 — extract-distill per-ref reject causes", () => {
                     text: "migrated",
                     questionInput: "raw",
                 })
-                return distill(state, conversation(toolPart({ tool: "question" })))
+                return distillOutcome(state, conversation(toolPart({ tool: "question" })))
             },
             expect: `${REF}: a migrated question replacement can't be re-refined; compress can still fold its containing message.`,
         },
@@ -359,7 +378,7 @@ describe("CP-038 §4.15.6 — extract-distill per-ref reject causes", () => {
             run: () => {
                 const state = makeState({ tool: "edit" })
                 revise(state, { kind: "prune" })
-                return distill(state, conversation(toolPart({ tool: "edit" })))
+                return distillOutcome(state, conversation(toolPart({ tool: "edit" })))
             },
             expect: `${REF}: this part was already removed — nothing to distill.`,
         },
@@ -368,14 +387,14 @@ describe("CP-038 §4.15.6 — extract-distill per-ref reject causes", () => {
             run: () => {
                 const state = makeState()
                 revise(state, { kind: "prune" })
-                return distill(state, conversation(toolPart({})))
+                return distillOutcome(state, conversation(toolPart({})))
             },
             expect: `${REF}: already a stub — nothing to distill.`,
         },
         {
             cause: "question-form — raw completed question",
             run: () =>
-                distill(
+                distillOutcome(
                     makeState({ tool: "question" }),
                     conversation(toolPart({ tool: "question" })),
                 ),
@@ -383,26 +402,27 @@ describe("CP-038 §4.15.6 — extract-distill per-ref reject causes", () => {
         },
         {
             cause: "error-form — raw errored output",
-            run: () => distill(makeState(), conversation(toolPart({ status: "error" }))),
+            run: () => distillOutcome(makeState(), conversation(toolPart({ status: "error" }))),
             expect: `${REF}: an error output can't be extract-distilled; prune scrubs its inputs and keeps the error.`,
         },
         {
             cause: "edit-write-invisible — raw completed edit",
             run: () =>
-                distill(makeState({ tool: "edit" }), conversation(toolPart({ tool: "edit" }))),
+                distillOutcome(makeState({ tool: "edit" }), conversation(toolPart({ tool: "edit" }))),
             expect: `${REF}: an edit/write output has no distillable body; prune removes the whole part.`,
         },
     ]
 
     for (const c of cases) {
         it(`${c.cause}`, async () => {
-            const result = await c.run()
+            const { threw, text: result } = await c.run()
             assert.ok(
                 result.includes(c.expect),
                 `expected the ${c.cause} template.\n  got: ${result}`,
             )
-            // Every reject in this table is an all-target failure, so the tool reports the
-            // failure header rather than a queued plan.
+            // Every reject in this table is an all-target failure, so the tool fails with the
+            // failure header rather than returning a queued plan (CP-ctx-087 C7: it throws).
+            assert.equal(threw, true, "an all-target failure throws")
             assert.ok(result.startsWith("Extract-distill failed for all targets:"))
         })
     }
@@ -418,7 +438,7 @@ describe("CP-038 §4.15.6 — extract-distill per-ref reject causes", () => {
         // The actual §4.15.6 contract. The old code satisfied "a reject string exists" for
         // all six of its sites while failing this, because the string was identical.
         const byCause = new Map<string, string>()
-        for (const c of cases) byCause.set(c.cause, await c.run())
+        for (const c of cases) byCause.set(c.cause, (await c.run()).text)
 
         // The two identity fixtures are deliberately one cause with two entry points, so
         // they are expected to agree; every other pair must differ.
@@ -438,7 +458,7 @@ describe("CP-038 §4.15.6 — extract-distill per-ref reject causes", () => {
         // §4.15.6's negative corpus. Paired with the POSITIVE CONTROL above, which proves the
         // tool still produces real results rather than failing everything vacuously.
         for (const c of cases) {
-            const result = await c.run()
+            const result = (await c.run()).text
             assert.ok(!result.includes("Invalid ref:"), `${c.cause} still emits Invalid ref:`)
             assert.ok(!result.includes("hard-guarded"), `${c.cause} emits the coined term`)
             assert.ok(!result.includes("canonical body"), `${c.cause} leaks transform vocabulary`)
@@ -456,7 +476,8 @@ describe("CP-038 §4.15.6 — extract-distill per-ref reject causes", () => {
 })
 
 describe("CP-038 §19 item 32 — `[extract-distill output]` stays matchable, and the failure moment says so", () => {
-    async function distillTarget(state: any, messages: any[], target: any): Promise<string> {
+    /** The report from either channel; a single failed target fails the whole call, which throws (C7). */
+    async function distillTarget(state: any, messages: any[], target: any, threw?: boolean): Promise<string> {
         const client: any = {
             session: { messages: async () => ({ data: messages }), prompt: async () => {} },
             tui: { showToast: async () => {} },
@@ -468,10 +489,12 @@ describe("CP-038 §19 item 32 — `[extract-distill output]` stays matchable, an
             logger: noopLogger,
             getState: () => state,
         } as any) as any
-        return (await tool.execute(
+        const result = await outcome(tool.execute(
             { targets: [target] },
             { sessionID: null as any, messageID: "" },
-        )) as string
+        ))
+        if (threw !== undefined) assert.equal(result.threw, threw, result.text)
+        return result.text
     }
 
     const ACTIVE_TEXT = "[extract-distill output]\n\nDistilled:\nthe retained summary body"
@@ -487,7 +510,7 @@ describe("CP-038 §19 item 32 — `[extract-distill output]` stays matchable, an
         const result = await distillTarget(state, conversation(toolPart({})), {
             id: REF,
             extractions: [{ startString: "[extract-distill output]", endString: "summary body" }],
-        })
+        }, false)
         assert.ok(result.startsWith("Queued extract-distill for 1 target(s):"), result)
     })
 
@@ -498,7 +521,7 @@ describe("CP-038 §19 item 32 — `[extract-distill output]` stays matchable, an
         const result = await distillTarget(makeState(), conversation(toolPart({})), {
             id: REF,
             extractions: [{ startString: "[extract-distill output]", endString: "summary body" }],
-        })
+        }, true)
         assert.ok(result.includes("start boundary not found"), result)
     })
 
@@ -518,7 +541,7 @@ describe("CP-038 §19 item 32 — `[extract-distill output]` stays matchable, an
             const result = await distillTarget(makeState(), conversation(toolPart({})), {
                 id: REF,
                 extractions: [extraction],
-            })
+            }, true)
             assert.ok(result.includes(detail), result)
             assert.ok(
                 result.includes(

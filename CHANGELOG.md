@@ -8,6 +8,24 @@ development session.
 
 ---
 
+## [Unreleased] - next model-visible cut: result accuracy (branch `agent/icm3-cut2-accuracy`)
+
+Two changes that make what an agent is told after a management call true to what happened. Both change only
+call results; the system prompt, tool descriptions, schemas and notices are unchanged, so no cached prefix changes.
+
+- **Extract-distill fails as an error when no target stages**, as prune and compress do; the diagnostic text is
+  unchanged, and the message keeps its `<icm-id>` under the Core build this release requires (errored-tool labels,
+  Core `07c901eb81` or later). A call that stages at least one target still completes and lists its failed targets.
+  As with a failed prune, the error's short text can afterwards be removed only by compress; prune can still scrub
+  the call's input (CP-ctx-087).
+- **A compress result counts what the call takes out of your view.** `Queued compress for message range …: N
+  message(s) (M tool call(s)) planned for summary replacement.` used to count every message and tool call in the raw
+  range, including those earlier compressions had already folded into a block. It now counts the messages and tool
+  calls in the model's view that the call removes, as the user-only receipt has since 3.0.1, and names the earlier
+  blocks the range holds: `… (M tool call(s)) and K earlier block(s) planned for summary replacement.` The
+  `preserved within range` count likewise counts only outputs in view. What a call stages and applies is unchanged
+  (CP-ctx-092).
+
 ## [3.1.0-trial.3] - trial build, not released
 
 The candidate for testing CP-ctx-090's display with its own prompts steering it, built for our own use. It rewords

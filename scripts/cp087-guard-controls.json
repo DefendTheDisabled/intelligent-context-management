@@ -273,5 +273,82 @@
         ],
         "pattern": "^T-11a: the extract-distill arm",
         "expect": "killed"
+    },
+    {
+        "id": "CP087-M8-throw-on-any-failure",
+        "file": "lib/tools/distill.ts",
+        "from": "                if (!anySuccess) {\n                    // CP-ctx-087 C7",
+        "to": "                if (failures.length > 0) {\n                    // CP-ctx-087 C7",
+        "tests": [
+            "tests/cp087-refusal-accuracy.test.ts"
+        ],
+        "pattern": "^T-7b",
+        "expect": "killed"
+    },
+    {
+        "id": "CP087-M9a-timestamp-before-throw",
+        "file": "lib/tools/distill.ts",
+        "from": "                if (!anySuccess) {\n                    // CP-ctx-087 C7",
+        "to": "                if (!anySuccess) {\n                    state.contextAwareness.lastManagementTimestamp = Date.now()\n                    // CP-ctx-087 C7",
+        "tests": [
+            "tests/cp087-refusal-accuracy.test.ts"
+        ],
+        "pattern": "^T-7a \\(identity miss\\)",
+        "expect": "killed"
+    },
+    {
+        "id": "CP087-M9b-queue-write-before-throw",
+        "file": "lib/tools/distill.ts",
+        "from": "                if (!anySuccess) {\n                    // CP-ctx-087 C7",
+        "to": "                if (!anySuccess) {\n                    state.stagedOps.splice(0)\n                    // CP-ctx-087 C7",
+        "tests": [
+            "tests/cp087-refusal-accuracy.test.ts"
+        ],
+        "pattern": "^T-7a \\(identity miss\\)",
+        "expect": "killed"
+    },
+    {
+        "id": "CP087-M9c-plan-before-throw",
+        "file": "lib/tools/distill.ts",
+        "from": "                if (!anySuccess) {\n                    // CP-ctx-087 C7",
+        "to": "                if (!anySuccess) {\n                    state.planGeneration += 1\n                    // CP-ctx-087 C7",
+        "tests": [
+            "tests/cp087-refusal-accuracy.test.ts"
+        ],
+        "pattern": "^T-7a \\(hold only\\)",
+        "expect": "killed"
+    },
+    {
+        "id": "CP087-M7c-returns-instead-of-throws",
+        "file": "lib/tools/distill.ts",
+        "from": "                    throw new Error(\n                        [\n                            \"Extract-distill failed for all targets:\",",
+        "to": "                    return String(\n                        [\n                            \"Extract-distill failed for all targets:\",",
+        "tests": [
+            "tests/cp087-refusal-accuracy.test.ts"
+        ],
+        "pattern": "^T-7a \\(hold only\\)",
+        "expect": "killed"
+    },
+    {
+        "id": "CP087-M9d-catch-sets-no-retry",
+        "file": "lib/tools/distill.ts",
+        "from": "            } catch (error) {\n                state.lastManagementSucceeded = false\n                state.turnHasUnresolvedManagementRetry = true\n                throw error",
+        "to": "            } catch (error) {\n                state.lastManagementSucceeded = false\n                throw error",
+        "tests": [
+            "tests/cp087-refusal-accuracy.test.ts"
+        ],
+        "pattern": "^T-7a \\(identity miss\\)",
+        "expect": "killed"
+    },
+    {
+        "id": "CP087-M7d-returns-instead-of-throws-T7c",
+        "file": "lib/tools/distill.ts",
+        "from": "                    throw new Error(\n                        [\n                            \"Extract-distill failed for all targets:\",",
+        "to": "                    return String(\n                        [\n                            \"Extract-distill failed for all targets:\",",
+        "tests": [
+            "tests/cp087-c7-errored-label.test.ts"
+        ],
+        "pattern": "^T-7c: an all-failed extract-distill",
+        "expect": "killed"
     }
 ]

@@ -88,9 +88,12 @@ export async function nativeCallRemoval() {
         const prune = createPruneTool(h.toolContext), distill = createDistillTool(h.toolContext)
         await assert.rejects(prune.execute({ ids: [goneRef] }, h.invocation("msg_items_after", "call_stale_prune")), /no matching tool output/)
         unchanged()
-        const refused = await distill.execute({ targets: [{ id: goneRef, distillation: "absent source" }] },
-            h.invocation("msg_items_after", "call_stale_distill"))
-        assert.equal(refused, `Extract-distill failed for all targets:\nFailed: ${goneRef}: no matching tool output.`)
+        // CP-ctx-087 C7: the all-target failure throws, as prune's does.
+        await assert.rejects(distill.execute({ targets: [{ id: goneRef, distillation: "absent source" }] },
+            h.invocation("msg_items_after", "call_stale_distill")), (error: any) => {
+            assert.equal(String(error?.message), `Extract-distill failed for all targets:\nFailed: ${goneRef}: no matching tool output.`)
+            return true
+        })
         unchanged()
         const promoted = await handlePromote({ client: {}, state, config: h.config, logger: h.toolContext.logger,
             sessionId: h.sid, messages: actual.rawMessages, args: [goneRef] } as any)
