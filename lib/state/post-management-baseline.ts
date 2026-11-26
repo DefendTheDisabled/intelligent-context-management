@@ -223,8 +223,10 @@ export function estimatePostAnchorGrowth(
     counter: OrdinaryBodyCounter | OverflowTokenCounter = activeOrdinaryCounter(state),
     includeAnchorFinalTools = false,
     anchorIndex?: number,
-    /** CP-ctx-094 C-1: the anchor reading's visible output tokens, where its message does not carry them (v2). */
-    anchorOutputTokens?: number,
+    /** CP-ctx-094 C-1: how much of the anchor reading's visible output the caller's debited base still holds
+     * (`outputInBase`); 0 declines the omission. Absent, the anchor message's own `tokens.output`, for a caller whose
+     * base is that row's undebited reading. */
+    anchorOutputInBase?: number,
 ): number {
     const contents: string[] = []
     const countTexts = (texts: string[]) =>
@@ -272,7 +274,7 @@ export function estimatePostAnchorGrowth(
         // CP-ctx-094 C-1: as in the projection's growth walk, the reading step's call input leaves only as far as the
         // reading's output holds it (`anchorInputCoverage`); the rest is charged back below.
         const coverage = atAnchor
-            ? anchorInputCoverage(msg, countTexts, anchorOutputTokens ?? (msg.info as any).tokens?.output)
+            ? anchorInputCoverage(msg, countTexts, anchorOutputInBase ?? (msg.info as any).tokens?.output)
             : null
         uncoveredAnchorInput += coverage?.uncovered ?? 0
         // The guard's basis differs from a held baseline's: final-step tool results on the

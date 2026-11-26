@@ -7,7 +7,6 @@ import type { PluginConfig } from "../../config"
 import type { Logger } from "../../logger"
 import { deriveEffectiveProtection } from "../../effective-protection"
 import type { SessionState } from "../../state/types"
-import type { StoreNoticeOutcome } from "../../tools/types"
 import { resolveRequestMode } from "../../request-mode"
 import { renderIcmSystemPrompt, shouldSaveContextSnapshot } from "../../hooks"
 import { insertManagementContext, settleUnwoundOnPathA, type UnwoundTerminalDisposition } from "../../messages/inject"
@@ -183,9 +182,7 @@ export function createIcmV2RequestDriver(options: {
         IcmV2OwnerSession,
         { id: SessionMessage.ID; value: Promise<RowDraft>; captured?: RowDraft; suffix?: Promise<RowDraft>; ownFloorRevision?: number; warnedFloor?: number
             /** Captures this row deferred past their bound behind ICM's own running application. */
-            deferred: Deferred[]; recompute?: Promise<void>
-            /** CP-ctx-094: the carrier of this row's latest prepared request, as its context hook resolved it. */
-            carrier?: "allow" | "refuse" }
+            deferred: Deferred[]; recompute?: Promise<void> }
     >()
     // A receipt is an event, not a perpetual reason to publish. Only this numeric watermark
     // crosses rows; the floor owns the bounded proof metadata and no request is retained here.
@@ -595,7 +592,6 @@ export function createIcmV2RequestDriver(options: {
             row = frame
             drafts.set(entry, row)
         }
-        row.carrier = stored ? "refuse" : "allow"
         const draft = await row.value
         if (!current(event.sessionID, entry, state)) return
         row.captured = draft
@@ -1051,39 +1047,6 @@ export function createIcmV2RequestDriver(options: {
                     receipt.kind = "stored"
                     receipt.seq = row.seq
                 }
-            }
-        },
-        /**
-         * CP-ctx-094 C-2: one ICM event notice written now, outside any preparation, for the next model call (the
-         * post-application figure). Only when the request that prepared the invoking row (`messageID`, this session's
-         * current row) used stored delivery, as that row's context hook resolved it: a request-only tail already
-         * carries the next preparation's figure in that next call. A later change to the session's mutable carrier
-         * (a deferred capture stores its draft) does not decide it. Core keeps one copy per key and delivers waiting
-         * notices in admission order, so a notice written during a tool call follows one its invoking preparation
-         * wrote, when both reach the next call. Not a cadence key: nothing re-arms it, and no first-sight clock reads
-         * it. A skip, a refusal or a writer failure is logged and stores nothing; it never throws and is not retried.
-         */
-        async storeEventNotice(input: { sessionID: string; messageID: string; key: string; text: string }): Promise<StoreNoticeOutcome> {
-            const sessionID = input.sessionID as Session.ID
-            const entry = entryFor(sessionID), row = entry && drafts.get(entry)
-            const skip = entry?.policy ? row?.id !== input.messageID ? "row" : row.carrier !== "refuse" ? "carrier" : null : "session"
-            if (skip) {
-                logger(sessionID).debug("ICM notice skipped", { key: input.key, reason: skip })
-                return "skipped"
-            }
-            try {
-                const receipt = await options.synthetic({ sessionID, text: input.text,
-                    metadata: { stored_notice: { producer: "icm", key: input.key, kind: "event" } } })
-                if (typeof receipt?.id !== "string" || !receipt.id) {
-                    logger(sessionID).error("ICM notice storage refused", { key: input.key, result: "refused" })
-                    return "refused"
-                }
-                // Core returns the copy it already held for this key, too: accepted, not necessarily new.
-                logger(sessionID).debug("ICM notice accepted", { key: input.key, result: "accepted" })
-                return "accepted"
-            } catch (error) {
-                logger(sessionID).error("ICM notice storage failed", { key: input.key, error: String(error) })
-                return "failed"
             }
         },
         /** Bounded metadata only; no captured text is exposed. */

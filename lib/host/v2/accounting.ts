@@ -16,7 +16,7 @@ import { resolveRemovalRoute } from "../../messages/reasoning-credit"
 import { armPostManagementBaseline, estimatePostAnchorGrowth, isAtOrBeforeAnchor } from "../../state/post-management-baseline"
 import { prepareApplicationBaseline } from "../../tools/guarded-queue-accounting"
 import { cloneStateForValuation, ProjectionValuationError } from "../../tools/projection-queue-valuation"
-import { projectOverflow, resolveStepOverflowCounter, resolveOverflowCounterIdentity, enterOverflowPhase, type OverflowProjection } from "../../messages/overflow-protection"
+import { projectOverflow, outputInBase, resolveStepOverflowCounter, resolveOverflowCounterIdentity, enterOverflowPhase, type OverflowProjection } from "../../messages/overflow-protection"
 import { buildOverflowProjectionTransaction, degradedBatchTokens, degradedTokens, recordDegradation, resolveTransactionCounter, tryCount, tryCountBatch } from "../../messages/overflow-currency"
 import { classifyAsyncCallbacks } from "../../messages/async-task-return"
 import { buildManagementActiveView, resolveManagementActiveOutputs } from "../../messages/target-classification"
@@ -496,11 +496,12 @@ export function createIcmV2Accounting(options: {
         return wholeRequestCounter(state, ownModel(prep.facts))
     }
     const forecastView = (valuation: SessionState, view: CountingView, counter: OverflowTokenCounter, request: LLMRequest | undefined,
-        fullView: boolean | undefined, anchorIndex: number, anchorOutputTokens?: number) => projectOverflow(valuation, { ...config, compactionAuto: false,
+        fullView: boolean | undefined, anchorIndex: number, anchorOutputInBase = 0) => projectOverflow(valuation, { ...config, compactionAuto: false,
             contextAwareness: { ...config.contextAwareness, overflowProtection: { ...config.contextAwareness.overflowProtection, enabled: true } } },
-            // CP-ctx-094 C-1: the counting view carries no usage on its messages; the reading's visible output bounds
-            // the reading row's own call input the growth walk may leave out.
-            view.messages, new Set(), counter, { offCharge: 0, actualPresentation: true, anchorIndex, anchorOutputTokens,
+            // CP-ctx-094 C-1: always explicit here, never the counting view's copied row usage: the reading's visible
+            // output its debited base still holds bounds the reading row's own call input the growth walk may leave
+            // out. 0 (no reading, the whole-view count) declines the omission.
+            view.messages, new Set(), counter, { offCharge: 0, actualPresentation: true, anchorIndex, anchorOutputInBase,
                 prefixTexts: fullView && request ? [
                     ...request.system.flatMap((part) => part.type === "text" ? [part.text] : []),
                     ...(request.tools.length ? [JSON.stringify(request.tools)] : []),
@@ -584,6 +585,8 @@ export function createIcmV2Accounting(options: {
         valuation.overflowBoundEffects = { ...valuation.overflowBoundEffects,
             growthCharge: charge(view.messages, transaction), suppressionCharge: 0 }
         const absorbed = prep.absorbed, baseline = state.contextAwareness.postManagementBaseline
+        // CP-ctx-094 C-1: restored mass a held base carries beside the reading (installation's `preCount`).
+        let restoredInBase = 0
         // A held figure stands on the HOLD its last adopted installation armed.
         if (held && absorbed && baseline?.active && baseline.baselineCount === absorbed.adjustment.baselineCount)
             for (const term of absorbed.degraded ?? []) marks.add(term)
@@ -596,6 +599,7 @@ export function createIcmV2Accounting(options: {
             // HOLD already includes this post-reading body mass; this walker prices it once in P.
             if (transaction?.base !== null && transaction?.base !== undefined)
                 transaction.base = Math.max(0, absorbed.adjustment.count - absorbed.adjustment.postCount - credit.pre - (change?.delta.pre ?? 0))
+            restoredInBase = absorbed.restoration
         }
         // New or inherited carriers before the anchor were not in D. Presence in
         // THIS view, not metadata masking, is their final membership authority.
@@ -640,7 +644,13 @@ export function createIcmV2Accounting(options: {
             }
         }
         if (!change) for (const term of marks) recordDegradation(transaction, term)
-        const projection = forecastView(valuation, view, counter, request, prep.fullViewRequired, view.anchorIndex, reading.tokens.output)
+        // CP-ctx-094 C-1 (r3): the reading's output only as far as the base still holds it once its debits are
+        // taken (`outputInBase`): a removal credit or application delta priced above the reading's input side has
+        // spent part of the output, and must not leave the call inputs it held uncharged as well. A held base also
+        // carries restored mass beside the reading, which is not output. No numeric base: no omission.
+        const outputHeld = typeof transaction?.base === "number"
+            ? outputInBase(reading.tokens.output, transaction.base - restoredInBase) : 0
+        const projection = forecastView(valuation, view, counter, request, prep.fullViewRequired, view.anchorIndex, outputHeld)
         // CP-ctx-058 §5.4 on the reading path: a count failure in this walk is recorded on the valuation's own copy of
         // the step's transaction (`cloneStateForValuation`), never on the live ledger, and reaches the estimate, the
         // frame and the debug line through this result, as a whole count's does (`completeView`).
@@ -981,7 +991,8 @@ export function createIcmV2Accounting(options: {
         const degraded = [...new Set([...delta.degraded ?? [], ...credit.degraded ?? []])]
         const post = estimatePostAnchorGrowth(projected, after.messages, { active: true, baselineCount: 0,
             baselineUsagePct: 0, overflowReasoningCarry: 0, anchorMessageId: reading.assistantMessageID,
-            anchorCreatedAt: prep.selected.info.time?.created ?? 0 }, new Set(), counter, true, after.anchorIndex, reading.tokens.output)
+            // CP-ctx-094 C-1 (r3): the reading's output as far as this debited base still holds it (`outputInBase`).
+            anchorCreatedAt: prep.selected.info.time?.created ?? 0 }, new Set(), counter, true, after.anchorIndex, outputInBase(reading.tokens.output, base))
         const adjustment: RemovalAdjustment = { structureRevision: GUARDED_STRUCTURE_REVISION, preCount: base + restored,
             postCount: post, count: base + restored + post, preDelta: delta.pre, postDelta: delta.post, ...flags,
             baselineReasoningCarry: Math.max(0, projected.contextAwareness.overflowReasoningCarry -

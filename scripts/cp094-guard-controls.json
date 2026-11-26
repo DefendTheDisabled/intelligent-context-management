@@ -1,92 +1,13 @@
 [
   {
-    "id": "CP094-C2-no-applied-notice",
-    "file": "lib/tools/execute.ts",
-    "from": "if (appliedFigure && ctx.storeNotice) {",
-    "to": "if (false && appliedFigure && ctx.storeNotice) {",
-    "tests": ["tests/host-v2-cp094-post-application-figures.test.ts"],
-    "pattern": "^POSITIVE \\(3117",
-    "expect": "killed"
-  },
-  {
-    "id": "CP094-C2-unlabelled-figure",
-    "file": "lib/messages/applied-context-figure.ts",
-    "from": "APPLIED_FIGURE_LABEL + figure.slice(CONTEXT_FIGURE_LABEL.length)",
-    "to": "figure",
-    "tests": ["tests/host-v2-cp094-post-application-figures.test.ts"],
-    "pattern": "^POSITIVE \\(3117",
-    "expect": "killed"
-  },
-  {
-    "id": "CP094-C2-key-without-row",
-    "file": "lib/tools/execute.ts",
-    "from": "key: `apply:${toolCtx.messageID}:${callID}`",
-    "to": "key: `apply:${callID}`",
-    "tests": ["tests/host-v2-cp094-post-application-figures.test.ts"],
-    "pattern": "^POSITIVE \\(3117",
-    "expect": "killed"
-  },
-  {
-    "id": "CP094-B2-no-reasoning-carry",
-    "file": "lib/messages/applied-context-figure.ts",
-    "from": "ordinary.count + Math.max(0, state.contextAwareness.overflowReasoningCarry ?? 0) + Math.max(0, media)",
-    "to": "ordinary.count + Math.max(0, media)",
-    "tests": ["tests/host-v2-cp094-post-application-figures.test.ts"],
-    "pattern": "^B2 OPPOSED \\(reasoning",
-    "expect": "killed"
-  },
-  {
-    "id": "CP094-B2-no-media",
-    "file": "lib/messages/applied-context-figure.ts",
-    "from": "ordinary.count + Math.max(0, state.contextAwareness.overflowReasoningCarry ?? 0) + Math.max(0, media)",
-    "to": "ordinary.count + Math.max(0, state.contextAwareness.overflowReasoningCarry ?? 0)",
-    "tests": ["tests/host-v2-cp094-post-application-figures.test.ts"],
-    "pattern": "^B2 OPPOSED \\(image",
-    "expect": "killed"
-  },
-  {
-    "id": "CP094-S1-carrier-ignored",
-    "file": "lib/host/v2/request-driver.ts",
-    "from": "row.carrier !== \"refuse\" ? \"carrier\" : null",
-    "to": "null",
-    "tests": ["tests/host-v2-cp094-post-application-figures.test.ts"],
-    "pattern": "^CONTROL: under request-only \\(allow\\)",
-    "expect": "killed"
-  },
-  {
-    "id": "CP094-S1-row-ignored",
-    "file": "lib/host/v2/request-driver.ts",
-    "from": "row?.id !== input.messageID ? \"row\"",
-    "to": "false ? \"row\"",
-    "tests": ["tests/host-v2-cp094-post-application-figures.test.ts"],
-    "pattern": "^S1: the driver",
-    "expect": "killed"
-  },
-  {
-    "id": "CP094-C2-execute-rethrows-writer-failure",
-    "file": "lib/tools/execute.ts",
-    "from": "logger.warn(\"Post-application figure not stored; the application stands\", { error: String(error) })",
-    "to": "throw error",
-    "tests": ["tests/host-v2-cp094-post-application-figures.test.ts"],
-    "pattern": "^CONTROL: a throwing writer",
-    "expect": "killed"
-  },
-  {
-    "id": "CP094-C2-driver-rethrows-writer-failure",
-    "file": "lib/host/v2/request-driver.ts",
-    "from": "logger(sessionID).error(\"ICM notice storage failed\", { key: input.key, error: String(error) })",
-    "to": "throw error",
-    "tests": ["tests/host-v2-cp094-post-application-figures.test.ts"],
-    "pattern": "^S1: the driver",
-    "expect": "killed"
-  },
-  {
     "id": "CP094-C1-walk-charges-anchor-input",
     "file": "lib/messages/overflow-protection.ts",
     "from": "presentedPartContribution(p, { input: !(side === \"post\" && coverage?.covered) })",
     "to": "presentedPartContribution(p)",
-    "tests": ["tests/host-v2-cp094-post-application-figures.test.ts"],
-    "pattern": "^INVARIANT \\(B1\\): the same request projects",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^INVARIANT: the same request projects",
     "expect": "killed"
   },
   {
@@ -94,8 +15,10 @@
     "file": "lib/messages/overflow-protection.ts",
     "from": "presentedPartContribution(p, { input: !(side === \"post\" && coverage?.covered) })",
     "to": "presentedPartContribution(p, { input: false })",
-    "tests": ["tests/host-v2-cp094-post-application-figures.test.ts"],
-    "pattern": "^(INVARIANT \\(B1\\): the same request projects|CONFUSABLE CONTROLS)",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^(INVARIANT: the same request projects|CONFUSABLE CONTROLS)",
     "expect": "killed"
   },
   {
@@ -103,36 +26,20 @@
     "file": "lib/messages/overflow-protection.ts",
     "from": "return { covered: true, uncovered: Math.max(0, countedInputs.value - room) }",
     "to": "return { covered: true, uncovered: 0 }",
-    "tests": ["tests/host-v2-cp094-post-application-figures.test.ts"],
-    "pattern": "^(INVARIANT \\(B1\\): the same request projects|covered vs input-only vs partly metered)",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^(INVARIANT: the same request projects|covered vs input-only vs partly metered)",
     "expect": "killed"
-  },
-  {
-    "id": "CP094-C1-v2-projection-without-output",
-    "file": "lib/host/v2/accounting.ts",
-    "from": "prep.fullViewRequired, view.anchorIndex, reading.tokens.output)",
-    "to": "prep.fullViewRequired, view.anchorIndex)",
-    "tests": ["tests/host-v2-cp094-post-application-figures.test.ts"],
-    "pattern": "^INVARIANT \\(B1\\): the same request projects",
-    "expect": "survived",
-    "note": "Equivalent here: the counting view copies the stored reading row's info, tokens included, so the walk's fallback finds the same output. The explicit argument binds the exact reading (attempt) rather than the row's last stored usage."
-  },
-  {
-    "id": "CP094-C1-v2-hold-without-output",
-    "file": "lib/host/v2/accounting.ts",
-    "from": "new Set(), counter, true, after.anchorIndex, reading.tokens.output)",
-    "to": "new Set(), counter, true, after.anchorIndex)",
-    "tests": ["tests/host-v2-cp094-post-application-figures.test.ts"],
-    "pattern": "^INVARIANT \\(B1\\) at the HOLD",
-    "expect": "survived",
-    "note": "Equivalent here, as for the projection: the after view carries the stored reading row's tokens."
   },
   {
     "id": "CP094-C1-hold-charges-anchor-input",
     "file": "lib/state/post-management-baseline.ts",
     "from": "{ input: !(atAnchor && coverage?.covered && anchorPartSide(msg, part) === \"post\") },",
     "to": "{},",
-    "tests": ["tests/host-v2-cp094-post-application-figures.test.ts"],
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
     "pattern": "^covered vs input-only vs no step evidence",
     "expect": "killed"
   },
@@ -141,7 +48,9 @@
     "file": "lib/state/post-management-baseline.ts",
     "from": "{ input: !(atAnchor && coverage?.covered && anchorPartSide(msg, part) === \"post\") },",
     "to": "{ input: false },",
-    "tests": ["tests/host-v2-cp094-post-application-figures.test.ts"],
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
     "pattern": "^covered vs input-only vs no step evidence",
     "expect": "killed"
   },
@@ -150,8 +59,10 @@
     "file": "lib/token-utils.ts",
     "from": "if (options.input !== false) contents.push(...extractToolInputContent(part))",
     "to": "contents.push(...extractToolInputContent(part))",
-    "tests": ["tests/host-v2-cp094-post-application-figures.test.ts"],
-    "pattern": "^(INVARIANT \\(B1\\): the same request projects|covered vs input-only)",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^(INVARIANT: the same request projects|covered vs input-only)",
     "expect": "killed"
   },
   {
@@ -159,7 +70,9 @@
     "file": "lib/messages/overflow-protection.ts",
     "from": ": queueApplied.totalDelta > 0 ?",
     "to": ": queueApplied.totalDelta >= 0 ?",
-    "tests": ["tests/host-v2-cp094-post-application-figures.test.ts"],
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
     "pattern": "^(allow|refuse): removed, added",
     "expect": "killed"
   },
@@ -168,7 +81,9 @@
     "file": "lib/messages/overflow-protection.ts",
     "from": "~${formatTokenCount(-queueApplied.totalDelta)} tokens net added",
     "to": "~${formatTokenCount(queueApplied.totalDelta)} tokens net added",
-    "tests": ["tests/host-v2-cp094-post-application-figures.test.ts"],
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
     "pattern": "^(allow|refuse): removed, added",
     "expect": "killed"
   },
@@ -177,7 +92,9 @@
     "file": "lib/messages/overflow-protection.ts",
     "from": ": queueApplied.totalDelta === null ? queueOps",
     "to": ": false ? queueOps",
-    "tests": ["tests/host-v2-cp094-post-application-figures.test.ts"],
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
     "pattern": "^(allow|refuse): removed, added",
     "expect": "killed"
   },
@@ -186,8 +103,131 @@
     "file": "lib/host/v2/floor.ts",
     "from": "...(actual ? { totalDelta: acceptedQueueTotal(decodeAccountingDelta(actual.delta)) } : {}) }",
     "to": "}",
-    "tests": ["tests/host-v2-floor.test.ts"],
+    "tests": [
+      "tests/host-v2-floor.test.ts"
+    ],
     "pattern": "^CP-ctx-094 C-4",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C1-v2-projection-raw-output",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "? outputInBase(reading.tokens.output, transaction.base - restoredInBase) : 0",
+    "to": "? reading.tokens.output : 0",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^B1 DEBIT CONTRAST",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C1-v2-projection-without-output",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "prep.fullViewRequired, view.anchorIndex, outputHeld)",
+    "to": "prep.fullViewRequired, view.anchorIndex)",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^INVARIANT: the same request projects",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C1-v2-hold-raw-output",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "after.anchorIndex, outputInBase(reading.tokens.output, base))",
+    "to": "after.anchorIndex, reading.tokens.output)",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^B1 DEBIT CONTRAST",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C1-v2-hold-without-output",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "after.anchorIndex, outputInBase(reading.tokens.output, base))",
+    "to": "after.anchorIndex)",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^B1 DEBIT CONTRAST",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C1-helper-uncapped",
+    "file": "lib/messages/overflow-protection.ts",
+    "from": "return Math.max(0, Math.min(output, base))",
+    "to": "return output",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^(B1 DEBIT CONTRAST|UNIT: outputInBase|a base debited below)",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C1-walk-fallback-uncapped",
+    "file": "lib/messages/overflow-protection.ts",
+    "from": "anchorOutputInBase ?? outputInBase((msg.info as any).tokens?.output, readingBase))",
+    "to": "anchorOutputInBase ?? (msg.info as any).tokens?.output)",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^a base debited below",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C1-guard-ignores-debit",
+    "file": "lib/tools/guarded-queue-accounting.ts",
+    "from": "outputInBase(anchor.info.tokens.output, base - preDebit)",
+    "to": "outputInBase(anchor.info.tokens.output, base)",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^the prepared guard",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-label-without-queue",
+    "file": "lib/messages/inject.ts",
+    "from": "if (statusText && state.stagedOps.length > 0) {",
+    "to": "if (statusText) {",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^CONTROL: the same trigger with no staged queue",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-no-label",
+    "file": "lib/messages/inject.ts",
+    "from": "if (statusText && state.stagedOps.length > 0) {",
+    "to": "if (false && statusText) {",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^POSITIVE \\(3117",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-label-unchanged",
+    "file": "lib/messages/inject.ts",
+    "from": "? STAGED_QUEUE_STATUS_LABEL + status.slice(CONTEXT_STATUS_LABEL.length)",
+    "to": "? status",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^(POSITIVE \\(3117|UNIT: only the label changes)",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-label-repeats-plain",
+    "file": "lib/messages/inject.ts",
+    "from": "? STAGED_QUEUE_STATUS_LABEL + status.slice(CONTEXT_STATUS_LABEL.length)",
+    "to": "? STAGED_QUEUE_STATUS_LABEL + status",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^(POSITIVE \\(3117|UNIT: only the label changes)",
     "expect": "killed"
   }
 ]

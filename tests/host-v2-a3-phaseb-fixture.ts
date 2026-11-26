@@ -318,9 +318,7 @@ export async function createA3Fixture(options: {
     const toolContext: ManageToolContext = { config, logger, workingDirectory: "", getState: services.getState,
         client: { session: { messages: async () => { throw new Error("A3 forbids the v1 SDK on the actual side") } },
             tui: { showToast: async () => {} } } as any,
-        readPolicyView: services.toolBridge.readPolicyView, commitPolicyGraph: services.toolBridge.commitPolicyGraph,
-        // CP-ctx-094 C-2: as activation-services wires it, through the real request driver's writer.
-        storeNotice: (input) => runtime.driver.storeEventNotice(input) }
+        readPolicyView: services.toolBridge.readPolicyView, commitPolicyGraph: services.toolBridge.commitPolicyGraph }
     /** Cold fix: publish the lazily built stored-row index through its production path. */
     const primeIndex = () => primeRowIndex(services.rowIndex, sid, (boundary) => core.domain.view(sid, { presented: false, boundary: boundary as never, bodies: true }),
         () => core.domain.bodies(sid, undefined, { presented: false }))

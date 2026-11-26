@@ -44,7 +44,6 @@ import { armPostManagementBaseline } from "../state/post-management-baseline"
 import { getCurrentParams } from "../token-utils"
 import { getDisplayCeiling, getEffectiveInputBoundary } from "../shared-utils"
 import { sendExecuteNotification } from "../ui/notification"
-import { formatAppliedContextFigure } from "../messages/applied-context-figure"
 import { formatTokenCount as formatTokenCountUi } from "../ui/utils"
 import { loadPrompt } from "../prompts"
 import { policyReadSnapshot } from "../state/current-compression"
@@ -457,8 +456,6 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                     },
                     install: ({ prepared, bound, now, effects, accepted }: ExplicitQueueCandidate) => {
                         accepted?.beforeInstall?.()
-                        // CP-ctx-094 C-2: the invoking preparation's estimate, before this install's count write clears it.
-                        const preEstimate = state.nextRequestEstimate
                         // CP-037 B-1F — `effectiveOps`, and Gate C re-audit 4 moved WHERE it
                         // matters. This used to be load-bearing because the degrade branch
                         // subtracted subsumed intents at this seam, so the disposition had to
@@ -559,34 +556,14 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                             completeAppliedReset(state, now)
                         }
                         accepted?.installed?.()
-                        // CP-ctx-094 C-2: the figure this installation left, taken inside the lane from the count it
-                        // just armed; nothing when it armed none (`approx` null), so an older figure is never relabelled.
-                        const appliedFigure = applied.opCount > 0
-                            ? formatAppliedContextFigure(state, config, { estimate: preEstimate, installed: approx !== null })
-                            : ""
-                        return { applied, approx, completedReset: completesReset, appliedFigure }
+                        return { applied, approx, completedReset: completesReset }
                     },
                     abandon: ({ accepted }: ExplicitQueueCandidate) => accepted?.abandon?.(),
                 }
-                const { applied, approx, completedReset, appliedFigure } =
+                const { applied, approx, completedReset } =
                     await runWithExplicitQueueApplicationFence(state, () =>
                         runDurableMutation(sessionId, durableMutation),
                     )
-                // CP-ctx-094 C-2: the figure this application left, stored now so the next model call reads it after
-                // any figure the invoking request's preparation had queued (which describes the request before the
-                // application). `storeNotice` stores only for the invoking row's stored carrier and never throws; this
-                // runs after install, so a failure here cannot unwind landed work.
-                if (appliedFigure && ctx.storeNotice) {
-                    try {
-                        // One notice per call occurrence: the invoking row and call. Core keeps one copy per key, so a
-                        // retried call is not repeated, and a call ID another row reuses is not mistaken for it.
-                        const callID = invocationCallId(toolCtx)
-                        if (callID) await ctx.storeNotice({ sessionID: sessionId, messageID: toolCtx.messageID,
-                            key: `apply:${toolCtx.messageID}:${callID}`, text: appliedFigure })
-                    } catch (error) {
-                        logger.warn("Post-application figure not stored; the application stands", { error: String(error) })
-                    }
-                }
                 // I-3: after the accepted commit and install, before the operator's notification. An application
                 // whose every operation was dropped applied nothing, so it makes no call (CP-ctx-080 I2).
                 const refreshed =

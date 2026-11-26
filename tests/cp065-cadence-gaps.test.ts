@@ -494,11 +494,13 @@ describe("CP065 §12.1 ICM cadence gaps", () => {
             )
             assert.equal(publication.notices.length, crossing ? 1 : 0)
             const text = publication.notices.map((n) => n.text).join("\n")
+            // CP-ctx-094 C-2: the prune staged above still stands, so the figure says it is not applied in it.
             assert.equal(
-                (text.match(/\[context:/g) ?? []).length,
+                (text.match(/\[context, staged queue not applied:/g) ?? []).length,
                 crossing ? 1 : 0,
                 "only the threshold event earns a figure",
             )
+            assert.equal((text.match(/\[context:/g) ?? []).length, 0, "no plain figure beside it")
             assert.ok(!text.includes("<context-topology>"), "staging never earns a map")
             assert.ok(!text.includes("ASSESSMENT CHECKPOINT"))
             publication.complete(crossing ? 650_000 : 500_000)
