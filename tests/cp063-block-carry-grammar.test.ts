@@ -954,6 +954,20 @@ describe("CP-ctx-063 — the production path, end to end", () => {
         assert.match(op.expandedSummary, /STORED BODY/, "and its stored text is carried")
     })
 
+    it("CP-ctx-095: an old padded alias refuses with guidance, logs once and leaves prior work staged", async () => {
+        const f = compressHarness({ outOfRangeBlock: true })
+        await f.run("(b2)\nA genuinely new conclusion about the second block.", { startId: "b2", endId: "b2" })
+        const before = structuredClone(f.state.stagedOps)
+        assert.equal(before.length, 1, "the unrelated operation really was staged")
+
+        const refusal = "Compress failed: `content.summary` contains a malformed block carry marker: `(b01)`. To carry a block, use its exact ref in parentheses, for example `(b3)`. This call staged nothing and did not change your queue."
+        await assert.rejects(() => f.run("(b01)\nA genuinely new conclusion about the first block."), { message: refusal })
+        assert.deepEqual(f.state.stagedOps, before)
+        const lines = f.logged.filter((line) => line.message === "compress refused - block placeholder")
+        assert.equal(lines.length, 1)
+        assert.equal(lines[0].fields.message, refusal)
+    })
+
     it("the SAME block mentioned mid-sentence stages NOTHING and refuses legibly", async () => {
         // The behavioural change, at the surface the agent actually touches: this exact call is
         // the shape that used to be accepted with the block's whole body compiled into the

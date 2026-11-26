@@ -1,4 +1,5 @@
-import { formatBlockRef, parseBlockRef, parseBoundaryId } from "../boundary-refs"
+import { formatBlockRef, parseBoundaryId } from "../boundary-refs"
+import { parseBlockRef } from "../ref-grammar"
 
 /**
  * CP-ctx-090 C2 — the note ICM 3.x shows as the result of a deliberately applied `compress` call,
@@ -36,7 +37,9 @@ const canonicalPreserve = (value: unknown) => {
 }
 const canonicalReplace = (value: unknown) => {
     if (typeof value !== "string") return undefined
-    const id = parseBlockRef(value)
+    // This describes a historical call, not a new replace argument. Keep CP-ctx-090's
+    // existing case/whitespace normalization; the shared parser still rejects unsafe IDs.
+    const id = parseBlockRef(value.trim().toLowerCase())
     return id === null ? undefined : formatBlockRef(id)
 }
 const list = (values: unknown, canonical: (value: unknown) => string | undefined): string[] | undefined => {

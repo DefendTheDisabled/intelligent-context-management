@@ -840,7 +840,7 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             }
 
             // 9-10. Parse and validate block placeholders from summary
-            const parsedPlaceholders = parseBlockPlaceholders(compressArgs.content.summary)
+            let parsedPlaceholders: ReturnType<typeof parseBlockPlaceholders> | undefined
             // CP-ctx-063 C4 — the ONLY logging this CP adds, deliberately in the shape the
             // successor observability CP's R1 proposes, so that general contract absorbs it
             // without a rewrite. The 17 silent tool classes and 8 silent CLI classes its sweep
@@ -861,6 +861,7 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             // direction; the silent direction would need the authored summary compared against
             // the agent's intent, which no log line can do.
             try {
+                parsedPlaceholders = parseBlockPlaceholders(compressArgs.content.summary)
                 validateSummaryPlaceholders(
                     parsedPlaceholders,
                     range.requiredBlockIds,
@@ -872,7 +873,7 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 logger.info("compress refused - block placeholder", {
                     range: `${boundaryRefForLog(compressArgs.content.startId)}→${boundaryRefForLog(compressArgs.content.endId)}`,
                     required: range.requiredBlockIds,
-                    carried: parsedPlaceholders.map((p) => p.blockId),
+                    carried: parsedPlaceholders?.map((p) => p.blockId),
                     replace: replaceBlockIds,
                     // `undefined` rather than `""` when absent, so `formatData`'s skip-on-nullish
                     // branch still drops the field exactly as it did before C4 was made
