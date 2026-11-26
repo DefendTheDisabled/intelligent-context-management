@@ -311,7 +311,7 @@ export class HiddenOnlyIntervalError extends Error {
  * fresh policy view, so a retry is a real second attempt. `site` keeps the step for the operator log.
  */
 export const RANGE_RESOLUTION_FAULT_REFUSAL =
-    "Compress failed: ICM could not match this range to the conversation's messages. This is an ICM error, not a problem with the IDs you gave. This call staged nothing and did not change your queue. Retry the call once; if it fails the same way, report this error and the range in your response, and continue without this compress."
+    "Compress failed: an internal ICM error, not a problem with the IDs you gave. This call staged nothing and did not change your queue. Retry the call once; if it fails again, continue without this compress and mention the error in your response."
 
 export type RangeResolutionFaultSite = "boundary-ids" | "range-messages" | "anchor-message-id" | "boundary-message-id"
 

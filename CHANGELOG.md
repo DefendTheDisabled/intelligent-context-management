@@ -24,17 +24,17 @@ unchanged. Beside that, an extract-distill call whose targets all failed no long
   message(s) (M tool call(s)) planned for summary replacement.` used to count the messages and tool calls in the
   range that the call would remove, including those earlier compressions had already folded into a block. It now
   counts only those still in the model's view when the call stages, as the user-only receipt has since 3.0.1, and
-  when the range holds earlier blocks it adds how many: `… planned for summary replacement; K earlier block(s) to
-  consolidate.` The `preserved within range` count likewise counts only individually preserved outputs in view.
-  What an ordinary call stages and applies is unchanged (CP-ctx-092).
+  when the range holds earlier blocks it says what the call does to them, in the tool's own words: `… planned for
+  summary replacement; K earlier block(s) carried, J replaced.`, either part alone when the other is zero. The
+  `preserved within range` count likewise counts only individually preserved outputs in view. What an ordinary call
+  stages and applies is unchanged (CP-ctx-092).
 - **Compress's internal-fault refusal says what to do.** Seven guards that report an inconsistency inside ICM while
   resolving a compress range, which no agent input reaches, carried legacy text, shared with DCP's current
   compress, that named an internal step ("Failed to map boundary matches back to raw messages", "Failed to resolve
-  boundary IDs"). They now say that ICM could not match the range to the conversation's messages, that this is an
-  ICM error and not the agent's IDs, that nothing staged, and to retry once and otherwise report the error and range
-  in the response and continue without the compress. The two guards that ran after the queue commit now run
-  before it, so "staged nothing" holds at every site. With debug logging on, the log records which step failed (`Compress refused - range
-  resolution fault`, `site`) (CP-ctx-092).
+  boundary IDs"). They now say that this is an internal ICM error and not the agent's IDs, that nothing staged, and
+  to retry once and otherwise continue without the compress and mention the error in the response. The two guards
+  that ran after the queue commit now run before it, so "staged nothing" holds at every site. With debug logging
+  on, the log records which step failed (`Compress refused - range resolution fault`, `site`) (CP-ctx-092).
 
 ## [3.1.0-trial.3] - trial build, not released
 

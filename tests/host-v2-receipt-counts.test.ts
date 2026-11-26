@@ -2,7 +2,8 @@
 // the model's view, plus the earlier blocks it consolidates; the agent-facing result keeps its span counts.
 // Edited by: Partner-Opus 2026-11-21T13:40-06:00 — review: oracle reads tool parts from Core's presented rows; a kept
 // message with a dropped part; a range over an earlier compress's omission with no block; block-mode Items wording.
-// Edited by: Partner-Opus 2026-11-26T14:20-06:00 - CP-ctx-092: the agent-facing result now reports the same counts.
+// Edited by: Partner-Opus 2026-11-26T15:48-06:00 - CP-ctx-092: the agent-facing result reports the same counts, and
+// its block clause says which earlier blocks are carried and which replaced (Sean's DD-1 review; T-92j).
 /**
  * Sean's case (README screenshots): a compress whose range holds earlier blocks reported every raw message and tool
  * call in its span, the ones those blocks had already folded included, beside a token figure that counts only what is
@@ -11,9 +12,10 @@
  * (rows and their rendered parts), never ICM's own counting. The control is a range holding nothing an earlier
  * compress removed, where the receipt and the agent-facing result count the same thing and the text has no block part.
  *
- * CP-ctx-092 (T-92a-f): the agent-facing tool result now reports the receipt's counts, names the earlier blocks
- * (`; N earlier block(s) to consolidate`), and counts only preserved outputs in view. The staged operation keeps its raw removal
- * lists, which application reads; each test pins both. The control's result is byte-identical to the old formula's.
+ * CP-ctx-092 (T-92a-f, T-92j): the agent-facing tool result now reports the receipt's counts, then the earlier blocks by
+ * what the call does to each, in the compress tool's words (`; N earlier block(s) carried, M replaced`, either part alone
+ * when the other is zero), and counts only preserved outputs in view. The staged operation keeps its raw removal lists,
+ * which application reads; each test pins both. The control's result is byte-identical to the old formula's.
  */
 import assert from "node:assert/strict"
 import test from "node:test"
@@ -56,10 +58,10 @@ async function ref(h: Fixture, id: string) {
 }
 
 /** One compress through ICM's real tool, invoked from its own assistant row, in a management phase. */
-async function compress(h: Fixture, suffix: string, startId: string, endId: string, summary: string, preserve?: string[]) {
+async function compress(h: Fixture, suffix: string, startId: string, endId: string, summary: string, preserve?: string[], replace?: string[]) {
     h.window(1500, 1_000_000) // capacity phase opens; the input limit keeps overflow out of this test
     const id = `msg_stage${suffix}`, call = `call_stage${suffix}`
-    const args = { topic: `receipt ${suffix}`, content: { startId, endId, summary }, ...(preserve ? { preserve } : {}) }
+    const args = { topic: `receipt ${suffix}`, content: { startId, endId, summary }, ...(preserve ? { preserve } : {}), ...(replace ? { replace } : {}) }
     await h.prepare(id)
     assert.equal(h.state().contextAwareness.managementPhaseActive, true, "premise: a management phase")
     const at = (h.core.drive.snapshot().clock + 1) * 100
@@ -87,11 +89,22 @@ async function inViewBetween(h: Fixture, from: string, to: string) {
     }
 }
 
-/** The agent-facing result's counts. `blocks` is 0 when the sentence has no block clause. */
-const counts = (result: string) => {
-    const match = /: (\d+) message\(s\) \((\d+) tool call\(s\)\) planned for summary replacement(?:; (\d+) earlier block\(s\) to consolidate)?\./.exec(result)
+/** The agent-facing result's block clause: `; N earlier block(s) carried, M replaced`, either part alone, or none. */
+const CLAUSE = /: (\d+) message\(s\) \((\d+) tool call\(s\)\) planned for summary replacement(?:; (\d+) earlier block\(s\) (carried|replaced)(?:, (\d+) replaced)?)?\./
+const dispositions = (result: string) => {
+    const match = CLAUSE.exec(result)
     assert.ok(match, result)
-    return { messages: Number(match[1]), tools: Number(match[2]), blocks: match[3] === undefined ? 0 : Number(match[3]) }
+    const first = match[3] === undefined ? 0 : Number(match[3])
+    return match[4] === "replaced"
+        ? { carried: 0, replaced: first }
+        : { carried: first, replaced: match[5] === undefined ? 0 : Number(match[5]) }
+}
+/** The agent-facing result's counts. `blocks` is the clause's carried plus replaced, 0 when there is no clause. */
+const counts = (result: string) => {
+    const match = CLAUSE.exec(result)
+    assert.ok(match, result)
+    const { carried, replaced } = dispositions(result)
+    return { messages: Number(match[1]), tools: Number(match[2]), blocks: carried + replaced }
 }
 /** The staged compress operation's raw removal lists, which application reads and CP-ctx-092 leaves unchanged. */
 const raw = (h: Fixture) => {
@@ -138,7 +151,7 @@ test("Sean's case: a compress over an earlier block counts the messages and tool
         assert.ok(!note.body.includes("▣ ICM | Queued compress"), "the body does not repeat the title's headline")
         // T-92a: the agent-facing result counts what the receipt counts, and names the block.
         assert.deepEqual(counts(result), { messages: oracle.messages.length, tools: oracle.tools.length, blocks: 1 }, result)
-        assert.ok(result.startsWith(`Queued compress for message range b${block} to ${endId}: 3 message(s) (2 tool call(s)) planned for summary replacement; 1 earlier block(s) to consolidate.`), result)
+        assert.ok(result.startsWith(`Queued compress for message range b${block} to ${endId}: 3 message(s) (2 tool call(s)) planned for summary replacement; 1 earlier block(s) carried.`), result)
         // What the call stages is unchanged: the raw removal lists still hold the span, folded rows included (5 and 4).
         assert.deepEqual(raw(h), { messages: oracle.spanMessages, tools: 4 }, "the staged operation keeps its raw lists")
         assert.deepEqual(rawIds(h), {
@@ -242,10 +255,54 @@ test("T-92e: a range of two earlier blocks alone reports no messages, no tool ca
         print("block-only", note)
         assert.equal(itemsLine(note), "→ Items: 2 earlier blocks consolidated", note.body)
         assert.equal(result.split("\n")[0],
-            `Queued compress for message range b${first} to b${second}: 0 message(s) (0 tool call(s)) planned for summary replacement; 2 earlier block(s) to consolidate.`)
+            `Queued compress for message range b${first} to b${second}: 0 message(s) (0 tool call(s)) planned for summary replacement; 2 earlier block(s) carried.`)
         const span = raw(h)
         assert.ok(span.messages > 0 && span.tools > 0, `premise: the raw lists hold the folded span (${JSON.stringify(span)})`)
     } finally { await h.close() }
+})
+
+/** Two adjacent earlier blocks, msg_body..msg_spare and msg_reading..msg_extra, applied; returns their IDs. */
+async function twoBlocks(h: Fixture) {
+    await compress(h, "1", await ref(h, "msg_body"), await ref(h, "msg_spare"), "The primary evidence establishes the needed facts.")
+    await h.execute("1")
+    const first = await firstBlock(h)
+    await compress(h, "2", await ref(h, "msg_reading"), await ref(h, "msg_extra"), "The later readings agree with it.")
+    await h.execute("2")
+    const second = h.state().compressSummaries.at(-1)!.blockId
+    assert.notEqual(second, first, "premise: a second block")
+    return { first, second }
+}
+
+test("T-92j: the block clause says which earlier blocks the call carries and which it replaces", async (t) => {
+    await t.test("mixed: one carried by its line-final marker, one named in replace", async () => {
+        const { h, notes } = await fixture()
+        try {
+            const { first, second } = await twoBlocks(h)
+            const before = notes.length
+            const result = await compress(h, "3", `b${first}`, `b${second}`,
+                `Earlier evidence:\n(b${first})\nA fresh account of the later readings, which agree with it.`, undefined, [`b${second}`])
+            assert.equal(result.split("\n")[0],
+                `Queued compress for message range b${first} to b${second}: 0 message(s) (0 tool call(s)) planned for summary replacement; 1 earlier block(s) carried, 1 replaced.`)
+            assert.deepEqual(dispositions(result), { carried: 1, replaced: 1 })
+            // The receipt keeps its one consolidated count, which the two dispositions sum to.
+            assert.equal(itemsLine(notes[before]), "→ Items: 2 earlier blocks consolidated", notes[before]?.body)
+            const op: any = h.state().stagedOps.at(-1)
+            assert.deepEqual(op.consumedBlockIds, [first, second], "the staged operation consumes both, as before")
+        } finally { await h.close() }
+    })
+    await t.test("replaced only: both blocks named in replace", async () => {
+        const { h, notes } = await fixture()
+        try {
+            const { first, second } = await twoBlocks(h)
+            const before = notes.length
+            const result = await compress(h, "3", `b${first}`, `b${second}`,
+                "One fresh synthesis of the primary evidence and the later readings.", undefined, [`b${first}`, `b${second}`])
+            assert.equal(result.split("\n")[0],
+                `Queued compress for message range b${first} to b${second}: 0 message(s) (0 tool call(s)) planned for summary replacement; 2 earlier block(s) replaced.`)
+            assert.deepEqual(dispositions(result), { carried: 0, replaced: 2 })
+            assert.equal(itemsLine(notes[before]), "→ Items: 2 earlier blocks consolidated", notes[before]?.body)
+        } finally { await h.close() }
+    })
 })
 
 test("T-92f: `preserved within range` counts only preserved outputs in view", async () => {

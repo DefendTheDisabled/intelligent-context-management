@@ -736,7 +736,7 @@ describe("CP-ctx-087 T-12 — the copy refusals and the compress suffix", () => 
             "Compress failed: `content.preserve` is misplaced",
             "Compress failed: `content.summary` holds an applied-call placeholder",
             "so the range holds nothing to compress",
-            "Compress failed: ICM could not match this range to the conversation's messages",
+            "Compress failed: an internal ICM error, not a problem with the IDs you gave",
             'throwCombinedIssues(issues, { prefix: "Compress failed:", suffix:',
         ]) site("compress-utils.ts", utils, opening)
         // The empty-range step-hold form inserts its sentence after the causes and keeps the literal's suffix.

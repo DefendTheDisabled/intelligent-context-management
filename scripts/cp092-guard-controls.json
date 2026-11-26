@@ -35,8 +35,8 @@
     {
         "id": "CP092-M2-clause-always",
         "file": "lib/tools/compress.ts",
-        "from": "consolidatedBlocks > 0 ? `; ${consolidatedBlocks} earlier block(s) to consolidate`",
-        "to": "consolidatedBlocks >= 0 ? `; ${consolidatedBlocks} earlier block(s) to consolidate`",
+        "from": ": replacedBlocks > 0 ? `; ${replacedBlocks} earlier block(s) replaced`\n                : \"\"",
+        "to": ": replacedBlocks > 0 ? `; ${replacedBlocks} earlier block(s) replaced`\n                : \"; 0 earlier block(s) carried\"",
         "tests": [
             "tests/host-v2-receipt-counts.test.ts"
         ],
@@ -52,6 +52,50 @@
             "tests/host-v2-receipt-counts.test.ts"
         ],
         "pattern": "^T-92e",
+        "expect": "killed"
+    },
+    {
+        "id": "CP092-M9-dispositions-inverted",
+        "file": "lib/tools/compress.ts",
+        "from": "injected.consumedBlockIds.filter((id) => carriedBlockIds.has(id))",
+        "to": "injected.consumedBlockIds.filter((id) => !carriedBlockIds.has(id))",
+        "tests": [
+            "tests/host-v2-receipt-counts.test.ts"
+        ],
+        "pattern": "^Sean's case",
+        "expect": "killed"
+    },
+    {
+        "id": "CP092-M9b-dispositions-inverted-control",
+        "file": "lib/tools/compress.ts",
+        "from": "injected.consumedBlockIds.filter((id) => carriedBlockIds.has(id))",
+        "to": "injected.consumedBlockIds.filter((id) => !carriedBlockIds.has(id))",
+        "tests": [
+            "tests/host-v2-receipt-counts.test.ts"
+        ],
+        "pattern": "^control: ",
+        "expect": "survived"
+    },
+    {
+        "id": "CP092-M10-mixed-drops-replaced",
+        "file": "lib/tools/compress.ts",
+        "from": "`; ${carriedBlocks} earlier block(s) carried, ${replacedBlocks} replaced`",
+        "to": "`; ${carriedBlocks} earlier block(s) carried`",
+        "tests": [
+            "tests/host-v2-receipt-counts.test.ts"
+        ],
+        "pattern": "^T-92j",
+        "expect": "killed"
+    },
+    {
+        "id": "CP092-M11-replaced-only-says-carried",
+        "file": "lib/tools/compress.ts",
+        "from": ": replacedBlocks > 0 ? `; ${replacedBlocks} earlier block(s) replaced`",
+        "to": ": replacedBlocks > 0 ? `; ${replacedBlocks} earlier block(s) carried`",
+        "tests": [
+            "tests/host-v2-receipt-counts.test.ts"
+        ],
+        "pattern": "^T-92j",
         "expect": "killed"
     },
     {

@@ -1203,8 +1203,17 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             // preserved or user messages; the raw removal lists still overstated it when the range
             // held messages an earlier compression had folded, which the agent no longer sees.
             // CP-ctx-092: the receipt's counts above, what this operation takes out of the model's
-            // view, plus the earlier blocks the summary carries or replaces.
-            const blockClause = consolidatedBlocks > 0 ? `; ${consolidatedBlocks} earlier block(s) to consolidate` : ""
+            // view, then the earlier blocks by what the call does to each, in the compress tool's own
+            // words: carried when its (bN) ends a line of the summary, replaced when named in
+            // `replace`. `validateSummaryPlaceholders` refused an in-range block that is neither or
+            // both, so the two counts sum to `consolidatedBlocks`, the receipt's block count.
+            const carriedBlocks = injected.consumedBlockIds.filter((id) => carriedBlockIds.has(id)).length
+            const replacedBlocks = consolidatedBlocks - carriedBlocks
+            const blockClause =
+                carriedBlocks > 0 && replacedBlocks > 0 ? `; ${carriedBlocks} earlier block(s) carried, ${replacedBlocks} replaced`
+                : carriedBlocks > 0 ? `; ${carriedBlocks} earlier block(s) carried`
+                : replacedBlocks > 0 ? `; ${replacedBlocks} earlier block(s) replaced`
+                : ""
             // CP-ctx-082 C1 — a normalized side reports the ref actually used and says why; an
             // unnormalized side echoes the agent's argument, so the ordinary result is unchanged.
             const normalizedStart = normalized.find((n) => n.side === "start")
