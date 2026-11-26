@@ -24,6 +24,13 @@ import { createFake } from "../.c0/packages/core/test/acf/context/fake"
 import { SESSION, facts, decodeRow } from "../.c0/packages/core/test/acf/context/suite"
 import { loadA3V1, hostSource } from "./host-v2-a3-v1"
 import { v1PhaseOracle, v1OracleSkip } from "./v1-phase-oracle"
+import { afterCp091Notice } from "./cp091-prompt-fences"
+
+// CP-ctx-091 C7 changed the checkpoint and management-entry directives after pinned v1, which never carries it: the
+// v1 side of every notice comparison goes through C7's exact forward map (tests/cp091-prompt-fences.ts), and the
+// test proves both directives were mapped, so the comparison still pins every other byte to v1.
+const cp091 = { checkpoint: 0, entry: 0 }
+const forward = (text: string) => { const r = afterCp091Notice(text); cp091.checkpoint += r.checkpoint; cp091.entry += r.entry; return r.text }
 
 type Mode = "optimize" | "cyclic" | "compact"
 type Carrier = "allow" | "refuse"
@@ -297,7 +304,7 @@ async function exercise(oracle: Oracle, c: Case) {
             const hideKey = c.ghostAtFirstSight && row === 1 ? "prep:msg_response_0" : undefined
             const preparedV1 = await oracle.prepare(expected, config, logger, raw, id, c.carrier, write, hideKey)
             const expectedVisible = raw.filter((message) => message.info.notice && message.info.notice.key !== hideKey)
-                .map((message) => ({ key: message.info.notice.key, text: message.parts[0].text }))
+                .map((message) => ({ key: message.info.notice.key, text: forward(message.parts[0].text) }))
             const retries = row === 0 ? (c.fault === "snapshot-reject" ? 2 : 1) : 0
             let native: any
             for (let attempt = 0; ; attempt++) {
@@ -309,8 +316,9 @@ async function exercise(oracle: Oracle, c: Case) {
                 assert.equal(h.captures(), row + 1, "R39: no second policy clock on a provider retry")
                 assert.deepEqual(h.decisions.at(-1), preparedV1.decision, "per-row decision before injection clears exit fields")
                 assert.deepEqual(policyTrace(h.state), policyTrace(expected), `${JSON.stringify(c)} row ${row} attempt ${attempt}`)
-                assert.deepEqual(h.writes, v1Writes, "captured prep:<row> payload/key/write cadence equals external v1")
-                assert.deepEqual(captured.tail, preparedV1.tail, "allow tail bytes equal the external v1 producer")
+                assert.deepEqual(h.writes, v1Writes.map(({ key, text }) => ({ key, text: forward(text) })),
+                    "captured prep:<row> payload/key/write cadence equals external v1 (CP-ctx-091 C7 applied)")
+                assert.deepEqual(captured.tail, preparedV1.tail.map(forward), "allow tail bytes equal the external v1 producer (CP-ctx-091 C7 applied)")
                 assert.deepEqual(captured.visible, expectedVisible, "actual prepared-request notice payload trace")
                 comparisons++
                 attempts.push(`${id}:${attempt}`)
@@ -447,6 +455,7 @@ test("A3 bounded assembled differential: external v1 policy/producers, real C0 f
     }
     assert.equal(oracle.comparisons(), ROUTES.length * 16 * 9, "no skipped/empty external oracle run")
     assert.equal(compared, ROUTES.length * (12 * 11 + 4 * 10), "each fake-provider attempt compared")
+    assert.ok(cp091.checkpoint > 0 && cp091.entry > 0, `CP-ctx-091 C7 map exercised on both directives: ${JSON.stringify(cp091)}`)
     t.diagnostic(JSON.stringify({ ...oracle.evidence, policyRows: oracle.comparisons(), comparedAttempts: compared,
         boundary: "fixture figures; restricted lowering; no M2a/native runner or converter/floor acceptance" }))
 })

@@ -125,6 +125,20 @@ export const CP091_CHECKPOINT_SCOPE = {
     current: "Assess your context against that trajectory",
     proposed: "Assess your whole context against that trajectory",
 } as const
+/**
+ * The forward of C7 on a rendered runtime directive, for suites that compare 3.x's notices with pinned v1's producer
+ * (v1 never carries CP-ctx-091): each directive's own scope span, keyed by the words that follow it, so the checkpoint
+ * and the management-entry directive each get their own proposed span and no other text changes. Its exact inverse is
+ * beforeCp091. `checkpoint` and `entry` count the spans mapped, so a caller can prove each directive was exercised.
+ */
+export function afterCp091Notice(text: string): { text: string; checkpoint: number; entry: number } {
+    const tail = { checkpoint: " and the project's evolution \u2014 would refining", entry: " and the project's evolution, then reconcile" }
+    let checkpoint = 0, entry = 0
+    const out = text
+        .replaceAll(CP091_CHECKPOINT_SCOPE.current + tail.checkpoint, () => { checkpoint++; return CP091_CHECKPOINT_SCOPE.proposed + tail.checkpoint })
+        .replaceAll(CP091_ENTRY_SCOPE.current + tail.entry, () => { entry++; return CP091_ENTRY_SCOPE.proposed + tail.entry })
+    return { text: out, checkpoint, entry }
+}
 /** Only compact renders carry this sentence (system.md <mode-compact> entry line). */
 const COMPACT_RENDER_MARK = "It is available whenever this mode is in work phase."
 
