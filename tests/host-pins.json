@@ -1,6 +1,6 @@
 {
     "about": "acf-opencode commits that ICM's tests, instruments and scripts name, and whether acf-opencode's published history holds them. Public ones are in acf-main-v2, which acf-opencode publishes without rewriting its history. Maintainer-only ones are from acf-opencode's unpublished 1.x line: a test that reads one skips, naming the commit, when ICM_HOST_REPO lacks it, and ICM_REQUIRE_V1_ORACLES=1 turns that skip into a failure (tests/local-checkouts.ts). `readers` are the files that read a maintainer-only commit from Git; its other sites cite it as a label. tests/host-pins.test.ts checks this file against the tree. tests/history-pins.json lists this repository's own commits.",
-    "checkedAgainst": "acf-opencode acf-main-v2 at 6612d80d56, the commit to be tagged v2.2.5-acf.1, 2026-11-20",
+    "checkedAgainst": "acf-opencode local v2.2.5-acf.1 (tag object 36cf6fbd86d0443eef61192fb7e97421456a3fee, commit fee496ac35ffb73dac209a596ee7b0daf859bdf7), 2026-11-26; public fork not verified",
     "maintainerOnly": [
         {
             "commit": "9d75c7495ee577509fd158c2c6ac752880e8f3c0",
@@ -54,7 +54,7 @@
     ],
     "public": [
         {
-            "commit": "7de7ae1b28108e339ed07a23260160a9ce9a24c2",
+            "commit": "c9bb925cd748e24d325eb41a5bb70917aebfdea7",
             "sites": [
                 "c0-pin.json",
                 "tests/fixtures/icm3-a1.json"
