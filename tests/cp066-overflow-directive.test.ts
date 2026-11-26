@@ -45,7 +45,7 @@ const EXPECTED_NEW_CASE = [
     "OVERFLOW-THRESHOLD. ICM's preflight projection initially crossed the safety-buffer threshold below — and indicated risk of exceeding — the model input limit, the hard ceiling past which a request cannot be sent. ICM did not withhold text tool output after applying the queue:",
     "",
     // CP-ctx-094 C-4 (CP-ctx-085 D-11) names the queue's figure as its net change; the rest of §3.10 is unchanged.
-    "Your queued management (3 operations, ~12K net removed) was applied first; nothing remains staged.",
+    "Your queued management (3 operations, ~12K tokens net removed) was applied first; nothing remains staged.",
     "",
     "· No text tool output was withheld. Non-withholdable content may still be present; the preflight projection below shows the remaining margin or overage.",
     "",
@@ -356,7 +356,7 @@ describe("CP-ctx-066 P5 — T4b: actual Core floor and native driver delivery", 
         // The directive the agent receives.
         const text = actual.text
         assert.equal(occurrences(text, "OVERFLOW-THRESHOLD."), 1, "one directive")
-        assert.ok(actual.receipt!.queueApplied!.totalDelta > 0, "the actual applied queue earns real relief")
+        assert.ok((actual.receipt!.queueApplied!.totalDelta ?? 0) > 0, "the actual applied queue earns real relief")
         assert.match(text, /\(1 operation, ~[^)]+\) was applied first; nothing remains staged\./)
         assert.ok(text.includes(`What to do next is your call:\n${NEW_KEEP}\n${NEW_MORE}`))
         assert.ok(!text.includes("Recover capacity if possible"))

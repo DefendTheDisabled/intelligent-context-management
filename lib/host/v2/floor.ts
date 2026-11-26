@@ -344,6 +344,12 @@ export function floorBatchWithholdingOnly(
     return batch.batch.records.every((record) => withholdingKind(record)) && retire.every((id) => withholdingKind(byID.get(id)))
 }
 /** Core authors record batches. A zero-result attempt may settle its owned state directly. */
+/** CP-ctx-094 C-4: an accepted correction's queue-only net change (its primary currency), or null when it carries none. */
+function acceptedQueueTotal(delta: AccountingDelta | null): number | null {
+    const total = delta?.management?.total
+    return typeof total === "number" && Number.isFinite(total) ? total : null
+}
+
 export function createIcmV2Floor(options: Accounting & {
     context: ContextDomain; getSlot: (id: string) => RecordsSession; config: PluginConfig; logger: Logger
     state?: (slot: RecordsSession) => FloorState; now?: () => number
@@ -841,7 +847,13 @@ export function createIcmV2Floor(options: Accounting & {
                     if (batch.batch.records.some((record) => (record.meta as any)?.kind === "withholding"))
                         enterOverflowPhase(live, live.contextAwareness.lastTokenCount, logger)
                 }
-                if (batch.queueApplied) batch.queueApplied = { ...batch.queueApplied, completedReset: completesReset }
+                // CP-ctx-094 C-4: where Core normalized the commit, the directive reports what the ACCEPTED queue changed:
+                // the correction's management-only total (`priceRevision` prices it with this revision's new
+                // withholding disabled), which can differ in sign from the proposal's. Never the whole revision's
+                // total, which counts withholding too. Unknown when the correction carries none; the directive then
+                // states no figure.
+                if (batch.queueApplied) batch.queueApplied = { ...batch.queueApplied, completedReset: completesReset,
+                    ...(actual ? { totalDelta: acceptedQueueTotal(decodeAccountingDelta(actual.delta)) } : {}) }
                 markPersistPending(live, "overflow-queue-apply")
             }
             live.overflowEventThisStep = true

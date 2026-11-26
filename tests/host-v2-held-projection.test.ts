@@ -122,10 +122,12 @@ for (const reasoning of [true, false]) test(`actual HOLD projection: ${reasoning
     const input = JSON.stringify({ path: "evidence.ts" }), outputTokens = encode(h.output).length
     const notice = buildOverflowReplacementNotice("call-read", { tool: "grep", tier: "rerun-safe", estimatedTokens: outputTokens })
     const net = encode([input, h.output + suffix].join(" ")).length - encode([input, notice + suffix].join(" ")).length
-    // CP-ctx-094 C-1: the call is on the reading's own row, so its input is inside the reading (generated as output);
-    // only the labelled result is growth. The floor's net (above) still prices the whole part on both sides.
-    const expectedBefore = h.tokens.input + h.tokens.output + h.tokens.reasoning + encode(h.output + suffix).length + 4 + 65
-    const expectedAfter = h.tokens.input + h.tokens.output + h.tokens.reasoning + encode(notice + suffix).length + 4 + 65
+    // CP-ctx-094 C-1: the call is on the reading's own row, so its input is inside that reading's output as far as
+    // the output holds it; the rest is charged back. Here the output is 1 token, so all but 1 of the input stays
+    // growth. The floor's net (above) still prices the whole part on both sides.
+    const uncovered = Math.max(0, encode(input).length - h.tokens.output)
+    const expectedBefore = h.tokens.input + h.tokens.output + h.tokens.reasoning + encode(h.output + suffix).length + uncovered + 4 + 65
+    const expectedAfter = h.tokens.input + h.tokens.output + h.tokens.reasoning + encode(notice + suffix).length + uncovered + 4 + 65
     assert.equal(before.projection.figure, expectedBefore)
     if (!reasoning) assert.notEqual(net, encode(h.output + suffix).length - encode(notice + suffix).length)
     const result = await h.core.drive.floor({ sessionID: SESSION, mode: "prepare", revision: before.f.revision,
@@ -180,8 +182,10 @@ test(`HOLD tail discriminator: same stored user tail ${timing}`, async (t) => {
     const tailTexts = tails[0].content.map((part: any) => { assert.equal(part.type, "text"); return part.text as string })
     assert.match(resultTexts.join("\n"), /<icm-id>msg\d+<\/icm-id>$/)
     assert.match(tailTexts.join("\n"), /<icm-id>msg\d+<\/icm-id>$/)
-    // CP-ctx-094 C-1: the call's input is inside the reading of the row that generated it; its result and the tail are not.
-    const body = encode([resultTexts.join("\n\n"), ...tailTexts].join(" ")).length
+    // CP-ctx-094 C-1: the call's input is inside the reading of the row that generated it as far as its output (1 token
+    // here) holds it; the rest, the result and the tail are growth.
+    const body = encode([resultTexts.join("\n\n"), ...tailTexts].join(" ")).length +
+        Math.max(0, encode(JSON.stringify(call.input)).length - h.tokens.output)
     const expected = h.tokens.input + h.tokens.output + h.tokens.reasoning + body + 2 * 4 + 65
     const tailMass = encode(tailTexts.join(" ")).length + 4
     t.diagnostic(JSON.stringify({ timing, loadedTailSeq: after.tailSeq, before: before.projection.figure,

@@ -246,7 +246,7 @@ export async function activateIcmV2Services(
             ...services.toolBridge,
             refreshInstructions,
             // CP-ctx-094 C-2: execute-management's post-application figure, through the request driver's writer.
-            storeNotice: (input: { sessionID: string; key: string; text: string }) => assembly!.driver.storeEventNotice(input),
+            storeNotice: (input: { sessionID: string; messageID: string; key: string; text: string }) => assembly!.driver.storeEventNotice(input),
         }
         tools = await registerManagementTools(
             ctx,

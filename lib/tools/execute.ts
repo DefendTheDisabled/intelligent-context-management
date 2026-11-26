@@ -457,6 +457,8 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                     },
                     install: ({ prepared, bound, now, effects, accepted }: ExplicitQueueCandidate) => {
                         accepted?.beforeInstall?.()
+                        // CP-ctx-094 C-2: the invoking preparation's estimate, before this install's count write clears it.
+                        const preEstimate = state.nextRequestEstimate
                         // CP-037 B-1F — `effectiveOps`, and Gate C re-audit 4 moved WHERE it
                         // matters. This used to be load-bearing because the degrade branch
                         // subtracted subsumed intents at this seam, so the disposition had to
@@ -557,24 +559,30 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                             completeAppliedReset(state, now)
                         }
                         accepted?.installed?.()
-                        return { applied, approx, completedReset: completesReset }
+                        // CP-ctx-094 C-2: the figure this installation left, taken inside the lane from the count it
+                        // just armed; nothing when it armed none (`approx` null), so an older figure is never relabelled.
+                        const appliedFigure = applied.opCount > 0
+                            ? formatAppliedContextFigure(state, config, { estimate: preEstimate, installed: approx !== null })
+                            : ""
+                        return { applied, approx, completedReset: completesReset, appliedFigure }
                     },
                     abandon: ({ accepted }: ExplicitQueueCandidate) => accepted?.abandon?.(),
                 }
-                const { applied, approx, completedReset } =
+                const { applied, approx, completedReset, appliedFigure } =
                     await runWithExplicitQueueApplicationFence(state, () =>
                         runDurableMutation(sessionId, durableMutation),
                     )
                 // CP-ctx-094 C-2: the figure this application left, stored now so the next model call reads it after
                 // any figure the invoking request's preparation had queued (which describes the request before the
-                // application). Only for an application that applied something; `storeNotice` decides the carrier and
-                // never throws, and this runs after install, so a failure here cannot unwind landed work.
-                if (applied.opCount > 0 && ctx.storeNotice) {
+                // application). `storeNotice` stores only for the invoking row's stored carrier and never throws; this
+                // runs after install, so a failure here cannot unwind landed work.
+                if (appliedFigure && ctx.storeNotice) {
                     try {
-                        const figure = formatAppliedContextFigure(state, config)
-                        // One notice per invoking call: Core keeps one copy per key, so a retried call is not repeated.
-                        const key = `apply:${invocationCallId(toolCtx) ?? toolCtx.messageID}`
-                        if (figure) await ctx.storeNotice({ sessionID: sessionId, key, text: figure })
+                        // One notice per call occurrence: the invoking row and call. Core keeps one copy per key, so a
+                        // retried call is not repeated, and a call ID another row reuses is not mistaken for it.
+                        const callID = invocationCallId(toolCtx)
+                        if (callID) await ctx.storeNotice({ sessionID: sessionId, messageID: toolCtx.messageID,
+                            key: `apply:${toolCtx.messageID}:${callID}`, text: appliedFigure })
                     } catch (error) {
                         logger.warn("Post-application figure not stored; the application stands", { error: String(error) })
                     }

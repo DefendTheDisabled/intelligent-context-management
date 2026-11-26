@@ -1195,7 +1195,8 @@ export interface SessionState {
      *  survives applyOverflowProtection so inject can render the queue-applied directive variant. */
     overflowQueueAppliedThisStep?: {
         opCount: number
-        totalDelta: number
+        /** The queue's net content change (before minus after); `null` when the accepted amount is unknown (CP-ctx-094 C-4). */
+        totalDelta: number | null
         guardedRemoval?: boolean
         /**
          * CP-036 §6.4 — this applied queue COMPLETED an in-session reset. Required rather

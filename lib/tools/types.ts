@@ -33,9 +33,12 @@ export interface ManageToolContext {
      */
     refreshInstructions?: import("../host/v2/instruction-refresh").InstructionRefresh
     /**
-     * CP-ctx-094 C-2: stores one ICM event notice now, for the next model call, when the session's current request
-     * used stored delivery; otherwise, or with no live session entry, it stores nothing. Never throws. The request
+     * CP-ctx-094 C-2: stores one ICM event notice now, for the next model call, when the request that prepared the
+     * invoking row (`messageID`) used stored delivery; otherwise it stores nothing. Never throws. The request
      * driver supplies it (`storeEventNotice`); absent, nothing is stored.
      */
-    storeNotice?: (input: { sessionID: string; key: string; text: string }) => Promise<"stored" | "refused" | undefined>
+    storeNotice?: (input: { sessionID: string; messageID: string; key: string; text: string }) => Promise<StoreNoticeOutcome>
 }
+
+/** `accepted`: Core holds the notice (a new row, or the copy it already held for that key). */
+export type StoreNoticeOutcome = "accepted" | "refused" | "failed" | "skipped"

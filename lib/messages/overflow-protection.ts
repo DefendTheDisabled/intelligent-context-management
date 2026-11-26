@@ -55,6 +55,7 @@ import {
 } from "../shared-utils"
 import {
     extractToolContent,
+    extractToolInputContent,
     hasTokenizedAssistantUsage,
     requiresFullCurrentViewProjection,
     observeAppliedCallFirstTransform,
@@ -737,21 +738,20 @@ export function buildOverflowDirectiveText(
     const remainderThen = stagedRemainder
         ? `leaving ${stagedRemainder} operation${stagedRemainder === 1 ? "" : "s"} staged.`
         : "leaving nothing staged."
-    // CP-ctx-094 C-4 (CP-ctx-085 D-11): the applied queue's figure is its estimated NET content change, signed and
-    // named as such, the phrase the operator's execute receipt uses (CP-ctx-085 C-5). It is not freed input or
-    // headroom; the projected margin below states that. A bare `~X` read as relief and showed a net addition as
-    // a negative count with no unit.
-    const queueChange = queueApplied
-        ? queueApplied.totalDelta > 0
-            ? `~${formatTokenCount(queueApplied.totalDelta)} net removed`
-            : queueApplied.totalDelta < 0
-              ? `~${formatTokenCount(-queueApplied.totalDelta)} net added`
-              : "no net change"
-        : ""
+    // CP-ctx-094 C-4 (CP-ctx-085 D-11): the applied queue's figure is its estimated NET content change, signed, with
+    // its unit, and named as such, as the operator's execute receipt names it (CP-ctx-085 C-5). It is not freed input
+    // or headroom; the projected margin below states that. A bare `~X` read as relief and showed a net addition as a
+    // negative count. Where the accepted amount is unknown (`null`), no figure is stated.
+    const queueOps = queueApplied ? `${queueApplied.opCount} operation${queueApplied.opCount === 1 ? "" : "s"}` : ""
+    const queueChange = !queueApplied ? ""
+        : queueApplied.totalDelta === null ? queueOps
+        : queueApplied.totalDelta > 0 ? `${queueOps}, ~${formatTokenCount(queueApplied.totalDelta)} tokens net removed`
+        : queueApplied.totalDelta < 0 ? `${queueOps}, ~${formatTokenCount(-queueApplied.totalDelta)} tokens net added`
+        : `${queueOps}, no net change`
     const queueAppliedLine = queueApplied
         ? stored
-            ? `Your queued management (${queueApplied.opCount} operation${queueApplied.opCount === 1 ? "" : "s"}, ${queueChange}) was applied first, ${remainderThen}${queueApplied.completedReset ? " The staged reset queue applied and reset elevation closed before re-projection; overflow recovery continued from the transformed view." : ""}${queueApplied.guardedRemoval ? `\n\n${REMOVAL_GUARD_QUALIFIER}` : ""}`
-            : `Your queued management (${queueApplied.opCount} operation${queueApplied.opCount === 1 ? "" : "s"}, ${queueChange}) was applied first; ${remainderNow}${queueApplied.completedReset ? " The staged reset queue applied and reset elevation closed before re-projection; overflow recovery continues from the transformed view." : ""}${queueApplied.guardedRemoval ? `\n\n${REMOVAL_GUARD_QUALIFIER}` : ""}`
+            ? `Your queued management (${queueChange}) was applied first, ${remainderThen}${queueApplied.completedReset ? " The staged reset queue applied and reset elevation closed before re-projection; overflow recovery continued from the transformed view." : ""}${queueApplied.guardedRemoval ? `\n\n${REMOVAL_GUARD_QUALIFIER}` : ""}`
+            : `Your queued management (${queueChange}) was applied first; ${remainderNow}${queueApplied.completedReset ? " The staged reset queue applied and reset elevation closed before re-projection; overflow recovery continues from the transformed view." : ""}${queueApplied.guardedRemoval ? `\n\n${REMOVAL_GUARD_QUALIFIER}` : ""}`
         : ""
     const opening = hasWithheld
         ? "ICM withheld the output(s) below after its preflight projection crossed the safety buffer; each call ran and its full output is saved in your harness's session storage:"
@@ -889,7 +889,9 @@ export function projectOverflow(
     messages: WithParts[],
     compressionOmittedMessageIds: ReadonlySet<string>,
     counter?: OverflowTokenCounter,
-    appliedCalls: { survivalSource?: RawMessageIndex; offCharge?: number; actualPresentation?: boolean; anchorIndex?: number; prefixTexts?: readonly string[] } = {},
+    appliedCalls: { survivalSource?: RawMessageIndex; offCharge?: number; actualPresentation?: boolean; anchorIndex?: number; prefixTexts?: readonly string[]
+        /** CP-ctx-094 C-1: the anchor reading's visible output tokens, where the messages do not carry them (v2). */
+        anchorOutputTokens?: number } = {},
 ): OverflowProjection | null {
     observeAppliedCallFirstTransform(state, config)
     const cfg = getOverflowConfig(config)
@@ -920,6 +922,7 @@ export function projectOverflow(
         overflowCounter,
         appliedCalls.anchorIndex,
         appliedCalls.prefixTexts,
+        appliedCalls.anchorOutputTokens,
     )
     // CP-ctx-074 R-69: v2 prices labels and the allow tail already present in
     // the canonical request. Only their two v1 stand-ins disappear; framing,
@@ -1060,6 +1063,7 @@ function estimateCurrentProjection(
     counter: OverflowTokenCounter,
     anchorIndex?: number,
     prefixTexts: readonly string[] = [],
+    anchorOutputTokens?: number,
 ): ProjectionComponents {
     const anchorIdx = anchorIndex ?? resolveOverflowAnchorIndex(state, messages)
     const {
@@ -1073,6 +1077,7 @@ function estimateCurrentProjection(
         anchorIdx,
         counter,
         prefixTexts,
+        anchorOutputTokens,
     )
     const messageIdTags = estimateMessageIdTagBudget(
         state,
@@ -1119,6 +1124,8 @@ function estimatePostReadingGrowthForOverflow(
     // (no O value is written), so the map was always null and every covered-part arm below it was
     // never taken; they are removed, and every other line of the walk is unchanged.
     prefixTexts: readonly string[] = [],
+    /** CP-ctx-094 C-1: the anchor reading's visible output; absent, the anchor message's own `tokens.output`. */
+    anchorOutputTokens?: number,
 ): { tokens: number; imageMediaTokens: number; toolCount: number } {
     // R88's no-reading v2 caller supplies current system/tool-definition text.
     // It belongs to this SAME joined batch, not a separately priced marginal or
@@ -1132,10 +1139,15 @@ function estimatePostReadingGrowthForOverflow(
         messages,
         state.requestContext?.servingModel ?? state.replayedRequestModel,
     )
+    let uncoveredAnchorInput = 0
     for (let i = Math.max(0, anchorIdx); i < messages.length; i++) {
         const msg = messages[i]
         if (isMessageOutsideModelView(state, msg, compressionOmittedMessageIds)) continue
         const includeAllParts = anchorIdx === -1 || i > anchorIdx
+        // CP-ctx-094 C-1: whether the reading's output covers its own step's call inputs (below).
+        const coverage = includeAllParts ? null : anchorInputCoverage(msg, (texts) => tryCountBatch(counter, texts),
+            anchorOutputTokens ?? (msg.info as any).tokens?.output)
+        uncoveredAnchorInput += coverage?.uncovered ?? 0
         let countedThisMessage = false
         // CP-ctx-067 §B1: the reading anchor's R is already inside the base/carry.
         if (includeAllParts) {
@@ -1148,22 +1160,25 @@ function estimatePostReadingGrowthForOverflow(
         for (const part of msg.parts ?? []) {
             const p = part as any
             const side = includeAllParts ? null : anchorPartSide(msg, part)
-            // CP-ctx-094 C-1 — IN THE READING'S OWN STEP, A TOOL CALL'S INPUT IS INSIDE THE READING; ITS RESULT IS NOT.
+            // CP-ctx-094 C-1 — IN THE READING'S OWN STEP, A TOOL CALL'S INPUT IS INSIDE THE READING'S OUTPUT; ITS
+            // RESULT IS NOT.
             //
-            // The reading is that step's usage, `input + output + cache`, and its output is what the model generated
-            // in the step: its text, its reasoning and the tool calls it made. So a call's input (a compress
-            // summary, a file write) is already in the base, priced as output tokens; only the tool's result
-            // arrived after the reading. Charging the input again over-projected by its size: a daily-v2 census of
-            // 24,344 consecutive request pairs (November 25-26) found the projection's excess over the provider's
-            // input rising about one token per token of the anchor's tool input (Claude, GPT and DeepSeek counters
-            // alike) and not at all with its tool output. Text and reasoning at the anchor are skipped below for the
-            // same reason, so this makes the tool arm agree with them.
+            // The reading is that step's usage, `input + output + cache`, and its visible output is what the model
+            // generated in the step: its text and the tool calls it made. So a call's input (a compress summary, a
+            // file write) is already in the base, priced as output tokens; only the tool's result arrived after
+            // the reading. Charging the input again over-projected by its size. A daily-v2 census of 24,344
+            // consecutive request pairs (November 25-26) corroborates it on the Claude and GPT counters: where the
+            // step's inputs dominated, the projection's excess over the provider's input was about the step's
+            // whole output count, and it did not rise with tool output.
             //
-            // Only where the step evidence places the part in the measured step ("post"); v2's counting view gives
-            // every reading row that evidence (canonical-counting.ts: one row is one step). A message without step
-            // evidence keeps its earlier charge, as L9-R1 below declines there too. Earlier-step parts ("pre") stay
-            // skipped whole, inputs and results, as before. Non-anchor messages are unchanged.
-            const contribution = presentedPartContribution(p, { input: side !== "post" })
+            // Two conditions, each with its own evidence. The step evidence must place the part in the measured
+            // step ("post"); v2's counting view gives every reading row that evidence (canonical-counting.ts: one
+            // row is one step), and a message without it keeps its earlier charge, as L9-R1 below declines there.
+            // And the reading's output must be able to hold the inputs (`anchorInputCoverage`): the inputs are
+            // dropped from the batch and any part the output cannot hold is charged back, so an input-only or
+            // partly metered reading never under-projects. Earlier-step parts ("pre") stay skipped whole, inputs
+            // and results, as before. Non-anchor messages are unchanged.
+            const contribution = presentedPartContribution(p, { input: !(side === "post" && coverage?.covered) })
             if (!contribution) continue
             // CP-ctx-058 L9-R1 — AT THE ANCHOR MESSAGE, ONLY ITS FINAL STEP LIES OUTSIDE THE READING.
             //
@@ -1212,12 +1227,43 @@ function estimatePostReadingGrowthForOverflow(
                       contents,
                   )) +
             messageCount * PER_MESSAGE_OVERHEAD +
+            // CP-ctx-094 C-1: the reading step's call input its output could not hold, charged back.
+            uncoveredAnchorInput +
             // Added AFTER the degradation branch, never inside it: replayed reasoning is a reported
             // amount, not counted text, so byte-degrading it would mix two kinds of figure.
             reasoningGrowth,
         imageMediaTokens,
         toolCount,
     }
+}
+
+/**
+ * CP-ctx-094 C-1 — how much of the reading step's own call input that reading's output holds.
+ *
+ * `covered` says the inputs may leave the growth batch: the step has call inputs in its measured step, the reading
+ * reports a positive visible output, and the inputs counted in this currency. `uncovered` is what that output cannot
+ * hold, charged back as growth: the inputs' count above the output left once the step's own text (also visible
+ * output, and skipped as growth) is set against it. Without a positive output, when the step's text already fills
+ * it, or when a count fails, nothing is covered and the caller keeps the earlier charge: a reading that reports only
+ * input is no evidence that it holds the calls. The output is the visible output in the reading's own count (Core's `tokens.output`), never reasoning,
+ * which `readingCount` does not include. A count above the provider's makes `uncovered` larger, never smaller.
+ */
+export function anchorInputCoverage(
+    msg: WithParts,
+    count: (texts: string[]) => { ok: true; value: number } | { ok: false },
+    outputTokens: number | undefined,
+): { covered: boolean; uncovered: number } {
+    const measured = (msg.parts ?? []).filter((part: any) => anchorPartSide(msg, part) === "post")
+    const inputs = measured.flatMap((part: any) => part.type === "tool" ? extractToolInputContent(part) : [])
+    if (!inputs.length || !(typeof outputTokens === "number" && outputTokens > 0)) return { covered: false, uncovered: 0 }
+    const texts = measured.flatMap((part: any) => part.type === "text" && typeof part.text === "string" && part.text ? [part.text] : [])
+    const countedInputs = count(inputs)
+    const countedTexts = texts.length ? count(texts) : { ok: true as const, value: 0 }
+    if (!countedInputs.ok || !countedTexts.ok) return { covered: false, uncovered: 0 }
+    const room = outputTokens - countedTexts.value
+    // No room left once the step's text is set against it: the output is no evidence for any input.
+    if (room <= 0) return { covered: false, uncovered: 0 }
+    return { covered: true, uncovered: Math.max(0, countedInputs.value - room) }
 }
 
 function estimateMessageIdTagBudget(

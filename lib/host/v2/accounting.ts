@@ -496,9 +496,11 @@ export function createIcmV2Accounting(options: {
         return wholeRequestCounter(state, ownModel(prep.facts))
     }
     const forecastView = (valuation: SessionState, view: CountingView, counter: OverflowTokenCounter, request: LLMRequest | undefined,
-        fullView: boolean | undefined, anchorIndex: number) => projectOverflow(valuation, { ...config, compactionAuto: false,
+        fullView: boolean | undefined, anchorIndex: number, anchorOutputTokens?: number) => projectOverflow(valuation, { ...config, compactionAuto: false,
             contextAwareness: { ...config.contextAwareness, overflowProtection: { ...config.contextAwareness.overflowProtection, enabled: true } } },
-            view.messages, new Set(), counter, { offCharge: 0, actualPresentation: true, anchorIndex,
+            // CP-ctx-094 C-1: the counting view carries no usage on its messages; the reading's visible output bounds
+            // the reading row's own call input the growth walk may leave out.
+            view.messages, new Set(), counter, { offCharge: 0, actualPresentation: true, anchorIndex, anchorOutputTokens,
                 prefixTexts: fullView && request ? [
                     ...request.system.flatMap((part) => part.type === "text" ? [part.text] : []),
                     ...(request.tools.length ? [JSON.stringify(request.tools)] : []),
@@ -638,7 +640,7 @@ export function createIcmV2Accounting(options: {
             }
         }
         if (!change) for (const term of marks) recordDegradation(transaction, term)
-        const projection = forecastView(valuation, view, counter, request, prep.fullViewRequired, view.anchorIndex)
+        const projection = forecastView(valuation, view, counter, request, prep.fullViewRequired, view.anchorIndex, reading.tokens.output)
         // CP-ctx-058 §5.4 on the reading path: a count failure in this walk is recorded on the valuation's own copy of
         // the step's transaction (`cloneStateForValuation`), never on the live ledger, and reaches the estimate, the
         // frame and the debug line through this result, as a whole count's does (`completeView`).
@@ -979,7 +981,7 @@ export function createIcmV2Accounting(options: {
         const degraded = [...new Set([...delta.degraded ?? [], ...credit.degraded ?? []])]
         const post = estimatePostAnchorGrowth(projected, after.messages, { active: true, baselineCount: 0,
             baselineUsagePct: 0, overflowReasoningCarry: 0, anchorMessageId: reading.assistantMessageID,
-            anchorCreatedAt: prep.selected.info.time?.created ?? 0 }, new Set(), counter, true, after.anchorIndex)
+            anchorCreatedAt: prep.selected.info.time?.created ?? 0 }, new Set(), counter, true, after.anchorIndex, reading.tokens.output)
         const adjustment: RemovalAdjustment = { structureRevision: GUARDED_STRUCTURE_REVISION, preCount: base + restored,
             postCount: post, count: base + restored + post, preDelta: delta.pre, postDelta: delta.post, ...flags,
             baselineReasoningCarry: Math.max(0, projected.contextAwareness.overflowReasoningCarry -

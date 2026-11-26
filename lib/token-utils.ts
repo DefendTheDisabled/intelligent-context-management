@@ -460,9 +460,19 @@ export function overflowCounterForKind(kind: string): OverflowTokenCounter | nul
 }
 
 /**
+ * The call's own input as `extractToolContent` prices it (empty for a user shell row, which has no call input).
+ * CP-ctx-094 C-1 counts it separately to bound the input a reading's output can cover.
+ */
+export function extractToolInputContent(part: any): string[] {
+    if (part.state?.metadata?.icmCounted && part.state?.status === "completed") return []
+    if (!part.state?.input) return []
+    return [typeof part.state.input === "string" ? part.state.input : JSON.stringify(part.state.input)]
+}
+
+/**
  * `input: false` leaves out the call's own input (CP-ctx-094 C-1). Only the post-reading growth walks pass it, and
- * only for a tool part on the reading's own message: that row's provider reading counted the call it generated as
- * output, so its input is already inside the base, while its result came after the reading.
+ * only for a tool part in the reading's own step whose input that reading's output covers: the reading counted the
+ * call it generated as output, while its result came after the reading.
  */
 export function extractToolContent(part: any, options: { input?: boolean } = {}): string[] {
     const counted = part.state?.metadata?.icmCounted
@@ -473,13 +483,7 @@ export function extractToolContent(part: any, options: { input?: boolean } = {})
     // Extract tool input for ALL tools (not just edit/write/question).
     // Tool inputs contribute to context tokens and must be counted
     // when estimating savings from management.
-    if (options.input !== false && part.state?.input) {
-        const inputContent =
-            typeof part.state.input === "string"
-                ? part.state.input
-                : JSON.stringify(part.state.input)
-        contents.push(inputContent)
-    }
+    if (options.input !== false) contents.push(...extractToolInputContent(part))
 
     // Extract tool output or error
     if (part.state?.status === "completed" && part.state?.output) {

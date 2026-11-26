@@ -16,17 +16,21 @@ The system prompt, tool descriptions, schemas and configuration are unchanged.
 - **The figure read after `execute-management` describes the context it left.** Under stored notice delivery a
   status figure is first read at the next model call, so the figure an agent read after applying its queue was
   often the one computed before the application (in a 3.0.2 field check, 36 of 260 applications, a median 169.9K
-  too high). When an application applies at least one operation on a request with stored delivery, the tool now
-  also stores `ICM · [context after execute-management: ~X/Y tokens (~Z%) | …]`, which is read right after the
-  earlier figure at that same call. Nothing extra is stored under request-only delivery.
+  too high). When an application applies at least one operation and the request that invoked it used stored
+  delivery, the tool now also stores `ICM · [context after execute-management: ~X/Y tokens (~Z%) | …]`, read after
+  the earlier figure at that same call. It counts what the status line counts: the request just sent, after the
+  application, with retained reasoning and media included. Nothing extra is stored under request-only delivery.
 - **The projection no longer counts the latest measured step's tool-call inputs twice.** The provider's reading
-  already counts the calls a step generated as output; ICM also counted their inputs as new content. Status
+  counts the calls a step generated as visible output; ICM also counted their inputs as new content. Status
   figures, the overflow trigger and capacity entry, and the post-application estimate were too high by those
-  inputs (a compress summary or a file write can be thousands of tokens) until the next reading. Their results are
-  still counted, and everything after the reading is unchanged.
-- **The overflow directive names the applied queue's figure** as `~X net removed`, `~X net added` or `no net
-  change`, the operator receipt's phrase, where it printed a bare `~X` (and `~-X` for a queue that added content).
-
+  inputs (a compress summary or a file write can be thousands of tokens) until the next reading. An input now
+  leaves the projection only as far as the reading's reported output can hold it, so a reading that reports no
+  output, or too little, keeps the earlier charge. Results are still counted, and everything after the reading is
+  unchanged.
+- **The overflow directive names the applied queue's figure** as `~X tokens net removed`, `~X tokens net added` or
+  `no net change`, where it printed a bare `~X` (and `~-X` for a queue that added content). Where Core normalized
+  the floor's commit, the figure is what the accepted queue changed, whose sign can differ from the proposal's;
+  where that is unknown, no figure is stated.
 ## [3.1.0-trial.3] - trial build, not released
 
 The candidate for testing CP-ctx-090's display with its own prompts steering it, built for our own use. It rewords
