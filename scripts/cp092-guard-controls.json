@@ -119,5 +119,27 @@
         ],
         "pattern": "^T-92h",
         "expect": "killed"
+    },
+    {
+        "id": "CP092-M8-boundary-guard-after-staging",
+        "file": "lib/tools/compress.ts",
+        "from": "            const rawEndResult = {\n                messageId: getBoundaryMessageId(endReference),\n                messageIndex: endReference.rawIndex,\n            }\n            // CP-ctx-065: an empty execute may close the phase while this call awaits validation.\n            // Recheck immediately before the synchronous queue commit, not only at tool entry.\n            if (!state.contextAwareness.managementPhaseActive) {\n                throw new Error(PHASE_GATE_REFUSAL)\n            }\n            const staged = stageOperation(state, stagedInput)\n            policyView.retainQueueBasis()",
+        "to": "            // CP-ctx-065: an empty execute may close the phase while this call awaits validation.\n            // Recheck immediately before the synchronous queue commit, not only at tool entry.\n            if (!state.contextAwareness.managementPhaseActive) {\n                throw new Error(PHASE_GATE_REFUSAL)\n            }\n            const staged = stageOperation(state, stagedInput)\n            policyView.retainQueueBasis()\n            const rawEndResult = {\n                messageId: getBoundaryMessageId(endReference),\n                messageIndex: endReference.rawIndex,\n            }",
+        "tests": [
+            "tests/cp092-range-fault-text.test.ts"
+        ],
+        "pattern": "^T-92i \\(inconsistent view\\)",
+        "expect": "killed"
+    },
+    {
+        "id": "CP092-M8b-boundary-guard-after-staging-control",
+        "file": "lib/tools/compress.ts",
+        "from": "            const rawEndResult = {\n                messageId: getBoundaryMessageId(endReference),\n                messageIndex: endReference.rawIndex,\n            }\n            // CP-ctx-065: an empty execute may close the phase while this call awaits validation.\n            // Recheck immediately before the synchronous queue commit, not only at tool entry.\n            if (!state.contextAwareness.managementPhaseActive) {\n                throw new Error(PHASE_GATE_REFUSAL)\n            }\n            const staged = stageOperation(state, stagedInput)\n            policyView.retainQueueBasis()",
+        "to": "            // CP-ctx-065: an empty execute may close the phase while this call awaits validation.\n            // Recheck immediately before the synchronous queue commit, not only at tool entry.\n            if (!state.contextAwareness.managementPhaseActive) {\n                throw new Error(PHASE_GATE_REFUSAL)\n            }\n            const staged = stageOperation(state, stagedInput)\n            policyView.retainQueueBasis()\n            const rawEndResult = {\n                messageId: getBoundaryMessageId(endReference),\n                messageIndex: endReference.rawIndex,\n            }",
+        "tests": [
+            "tests/cp092-range-fault-text.test.ts"
+        ],
+        "pattern": "^T-92i \\(control: valid range\\)",
+        "expect": "survived"
     }
 ]

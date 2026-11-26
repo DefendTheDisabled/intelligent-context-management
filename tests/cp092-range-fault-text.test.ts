@@ -27,6 +27,8 @@ import {
     type BoundaryReference,
     type SearchContext,
 } from "../lib/tools/compress-utils.js"
+import { productionFixture } from "./cp054-production-fixture.js"
+import { createCompressTool } from "./kernel-tool-context.js"
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..")
 const SUFFIX = "This call staged nothing and did not change your queue."
@@ -65,7 +67,7 @@ describe("CP-ctx-092 C3 — range-resolution fault text", () => {
         assert.ok(RANGE_RESOLUTION_FAULT_REFUSAL.startsWith("Compress failed: "))
         assert.equal(RANGE_RESOLUTION_FAULT_REFUSAL.split(SUFFIX).length - 1, 1)
         assert.ok(RANGE_RESOLUTION_FAULT_REFUSAL.includes("not a problem with the IDs you gave"))
-        assert.ok(RANGE_RESOLUTION_FAULT_REFUSAL.endsWith("Retry the call once; if it fails the same way, report it and continue without this compress."))
+        assert.ok(RANGE_RESOLUTION_FAULT_REFUSAL.endsWith("Retry the call once; if it fails the same way, report this error and the range in your response, and continue without this compress."))
         for (const step of ["boundary matches", "raw messages", "resolve boundary IDs"])
             assert.equal(RANGE_RESOLUTION_FAULT_REFUSAL.includes(step), false, step)
     })
@@ -94,6 +96,59 @@ describe("CP-ctx-092 C3 — range-resolution fault text", () => {
         assert.equal(resolveAnchorMessageId(start), "msg_u")
         assert.equal(resolveAnchorMessageId({ kind: "compressed-block", rawIndex: 0, blockId: 1, anchorMessageId: "msg_u" }), "msg_u")
     })
+
+    // The re-review's witness: a policy view whose trusted end row has an empty raw ID (an inconsistent
+    // view, not anything an agent can send). The receipt-boundary guard fired AFTER staging, so the call
+    // queued a compress and then said it staged nothing. The guard now runs before the queue commit.
+    for (const arm of ["inconsistent view", "control: valid range", "control: unavailable end ID"] as const) {
+        it(`T-92i (${arm}): the real compress handler ${arm === "control: valid range" ? "stages" : "stages nothing"}`, async () => {
+            const f = productionFixture()
+            f.ready()
+            await f.own("compress-author")
+            const [start, end] = [f.ref("R1"), f.ref("R2")]
+            if (arm === "inconsistent view") {
+                const row = f.raw.find((m) => m.info.id === "R2")!
+                ;(row.info as any).id = ""
+                f.state.messageRefs.byRef.set(end, "")
+                f.state.messageRefs.byRawId.delete("R2")
+                f.state.messageRefs.byRawId.set("", end)
+            }
+            f.state.contextAwareness.lastManagementTimestamp = 12345
+            f.state.turnHasUnresolvedManagementRetry = false
+            const plan = f.state.planGeneration
+            const before = f.events.length
+            const run = createCompressTool(f.context).execute(
+                { topic: "cp092 fault", content: { startId: start, endId: arm === "control: unavailable end ID" ? "msg9999" : end,
+                    summary: "A consolidated summary of the selected range." } } as any,
+                f.callContext("compress-author", "compress-call"),
+            )
+            const events = () => f.events.slice(before)
+            const faultLog = () => events().filter((e) => e.message === "Compress refused - range resolution fault")
+            if (arm === "control: valid range") {
+                assert.match(String(await run), /^Queued compress for message range /)
+                assert.equal(f.state.stagedOps.length, 1)
+                assert.equal(faultLog().length, 0)
+                return
+            }
+            await assert.rejects(run, (error: any) => {
+                if (arm === "inconsistent view") assert.equal(error?.message, RANGE_RESOLUTION_FAULT_REFUSAL)
+                else assert.match(String(error?.message), /endId msg9999 is not available in the current conversation context/)
+                return true
+            })
+            assert.equal(f.state.stagedOps.length, 0, "nothing staged")
+            assert.equal(f.state.planGeneration, plan, "the plan is not recomposed")
+            assert.equal(events().some((e) => e.message === "Operation staged"), false, "no staging was logged")
+            assert.equal(f.state.contextAwareness.lastManagementTimestamp, 12345)
+            assert.equal(f.state.lastManagementSucceeded, false)
+            assert.equal(f.state.turnHasUnresolvedManagementRetry, true)
+            if (arm === "inconsistent view") {
+                assert.deepEqual(faultLog().map((e) => e.fields), [{ site: "boundary-message-id", messageID: "compress-author", callID: "compress-call" }])
+                assert.equal(faultLog()[0].level, "warn")
+            } else {
+                assert.equal(faultLog().length, 0, "an ordinary unavailable ID is not the fault")
+            }
+        })
+    }
 
     it("T-92h: neither old phrase remains in lib/; every former site throws the fault; the catch logs its site", () => {
         const files: string[] = []

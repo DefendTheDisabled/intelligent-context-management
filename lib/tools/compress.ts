@@ -1102,6 +1102,16 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 })
                 throw error
             }
+            // Raw-index boundary objects for the notification. Built before the queue commit
+            // (CP-ctx-092 C3): their guard throws a refusal that says this call staged nothing.
+            const rawStartResult = {
+                messageId: getBoundaryMessageId(startReference),
+                messageIndex: startReference.rawIndex,
+            }
+            const rawEndResult = {
+                messageId: getBoundaryMessageId(endReference),
+                messageIndex: endReference.rawIndex,
+            }
             // CP-ctx-065: an empty execute may close the phase while this call awaits validation.
             // Recheck immediately before the synchronous queue commit, not only at tool entry.
             if (!state.contextAwareness.managementPhaseActive) {
@@ -1163,16 +1173,6 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 rawMessages,
                 resolveQueueCurrencyIdentity(state, ctx.config, rawMessages),
             )
-
-            // Construct raw-index result objects for notification
-            const rawStartResult = {
-                messageId: getBoundaryMessageId(startReference),
-                messageIndex: startReference.rawIndex,
-            }
-            const rawEndResult = {
-                messageId: getBoundaryMessageId(endReference),
-                messageIndex: endReference.rawIndex,
-            }
 
             const currentParams = getCurrentParams(state, rawMessages, logger)
             await sendCompressNotification(
