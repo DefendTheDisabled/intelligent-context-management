@@ -47,10 +47,19 @@ test("A2 R58 non-null policy and transport agree on the same real R-tool/suffix 
     reference.contextAwareness.lastTokenCount = 10_000
     reference.contextAwareness.lastTokenCountProvenance = "measured"
     reference.overflowBoundEffects.reading = { messageId: id("reading"), timeCreated: 200, stepFinishPartId: finish.id }
-    const projected = v1.projectOverflow(reference, f.config, frame.view.messages, new Set(), frame.counter, { offCharge: 0 })
-    assert.ok(projected)
+    // CP-ctx-094 C-1 is an intended difference from v1: v1 charges the reading row's own call inputs as growth a
+    // second time, although the reading counted them as the output that generated the calls. The pinned kernel is
+    // therefore compared over the same view with those inputs (and only those) taken out; every other term is v1's.
+    const readingRow = frame.view.messages.find((message) => message.info.id === id("reading"))
+    assert.ok(readingRow?.parts.some((part: any) => part.type === "tool" && part.callID === "call_r58"), "the R tool is on the reading row")
+    const corrected = frame.view.messages.map((message) => message !== readingRow ? message : { ...message,
+        parts: message.parts.map((part: any) => part.type === "tool" ? { ...part, state: { ...part.state, input: undefined } } : part) })
+    const projected = v1.projectOverflow(reference, f.config, corrected, new Set(), frame.counter, { offCharge: 0 })
+    const uncorrected = v1.projectOverflow(reference, f.config, frame.view.messages, new Set(), frame.counter, { offCharge: 0 })
+    assert.ok(projected && uncorrected)
     assert.equal(transport.figure, actualBytes(projected))
-    t.diagnostic(`pinned ${V1_PIN}: policy=${policy}, transport=${transport.figure}, actual-byte v1=${actualBytes(projected)}`)
+    assert.ok(actualBytes(uncorrected) > transport.figure, "v1 itself charges the reading row's call input again")
+    t.diagnostic(`pinned ${V1_PIN}: policy=${policy}, transport=${transport.figure}, actual-byte v1=${actualBytes(projected)}, uncorrected v1=${actualBytes(uncorrected)}`)
 })
 
 test("A2 R55 inverted timestamps retain stored-position ordinary HOLD growth", async (t) => {

@@ -8,6 +8,25 @@ development session.
 
 ---
 
+## [Unreleased] - next model-visible cut: figures after an application (branch `agent/icm3-cut2-status`)
+
+Three changes to the context figures and text an agent reads right after a management application (CP-ctx-094).
+The system prompt, tool descriptions, schemas and configuration are unchanged.
+
+- **The figure read after `execute-management` describes the context it left.** Under stored notice delivery a
+  status figure is first read at the next model call, so the figure an agent read after applying its queue was
+  often the one computed before the application (in a 3.0.2 field check, 36 of 260 applications, a median 169.9K
+  too high). When an application applies at least one operation on a request with stored delivery, the tool now
+  also stores `ICM · [context after execute-management: ~X/Y tokens (~Z%) | …]`, which is read right after the
+  earlier figure at that same call. Nothing extra is stored under request-only delivery.
+- **The projection no longer counts the latest measured step's tool-call inputs twice.** The provider's reading
+  already counts the calls a step generated as output; ICM also counted their inputs as new content. Status
+  figures, the overflow trigger and capacity entry, and the post-application estimate were too high by those
+  inputs (a compress summary or a file write can be thousands of tokens) until the next reading. Their results are
+  still counted, and everything after the reading is unchanged.
+- **The overflow directive names the applied queue's figure** as `~X net removed`, `~X net added` or `no net
+  change`, the operator receipt's phrase, where it printed a bare `~X` (and `~-X` for a queue that added content).
+
 ## [3.1.0-trial.3] - trial build, not released
 
 The candidate for testing CP-ctx-090's display with its own prompts steering it, built for our own use. It rewords

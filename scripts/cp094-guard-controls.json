@@ -1,0 +1,156 @@
+[
+  {
+    "id": "CP094-C2-no-applied-notice",
+    "file": "lib/tools/execute.ts",
+    "from": "if (applied.opCount > 0 && ctx.storeNotice) {",
+    "to": "if (false && applied.opCount > 0 && ctx.storeNotice) {",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^POSITIVE \\(3117",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-unlabelled-figure",
+    "file": "lib/messages/applied-context-figure.ts",
+    "from": "APPLIED_FIGURE_LABEL + figure.slice(CONTEXT_FIGURE_LABEL.length)",
+    "to": "figure",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^POSITIVE \\(3117",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-stores-under-allow",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "if (!entry || !policy || policy.requestContext.requestOnly !== \"refuse\") return undefined",
+    "to": "if (!entry || !policy) return undefined",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^CONTROL: under request-only \\(allow\\)",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-execute-rethrows-writer-failure",
+    "file": "lib/tools/execute.ts",
+    "from": "logger.warn(\"Post-application figure not stored; the application stands\", { error: String(error) })",
+    "to": "throw error",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^CONTROL: a throwing writer",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-driver-rethrows-writer-failure",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "logger(sessionID).error(\"ICM notice storage failed\", { key: input.key, error: String(error) })",
+    "to": "throw error",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^CONTROL: the driver's writer",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C1-walk-charges-anchor-input",
+    "file": "lib/messages/overflow-protection.ts",
+    "from": "presentedPartContribution(p, { input: side !== \"post\" })",
+    "to": "presentedPartContribution(p)",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^POSITIVE vs CONFUSABLE",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C1-walk-drops-every-input",
+    "file": "lib/messages/overflow-protection.ts",
+    "from": "presentedPartContribution(p, { input: side !== \"post\" })",
+    "to": "presentedPartContribution(p, { input: false })",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^POSITIVE vs CONFUSABLE",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C1-hold-charges-anchor-input",
+    "file": "lib/state/post-management-baseline.ts",
+    "from": "{ input: !atAnchor || anchorPartSide(msg, part) !== \"post\" },",
+    "to": "{},",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^at the anchor only the result counts",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C1-hold-drops-every-input",
+    "file": "lib/state/post-management-baseline.ts",
+    "from": "{ input: !atAnchor || anchorPartSide(msg, part) !== \"post\" },",
+    "to": "{ input: false },",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^at the anchor only the result counts",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C1-extractor-ignores-option",
+    "file": "lib/token-utils.ts",
+    "from": "if (options.input !== false && part.state?.input) {",
+    "to": "if (part.state?.input) {",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^(POSITIVE vs CONFUSABLE|at the anchor only the result counts)",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C4-zero-reads-removed",
+    "file": "lib/messages/overflow-protection.ts",
+    "from": "? queueApplied.totalDelta > 0",
+    "to": "? queueApplied.totalDelta >= 0",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^(allow|refuse): removed, added and unchanged",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C4-negative-count",
+    "file": "lib/messages/overflow-protection.ts",
+    "from": "`~${formatTokenCount(-queueApplied.totalDelta)} net added`",
+    "to": "`~${formatTokenCount(queueApplied.totalDelta)} net added`",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^(allow|refuse): removed, added and unchanged",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C1-walk-ignores-step-evidence",
+    "file": "lib/messages/overflow-protection.ts",
+    "from": "presentedPartContribution(p, { input: side !== \"post\" })",
+    "to": "presentedPartContribution(p, { input: includeAllParts })",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^POSITIVE vs NO-EVIDENCE",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C1-hold-ignores-step-evidence",
+    "file": "lib/state/post-management-baseline.ts",
+    "from": "{ input: !atAnchor || anchorPartSide(msg, part) !== \"post\" },",
+    "to": "{ input: !atAnchor },",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^at the anchor only the result counts",
+    "expect": "killed"
+  }
+]

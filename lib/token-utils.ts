@@ -459,7 +459,12 @@ export function overflowCounterForKind(kind: string): OverflowTokenCounter | nul
     return null
 }
 
-export function extractToolContent(part: any): string[] {
+/**
+ * `input: false` leaves out the call's own input (CP-ctx-094 C-1). Only the post-reading growth walks pass it, and
+ * only for a tool part on the reading's own message: that row's provider reading counted the call it generated as
+ * output, so its input is already inside the base, while its result came after the reading.
+ */
+export function extractToolContent(part: any, options: { input?: boolean } = {}): string[] {
     const counted = part.state?.metadata?.icmCounted
     if (counted && part.state?.status === "completed")
         return [spliceShellBody(counted.head + counted.tail, counted.head.length, counted.head.length, part.state.output)]
@@ -468,7 +473,7 @@ export function extractToolContent(part: any): string[] {
     // Extract tool input for ALL tools (not just edit/write/question).
     // Tool inputs contribute to context tokens and must be counted
     // when estimating savings from management.
-    if (part.state?.input) {
+    if (options.input !== false && part.state?.input) {
         const inputContent =
             typeof part.state.input === "string"
                 ? part.state.input

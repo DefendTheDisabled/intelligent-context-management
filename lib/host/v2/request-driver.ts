@@ -1047,6 +1047,32 @@ export function createIcmV2RequestDriver(options: {
                 }
             }
         },
+        /**
+         * CP-ctx-094 C-2: one ICM event notice written now, outside any preparation, for the next model call (the
+         * post-application figure). Only when this session's current request used stored delivery: a request-only
+         * tail already carries the next preparation's figure in that same next call. Core keeps one copy per key and
+         * delivers waiting notices in admission order, so a notice written during a tool call follows the one its
+         * invoking preparation wrote. Not a cadence key: nothing re-arms it, and no first-sight clock reads it. A lost
+         * entry, a refusal or a writer failure is logged and stores nothing; it never throws and is not retried.
+         */
+        async storeEventNotice(input: { sessionID: string; key: string; text: string }): Promise<"stored" | "refused" | undefined> {
+            const sessionID = input.sessionID as Session.ID
+            const entry = entryFor(sessionID), policy = entry?.policy
+            if (!entry || !policy || policy.requestContext.requestOnly !== "refuse") return undefined
+            try {
+                const receipt = await options.synthetic({ sessionID, text: input.text,
+                    metadata: { stored_notice: { producer: "icm", key: input.key, kind: "event" } } })
+                if (typeof receipt?.id !== "string" || !receipt.id) {
+                    logger(sessionID).error("ICM notice storage refused", { key: input.key, result: "refused" })
+                    return "refused"
+                }
+                logger(sessionID).debug("ICM notice stored", { key: input.key, result: "stored" })
+                return "stored"
+            } catch (error) {
+                logger(sessionID).error("ICM notice storage failed", { key: input.key, error: String(error) })
+                return undefined
+            }
+        },
         /** Bounded metadata only; no captured text is exposed. */
         receipts(id: Session.ID): readonly NoticeReceipt[] {
             const entry = entryFor(id)

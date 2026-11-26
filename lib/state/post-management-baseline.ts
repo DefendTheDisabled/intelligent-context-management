@@ -277,11 +277,15 @@ export function estimatePostAnchorGrowth(
             if (part.type === "tool") {
                 // Raw storage still holds a withheld body; growth must price the notice
                 // actually presented, including the retained input, just as removals do.
+                // CP-ctx-094 C-1: in the reading's own step only the result is new; the reading counted the
+                // call's input as the output it generated. As in the projection's growth walk, only where the
+                // step evidence places the part there ("post"); without it the earlier charge stands.
                 contents.push(
                     ...extractOverflowPresentedToolContent(
                         state,
                         part as CanonicalToolPart,
                         unwithheldActive?.get(part.callID),
+                        { input: !atAnchor || anchorPartSide(msg, part) !== "post" },
                     ),
                 )
             } else {

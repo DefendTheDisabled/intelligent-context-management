@@ -32,4 +32,10 @@ export interface ManageToolContext {
      * `execute-management`'s optional `refreshInstructions` argument; absent, the argument does not exist.
      */
     refreshInstructions?: import("../host/v2/instruction-refresh").InstructionRefresh
+    /**
+     * CP-ctx-094 C-2: stores one ICM event notice now, for the next model call, when the session's current request
+     * used stored delivery; otherwise, or with no live session entry, it stores nothing. Never throws. The request
+     * driver supplies it (`storeEventNotice`); absent, nothing is stored.
+     */
+    storeNotice?: (input: { sessionID: string; key: string; text: string }) => Promise<"stored" | "refused" | undefined>
 }

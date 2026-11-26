@@ -787,10 +787,12 @@ describe("§8 provider-accurate overflow projection", () => {
             // R58/R70: P is independently re-projected, not the v1 writer's scalar
             // projectedBefore - netSaved. Joined batch seams need not be additive.
             // This source row has one final-step tool, a 44K reading, no missing R,
-            // and no later rows: price the actual input + labelled result once,
+            // and no later rows: price the labelled result once (CP-ctx-094 C-1),
             // with the retained 4/message and 65/tool framing, no header/stand-ins.
-            const expectedBefore = 44_000 + o200kEncode([input, output + suffix].join(" ")).length + 4 + 65
-            const expectedAfter = 44_000 + o200kEncode([input, notice + suffix].join(" ")).length + 4 + 65
+            // CP-ctx-094 C-1: the call is on the 44K reading's own row, so its input is inside that reading (it was
+            // generated as output); only the labelled result is growth. netSaved above still prices the whole part.
+            const expectedBefore = 44_000 + o200kEncode(output + suffix).length + 4 + 65
+            const expectedAfter = 44_000 + o200kEncode(notice + suffix).length + 4 + 65
             assert.equal(before.projection.figure, expectedBefore, "the source-derived joined-counter expectation matches before recovery")
             await h.floor(before)
             const after = await h.prepare("msg_tabular_floor")

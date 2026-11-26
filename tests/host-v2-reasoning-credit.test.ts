@@ -656,6 +656,10 @@ async function normalizedSecond<T = undefined>(model: A3Model, total?: number, a
     const h = session.h
     try {
         h.config.protectedUserMessages = false
+        // CP-ctx-094 C-2 would store a post-application figure after the first application: one more stored row
+        // in this scene's history, so later growth by that notice's mass. T-N3 pins this scene's counts at
+        // `e88323e7` to show C-6's flags are count-neutral, so the scene keeps the history it had there.
+        h.toolContext.storeNotice = undefined
         const first = await firstApplication(h, session.ref)
         const refs = h.state().messageRefs.byRawId, start = refs.get("msg_goal"), end = refs.get("msg_body")
         assert.ok(start && end, "the range is numbered")

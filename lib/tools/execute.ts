@@ -44,6 +44,7 @@ import { armPostManagementBaseline } from "../state/post-management-baseline"
 import { getCurrentParams } from "../token-utils"
 import { getDisplayCeiling, getEffectiveInputBoundary } from "../shared-utils"
 import { sendExecuteNotification } from "../ui/notification"
+import { formatAppliedContextFigure } from "../messages/applied-context-figure"
 import { formatTokenCount as formatTokenCountUi } from "../ui/utils"
 import { loadPrompt } from "../prompts"
 import { policyReadSnapshot } from "../state/current-compression"
@@ -564,6 +565,20 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                     await runWithExplicitQueueApplicationFence(state, () =>
                         runDurableMutation(sessionId, durableMutation),
                     )
+                // CP-ctx-094 C-2: the figure this application left, stored now so the next model call reads it after
+                // any figure the invoking request's preparation had queued (which describes the request before the
+                // application). Only for an application that applied something; `storeNotice` decides the carrier and
+                // never throws, and this runs after install, so a failure here cannot unwind landed work.
+                if (applied.opCount > 0 && ctx.storeNotice) {
+                    try {
+                        const figure = formatAppliedContextFigure(state, config)
+                        // One notice per invoking call: Core keeps one copy per key, so a retried call is not repeated.
+                        const key = `apply:${invocationCallId(toolCtx) ?? toolCtx.messageID}`
+                        if (figure) await ctx.storeNotice({ sessionID: sessionId, key, text: figure })
+                    } catch (error) {
+                        logger.warn("Post-application figure not stored; the application stands", { error: String(error) })
+                    }
+                }
                 // I-3: after the accepted commit and install, before the operator's notification. An application
                 // whose every operation was dropped applied nothing, so it makes no call (CP-ctx-080 I2).
                 const refreshed =

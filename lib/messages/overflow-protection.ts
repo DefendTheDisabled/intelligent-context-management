@@ -257,10 +257,12 @@ function boundProjectionTransaction(
  */
 export function presentedPartContribution(
     part: any,
+    /** CP-ctx-094 C-1: `input: false` drops a tool call's own input; only the growth walk's anchor arm passes it. */
+    options: { input?: boolean } = {},
 ): { kind: string; texts: string[]; mediaTokens: number } | null {
     if (part.type === "step-start" || part.type === "step-finish") return null
     if (part.type === "tool") {
-        const texts = [...extractOverflowToolContent(part)]
+        const texts = [...extractOverflowToolContent(part, options)]
         let mediaTokens = 0
         for (const attachment of getToolAttachments(part)) {
             mediaTokens += appendImageMediaAccounting(attachment, texts)
@@ -622,14 +624,16 @@ export function extractOverflowPresentedToolContent(
     state: SessionState,
     part: CanonicalToolPart,
     active: ActiveOutput | undefined,
+    /** CP-ctx-094 C-1: `input: false` for the reading row's own call, as in `extractToolContent`. */
+    options: { input?: boolean } = {},
 ): string[] {
     if (part.state?.status !== "completed" || typeof part.callID !== "string") {
-        return extractToolContent(part)
+        return extractToolContent(part, options)
     }
     const output = resolveOverflowPresentedToolOutput(state, part.callID, active)
     return output === null
-        ? extractToolContent(part)
-        : extractToolContent({ ...part, state: { ...part.state, output } })
+        ? extractToolContent(part, options)
+        : extractToolContent({ ...part, state: { ...part.state, output } }, options)
 }
 
 /**
@@ -733,10 +737,21 @@ export function buildOverflowDirectiveText(
     const remainderThen = stagedRemainder
         ? `leaving ${stagedRemainder} operation${stagedRemainder === 1 ? "" : "s"} staged.`
         : "leaving nothing staged."
+    // CP-ctx-094 C-4 (CP-ctx-085 D-11): the applied queue's figure is its estimated NET content change, signed and
+    // named as such, the phrase the operator's execute receipt uses (CP-ctx-085 C-5). It is not freed input or
+    // headroom; the projected margin below states that. A bare `~X` read as relief and showed a net addition as
+    // a negative count with no unit.
+    const queueChange = queueApplied
+        ? queueApplied.totalDelta > 0
+            ? `~${formatTokenCount(queueApplied.totalDelta)} net removed`
+            : queueApplied.totalDelta < 0
+              ? `~${formatTokenCount(-queueApplied.totalDelta)} net added`
+              : "no net change"
+        : ""
     const queueAppliedLine = queueApplied
         ? stored
-            ? `Your queued management (${queueApplied.opCount} operation${queueApplied.opCount === 1 ? "" : "s"}, ~${formatTokenCount(queueApplied.totalDelta)}) was applied first, ${remainderThen}${queueApplied.completedReset ? " The staged reset queue applied and reset elevation closed before re-projection; overflow recovery continued from the transformed view." : ""}${queueApplied.guardedRemoval ? `\n\n${REMOVAL_GUARD_QUALIFIER}` : ""}`
-            : `Your queued management (${queueApplied.opCount} operation${queueApplied.opCount === 1 ? "" : "s"}, ~${formatTokenCount(queueApplied.totalDelta)}) was applied first; ${remainderNow}${queueApplied.completedReset ? " The staged reset queue applied and reset elevation closed before re-projection; overflow recovery continues from the transformed view." : ""}${queueApplied.guardedRemoval ? `\n\n${REMOVAL_GUARD_QUALIFIER}` : ""}`
+            ? `Your queued management (${queueApplied.opCount} operation${queueApplied.opCount === 1 ? "" : "s"}, ${queueChange}) was applied first, ${remainderThen}${queueApplied.completedReset ? " The staged reset queue applied and reset elevation closed before re-projection; overflow recovery continued from the transformed view." : ""}${queueApplied.guardedRemoval ? `\n\n${REMOVAL_GUARD_QUALIFIER}` : ""}`
+            : `Your queued management (${queueApplied.opCount} operation${queueApplied.opCount === 1 ? "" : "s"}, ${queueChange}) was applied first; ${remainderNow}${queueApplied.completedReset ? " The staged reset queue applied and reset elevation closed before re-projection; overflow recovery continues from the transformed view." : ""}${queueApplied.guardedRemoval ? `\n\n${REMOVAL_GUARD_QUALIFIER}` : ""}`
         : ""
     const opening = hasWithheld
         ? "ICM withheld the output(s) below after its preflight projection crossed the safety buffer; each call ran and its full output is saved in your harness's session storage:"
@@ -1132,7 +1147,23 @@ function estimatePostReadingGrowthForOverflow(
         }
         for (const part of msg.parts ?? []) {
             const p = part as any
-            const contribution = presentedPartContribution(p)
+            const side = includeAllParts ? null : anchorPartSide(msg, part)
+            // CP-ctx-094 C-1 — IN THE READING'S OWN STEP, A TOOL CALL'S INPUT IS INSIDE THE READING; ITS RESULT IS NOT.
+            //
+            // The reading is that step's usage, `input + output + cache`, and its output is what the model generated
+            // in the step: its text, its reasoning and the tool calls it made. So a call's input (a compress
+            // summary, a file write) is already in the base, priced as output tokens; only the tool's result
+            // arrived after the reading. Charging the input again over-projected by its size: a daily-v2 census of
+            // 24,344 consecutive request pairs (November 25-26) found the projection's excess over the provider's
+            // input rising about one token per token of the anchor's tool input (Claude, GPT and DeepSeek counters
+            // alike) and not at all with its tool output. Text and reasoning at the anchor are skipped below for the
+            // same reason, so this makes the tool arm agree with them.
+            //
+            // Only where the step evidence places the part in the measured step ("post"); v2's counting view gives
+            // every reading row that evidence (canonical-counting.ts: one row is one step). A message without step
+            // evidence keeps its earlier charge, as L9-R1 below declines there too. Earlier-step parts ("pre") stay
+            // skipped whole, inputs and results, as before. Non-anchor messages are unchanged.
+            const contribution = presentedPartContribution(p, { input: side !== "post" })
             if (!contribution) continue
             // CP-ctx-058 L9-R1 — AT THE ANCHOR MESSAGE, ONLY ITS FINAL STEP LIES OUTSIDE THE READING.
             //
@@ -1152,9 +1183,9 @@ function estimatePostReadingGrowthForOverflow(
             // step boundary, and this walk's pre-existing answer there was to charge every tool
             // part — so a `null` falls through and is charged, unchanged. The repair applies where
             // the step evidence exists and declines where it does not.
-            if (!includeAllParts && anchorPartSide(msg, part) === "pre") continue
-            // Tool parts are charged regardless of the anchor rule; everything else at the anchor
-            // message is step-start/step-finish scaffolding the reading already priced.
+            if (side === "pre") continue
+            // At the anchor message only a tool part is charged, and in the measured step only its result (C-1
+            // above); its text and reasoning, and its step scaffolding, are inside the reading.
             if (contribution.kind !== "tool" && !includeAllParts) continue
             contents.push(...contribution.texts)
             imageMediaTokens += contribution.mediaTokens
@@ -1566,12 +1597,12 @@ function getToolAttachments(part: any): any[] {
     return Array.isArray(part.state?.attachments) ? part.state.attachments : []
 }
 
-function extractOverflowToolContent(part: any): string[] {
-    if (!isCompactedToolPart(part)) return extractToolContent(part)
+function extractOverflowToolContent(part: any, options: { input?: boolean } = {}): string[] {
+    if (!isCompactedToolPart(part)) return extractToolContent(part, options)
     return extractToolContent({
         ...part,
         state: { ...part.state, output: COMPACTED_TOOL_OUTPUT_TEXT },
-    })
+    }, options)
 }
 
 function isCompactedToolPart(part: any): boolean {
