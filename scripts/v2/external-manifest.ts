@@ -97,7 +97,7 @@ function assertNoWindowsReparse(root: string): void {
     const shells = ["pwsh", join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe")]
     for (const [index, shell] of shells.entries()) {
         try {
-            execFileSync(shell, args, { env: { ...process.env, ICM_PACKET_VERIFY_ROOT: root }, stdio: ["ignore", "ignore", "pipe"] })
+            execFileSync(shell, args, { env: { ...process.env, ICM_PACKET_VERIFY_ROOT: root }, stdio: ["ignore", "ignore", "pipe"], windowsHide: true })
             return
         } catch (error) {
             if ((error as { code?: string }).code === "ENOENT") {
@@ -271,7 +271,7 @@ if (isMain) {
         const bun = sealRuntime()
         const packet = resolve(a), out = resolve(b)
         const checkout = resolve(import.meta.dirname, "..", "..")
-        const git = (...args: string[]) => execFileSync("git", ["-C", checkout, ...args], { encoding: "utf8" }).trim()
+        const git = (...args: string[]) => execFileSync("git", ["-C", checkout, ...args], { encoding: "utf8", windowsHide: true }).trim()
         if (git("status", "--porcelain", "--untracked-files=normal")) throw new Error("Commit the ICM checkout before sealing its packet")
         if (existsSync(out)) throw new Error(`Refusing an existing external manifest: ${out}`)
         const scriptCommit = git("log", "-1", "--format=%H", "--", SCRIPT)

@@ -43,6 +43,7 @@ export function gitHead(cwd: string): string | undefined {
                 encoding: "utf8",
                 stdio: ["ignore", "pipe", "ignore"],
                 timeout: 5_000,
+                windowsHide: true,
             }),
         )
     } catch {
