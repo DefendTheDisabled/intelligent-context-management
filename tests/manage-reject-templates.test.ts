@@ -225,10 +225,6 @@ function distillOutcome(state: any, messages: any[], config = makeConfig()) {
     )
 }
 
-async function distill(state: any, messages: any[], config = makeConfig()): Promise<string> {
-    return (await distillOutcome(state, messages, config)).text
-}
-
 /**
  * Prune and extract-distill both report an all-target refusal by throwing (CP-ctx-087 C7). Both
  * channels are read the same way here so one table can cover either tool: the thrown message
@@ -286,7 +282,10 @@ describe("CP-ctx-054 L7a E=false config reaches both synchronous body-tool rejec
                     ? `${REF}: protected — promotion is disabled in this configuration.`
                     : `${REF}: protected — promotion is disabled in this configuration; this output does not anchor its containing message against compress.`
 
-                const distillResult = await distill(makeState(), messages, config)
+                const distilled = await distillOutcome(makeState(), messages, config)
+                // CP-ctx-087 C7: the protected call stages nothing, so it throws; the unprotected one stages and returns.
+                assert.equal(distilled.threw, bodyProtected, distilled.text)
+                const distillResult = distilled.text
                 const pruneResult = await prune(makeState(), messages, config)
                 if (bodyProtected) {
                     assert.ok(distillResult.includes(expected), distillResult)
@@ -430,7 +429,8 @@ describe("CP-038 §4.15.6 — extract-distill per-ref reject causes", () => {
     it("POSITIVE CONTROL: a raw ordinary completed output is SUPPORTED, not rejected", async () => {
         // Without this the table proves only that distill can refuse. Distinctness among
         // refusals is worthless if every target now refuses.
-        const result = await distill(makeState(), conversation(toolPart({})))
+        const { threw, text: result } = await distillOutcome(makeState(), conversation(toolPart({})))
+        assert.equal(threw, false, result)
         assert.ok(result.startsWith("Queued extract-distill for 1 target(s):"), result)
     })
 
@@ -469,7 +469,8 @@ describe("CP-038 §4.15.6 — extract-distill per-ref reject causes", () => {
         // Proved by the pending fixture: a hardcoded "running" would report a pending part
         // as running. The pending case above is the discriminating one — a source grep is
         // not, because the interpolated form contains the substring too.
-        const pending = await distill(makeState(), conversation(toolPart({ status: "pending" })))
+        const { threw, text: pending } = await distillOutcome(makeState(), conversation(toolPart({ status: "pending" })))
+        assert.equal(threw, true, "the only target fails, so the call throws (CP-ctx-087 C7)")
         assert.ok(pending.includes("still pending"))
         assert.ok(!pending.includes("still running"))
     })

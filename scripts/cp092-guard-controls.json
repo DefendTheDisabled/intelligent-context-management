@@ -35,8 +35,8 @@
     {
         "id": "CP092-M2-clause-always",
         "file": "lib/tools/compress.ts",
-        "from": "consolidatedBlocks > 0 ? ` and ${consolidatedBlocks} earlier block(s)`",
-        "to": "consolidatedBlocks >= 0 ? ` and ${consolidatedBlocks} earlier block(s)`",
+        "from": "consolidatedBlocks > 0 ? `; ${consolidatedBlocks} earlier block(s) to consolidate`",
+        "to": "consolidatedBlocks >= 0 ? `; ${consolidatedBlocks} earlier block(s) to consolidate`",
         "tests": [
             "tests/host-v2-receipt-counts.test.ts"
         ],
@@ -46,8 +46,8 @@
     {
         "id": "CP092-M3-clause-dropped",
         "file": "lib/tools/compress.ts",
-        "from": "(${receiptToolIds.length} tool call(s))${blockClause} planned",
-        "to": "(${receiptToolIds.length} tool call(s)) planned",
+        "from": "planned for summary replacement${blockClause}.`",
+        "to": "planned for summary replacement.`",
         "tests": [
             "tests/host-v2-receipt-counts.test.ts"
         ],
@@ -63,6 +63,61 @@
             "tests/host-v2-receipt-counts.test.ts"
         ],
         "pattern": "^T-92f",
+        "expect": "killed"
+    },
+    {
+        "id": "CP092-M4b-preserved-raw-zero",
+        "file": "lib/tools/compress.ts",
+        "from": "if (receiptPreservedCount > 0) {\n                compressResult += ` ${receiptPreservedCount} tool output(s) preserved within range.`",
+        "to": "if (protectedToolIds.size > 0) {\n                compressResult += ` ${protectedToolIds.size} tool output(s) preserved within range.`",
+        "tests": [
+            "tests/host-v2-receipt-counts.test.ts"
+        ],
+        "pattern": "^T-92f zero",
+        "expect": "killed"
+    },
+    {
+        "id": "CP092-M5-range-site-old-text",
+        "file": "lib/tools/compress-utils.ts",
+        "from": "throw new RangeResolutionFaultError(\"range-messages\")",
+        "to": "throw new Error(\n            \"Failed to map boundary matches back to raw messages. Choose boundaries that include original conversation messages.\",\n        )",
+        "tests": [
+            "tests/cp092-range-fault-text.test.ts"
+        ],
+        "pattern": "^T-92g: a resolved range that holds no message",
+        "expect": "killed"
+    },
+    {
+        "id": "CP092-M5b-range-site-old-text-control",
+        "file": "lib/tools/compress-utils.ts",
+        "from": "throw new RangeResolutionFaultError(\"range-messages\")",
+        "to": "throw new Error(\n            \"Failed to map boundary matches back to raw messages. Choose boundaries that include original conversation messages.\",\n        )",
+        "tests": [
+            "tests/cp092-range-fault-text.test.ts"
+        ],
+        "pattern": "^T-92g control:",
+        "expect": "survived"
+    },
+    {
+        "id": "CP092-M6-anchor-plain-error",
+        "file": "lib/tools/compress-utils.ts",
+        "from": "        if (!startReference.anchorMessageId) {\n            throw new RangeResolutionFaultError(\"anchor-message-id\")",
+        "to": "        if (!startReference.anchorMessageId) {\n            throw new Error(RANGE_RESOLUTION_FAULT_REFUSAL)",
+        "tests": [
+            "tests/cp092-range-fault-text.test.ts"
+        ],
+        "pattern": "^T-92g: a reference without its message ID",
+        "expect": "killed"
+    },
+    {
+        "id": "CP092-M7-no-site-log",
+        "file": "lib/tools/compress.ts",
+        "from": "                if (error instanceof RangeResolutionFaultError) {",
+        "to": "                if (false && error instanceof RangeResolutionFaultError) {",
+        "tests": [
+            "tests/cp092-range-fault-text.test.ts"
+        ],
+        "pattern": "^T-92h",
         "expect": "killed"
     }
 ]

@@ -501,10 +501,36 @@ describe("CP-ctx-087 T-7 — an extract-distill call that stages nothing fails a
         assert.equal(f.state.turnHasUnresolvedManagementRetry, true, "a failed target still asks for a retry")
     })
 
+    // A sibling call in the same response can succeed while this one awaits its policy read (Core runs
+    // admitted tools concurrently). Before C7 the all-failed result left that success standing; the
+    // throw must too, so C7 changes the call's status and not the Tier-3 sunset. The wrapper stands
+    // in for the sibling: the history fetch inside the read sets the latch, before the call fails.
+    for (const arm of ["all targets fail", "control: another error after the read"] as const) {
+        it(`T-7d (${arm}): a sibling's success during the read ${arm === "all targets fail" ? "survives" : "does not survive"} the failure`, async () => {
+            const f = productionFixture()
+            await seeded(f)
+            const session = f.context.client.session as { messages: (...args: any[]) => Promise<any> }
+            const fetch = session.messages
+            session.messages = async (...args: any[]) => {
+                const response = await fetch.apply(session, args)
+                f.state.lastManagementSucceeded = true
+                if (arm !== "all targets fail") throw new Error("a fault after the read")
+                return response
+            }
+            f.state.lastManagementSucceeded = false
+            await assert.rejects(distillTargets(f, [{ id: `${f.ref("execute-author")}-nomatch`, distillation: "d" }]), (error: any) => {
+                assert.match(String(error?.message), arm === "all targets fail" ? /^Extract-distill failed for all targets:/ : /^a fault after the read$/)
+                return true
+            })
+            assert.equal(f.state.lastManagementSucceeded, arm === "all targets fail")
+            assert.equal(f.state.turnHasUnresolvedManagementRetry, true)
+        })
+    }
+
     it("T-7 structural: the all-failed header is produced only by a throw", () => {
         const source = readFileSync(join(REPO, "lib", "tools", "distill.ts"), "utf8")
         assert.equal(source.split("Extract-distill failed for all targets:").length - 1, 1, "one producer")
-        assert.match(source, /if \(!anySuccess\) \{[\s\S]{0,600}?throw new Error\(\s*\[\s*"Extract-distill failed for all targets:"/)
+        assert.match(source, /if \(!anySuccess\) \{[\s\S]{0,600}?throw new ExtractDistillTotalFailure\(\s*\[\s*"Extract-distill failed for all targets:"/)
     })
 })
 
@@ -683,8 +709,8 @@ describe("CP-ctx-087 T-12 — the copy refusals and the compress suffix", () => 
         // compress.ts: the instruction, empty-range, non-block, ineligible, queued and re-wrap refusals.
         assert.equal(compress.split(SUFFIX).length - 1, 6)
         // compress-utils.ts: three misplaced-field refusals, the copy refusal, the hidden-only interval,
-        // the combined-issues frame, and the frame's docblock.
-        assert.equal(utils.split(SUFFIX).length - 1, 7)
+        // the range-resolution fault (CP-ctx-092 C3), the combined-issues frame, and the frame's docblock.
+        assert.equal(utils.split(SUFFIX).length - 1, 8)
         // Per site: each refusal's own literal carries the suffix after its causes. Every one of these literals is
         // on one line, so the next suffix after the site's opening must follow on that line, outside any comment,
         // with no other refusal (`throw`) in between.
@@ -710,6 +736,7 @@ describe("CP-ctx-087 T-12 — the copy refusals and the compress suffix", () => 
             "Compress failed: `content.preserve` is misplaced",
             "Compress failed: `content.summary` holds an applied-call placeholder",
             "so the range holds nothing to compress",
+            "Compress failed: ICM could not match this range to the conversation's messages",
             'throwCombinedIssues(issues, { prefix: "Compress failed:", suffix:',
         ]) site("compress-utils.ts", utils, opening)
         // The empty-range step-hold form inserts its sentence after the causes and keeps the literal's suffix.

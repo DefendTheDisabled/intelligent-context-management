@@ -819,8 +819,8 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                     // CP-ctx-087 C7: a call that stages nothing fails as an error, as prune's does
                     // (`prune-shared.ts`, "failed for all targets"), with the text it used to return.
                     // Thrown before the queue, plan, notification and timestamp writes below; the catch
-                    // sets the retry flag and leaves `lastManagementSucceeded` false.
-                    throw new Error(
+                    // sets the retry flag and leaves `lastManagementSucceeded` as the entry left it.
+                    throw new ExtractDistillTotalFailure(
                         [
                             "Extract-distill failed for all targets:",
                             ...failures.map((f) => `Failed: ${f.message}`),
@@ -1008,10 +1008,17 @@ export function createDistillTool(ctx: ManageToolContext): ReturnType<typeof too
                 // Staged records are process-local; v2 saves no sidecar (CP-ctx-074 S-31).
                 return result
             } catch (error) {
-                state.lastManagementSucceeded = false
+                // The all-failed throw leaves the success latch as the call's entry left it (`:420`, before
+                // the awaited read), as its returned result did before C7: a sibling call that succeeded
+                // while this one awaited keeps its success, so C7 changes the call's status, not the
+                // Tier-3 sunset (CP-ctx-087 §3).
+                if (!(error instanceof ExtractDistillTotalFailure)) state.lastManagementSucceeded = false
                 state.turnHasUnresolvedManagementRetry = true
                 throw error
             }
         },
     })
 }
+
+/** CP-ctx-087 C7: an extract-distill call that staged nothing. Its `name` stays "Error". */
+class ExtractDistillTotalFailure extends Error {}

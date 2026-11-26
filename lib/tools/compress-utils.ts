@@ -300,6 +300,31 @@ export class HiddenOnlyIntervalError extends Error {
     }
 }
 
+/**
+ * CP-ctx-092 C3 — the refusal for an inconsistency inside ICM while resolving a compress range: a
+ * boundary the lookup resolved whose reference carries no message ID, or a resolved range holding no
+ * message although its start resolved to one. No agent input reaches these sites:
+ * `buildBoundaryReferenceLookup` admits exactly the rows `resolveRange` admits and always records the
+ * IDs, over the one raw array `buildSearchContext` indexes. The text replaces DCP's boundary-mapping
+ * message and the boundary-resolution guard's (CP-ctx-092 §2 quotes both), which named an internal
+ * step and gave the agent nothing to act on (context-management:1989). Each call reads a
+ * fresh policy view, so a retry is a real second attempt. `site` keeps the step for the operator log.
+ */
+export const RANGE_RESOLUTION_FAULT_REFUSAL =
+    "Compress failed: ICM could not match this range to the conversation's messages. This is an ICM error, not a problem with the IDs you gave. This call staged nothing and did not change your queue. Retry the call once; if it fails the same way, report it and continue without this compress."
+
+export type RangeResolutionFaultSite = "boundary-ids" | "range-messages" | "anchor-message-id" | "boundary-message-id"
+
+/** Thrown with `RANGE_RESOLUTION_FAULT_REFUSAL`; its `name` stays "Error", as `HiddenOnlyIntervalError`'s does. */
+export class RangeResolutionFaultError extends Error {
+    readonly site: RangeResolutionFaultSite
+
+    constructor(site: RangeResolutionFaultSite) {
+        super(RANGE_RESOLUTION_FAULT_REFUSAL)
+        this.site = site
+    }
+}
+
 const unavailableBoundaryIssue = (side: "start" | "end", ref: string): string =>
     `${side}Id ${ref} is not available in the current conversation context. Choose an injected ID visible in context.`
 
@@ -397,7 +422,7 @@ export function resolveBoundaryIds(
     }
 
     if (!start || !end) {
-        throw new Error("Failed to resolve boundary IDs")
+        throw new RangeResolutionFaultError("boundary-ids")
     }
 
     // 3. Order, on the named rows, before any walk.
@@ -498,7 +523,7 @@ export function resolveBoundaryIds(
     }
 
     if (!startReference || !endReference) {
-        throw new Error("Failed to resolve boundary IDs")
+        throw new RangeResolutionFaultError("boundary-ids")
     }
 
     // 7. Return.
@@ -639,9 +664,7 @@ export function resolveRange(
     }
 
     if (messageIds.length === 0) {
-        throw new Error(
-            "Failed to map boundary matches back to raw messages. Choose boundaries that include original conversation messages.",
-        )
+        throw new RangeResolutionFaultError("range-messages")
     }
 
     return {
@@ -656,13 +679,13 @@ export function resolveRange(
 export function resolveAnchorMessageId(startReference: BoundaryReference): string {
     if (startReference.kind === "compressed-block") {
         if (!startReference.anchorMessageId) {
-            throw new Error("Failed to map boundary matches back to raw messages")
+            throw new RangeResolutionFaultError("anchor-message-id")
         }
         return startReference.anchorMessageId
     }
 
     if (!startReference.messageId) {
-        throw new Error("Failed to map boundary matches back to raw messages")
+        throw new RangeResolutionFaultError("anchor-message-id")
     }
     return startReference.messageId
 }

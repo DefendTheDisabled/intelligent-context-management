@@ -2,6 +2,7 @@
 // the model's view, plus the earlier blocks it consolidates; the agent-facing result keeps its span counts.
 // Edited by: Partner-Opus 2026-11-21T13:40-06:00 — review: oracle reads tool parts from Core's presented rows; a kept
 // message with a dropped part; a range over an earlier compress's omission with no block; block-mode Items wording.
+// Edited by: Partner-Opus 2026-11-26T14:20-06:00 - CP-ctx-092: the agent-facing result now reports the same counts.
 /**
  * Sean's case (README screenshots): a compress whose range holds earlier blocks reported every raw message and tool
  * call in its span, the ones those blocks had already folded included, beside a token figure that counts only what is
@@ -11,7 +12,7 @@
  * compress removed, where the receipt and the agent-facing result count the same thing and the text has no block part.
  *
  * CP-ctx-092 (T-92a-f): the agent-facing tool result now reports the receipt's counts, names the earlier blocks
- * (`and N earlier block(s)`), and counts only preserved outputs in view. The staged operation keeps its raw removal
+ * (`; N earlier block(s) to consolidate`), and counts only preserved outputs in view. The staged operation keeps its raw removal
  * lists, which application reads; each test pins both. The control's result is byte-identical to the old formula's.
  */
 import assert from "node:assert/strict"
@@ -88,7 +89,7 @@ async function inViewBetween(h: Fixture, from: string, to: string) {
 
 /** The agent-facing result's counts. `blocks` is 0 when the sentence has no block clause. */
 const counts = (result: string) => {
-    const match = /: (\d+) message\(s\) \((\d+) tool call\(s\)\)(?: and (\d+) earlier block\(s\))? planned for summary replacement\./.exec(result)
+    const match = /: (\d+) message\(s\) \((\d+) tool call\(s\)\) planned for summary replacement(?:; (\d+) earlier block\(s\) to consolidate)?\./.exec(result)
     assert.ok(match, result)
     return { messages: Number(match[1]), tools: Number(match[2]), blocks: match[3] === undefined ? 0 : Number(match[3]) }
 }
@@ -97,6 +98,11 @@ const raw = (h: Fixture) => {
     const op: any = h.state().stagedOps.at(-1)
     assert.equal(op?.tool, "compress")
     return { messages: op.manageableMessageIds.length, tools: op.manageableToolIds.length }
+}
+/** The same lists' IDs, sorted, where a test pins which rows and calls the staged operation removes. */
+const rawIds = (h: Fixture) => {
+    const op: any = h.state().stagedOps.at(-1)
+    return { messages: [...op.manageableMessageIds].sort(), tools: [...op.manageableToolIds].sort() }
 }
 const itemsLine = (note: Note) => note.body.split("\n").find((line) => line.startsWith("→ Items: ")) ?? ""
 const headline = (note: Note) => note.title.replace(/, ~\S+ tokens planned\)$/, ")")
@@ -132,9 +138,13 @@ test("Sean's case: a compress over an earlier block counts the messages and tool
         assert.ok(!note.body.includes("▣ ICM | Queued compress"), "the body does not repeat the title's headline")
         // T-92a: the agent-facing result counts what the receipt counts, and names the block.
         assert.deepEqual(counts(result), { messages: oracle.messages.length, tools: oracle.tools.length, blocks: 1 }, result)
-        assert.ok(result.startsWith(`Queued compress for message range b${block} to ${endId}: 3 message(s) (2 tool call(s)) and 1 earlier block(s) planned for summary replacement.`), result)
+        assert.ok(result.startsWith(`Queued compress for message range b${block} to ${endId}: 3 message(s) (2 tool call(s)) planned for summary replacement; 1 earlier block(s) to consolidate.`), result)
         // What the call stages is unchanged: the raw removal lists still hold the span, folded rows included (5 and 4).
         assert.deepEqual(raw(h), { messages: oracle.spanMessages, tools: 4 }, "the staged operation keeps its raw lists")
+        assert.deepEqual(rawIds(h), {
+            messages: ["msg_body", "msg_extra", "msg_more", "msg_reading", "msg_spare"],
+            tools: ["call_body", "call_extra", "call_more", "call_spare"],
+        }, "the same rows and calls as before CP-ctx-092, the folded ones included")
     } finally { await h.close() }
 })
 
@@ -161,6 +171,10 @@ test("a message an earlier compress kept but whose other part it dropped counts 
         assert.deepEqual(counts(result), { messages: 3, tools: 3, blocks: 1 }, result)
         // The staged span: msg_body, msg_spare, msg_reading folded, msg_pair, msg_more, msg_extra; six tool calls, call_edit among them.
         assert.deepEqual(raw(h), { messages: 6, tools: 6 })
+        assert.deepEqual(rawIds(h), {
+            messages: ["msg_body", "msg_extra", "msg_more", "msg_pair", "msg_reading", "msg_spare"],
+            tools: ["call_body", "call_edit", "call_extra", "call_keep", "call_more", "call_spare"],
+        }, "the staged operation still lists the dropped edit")
     } finally { await h.close() }
 })
 
@@ -228,7 +242,7 @@ test("T-92e: a range of two earlier blocks alone reports no messages, no tool ca
         print("block-only", note)
         assert.equal(itemsLine(note), "→ Items: 2 earlier blocks consolidated", note.body)
         assert.equal(result.split("\n")[0],
-            `Queued compress for message range b${first} to b${second}: 0 message(s) (0 tool call(s)) and 2 earlier block(s) planned for summary replacement.`)
+            `Queued compress for message range b${first} to b${second}: 0 message(s) (0 tool call(s)) planned for summary replacement; 2 earlier block(s) to consolidate.`)
         const span = raw(h)
         assert.ok(span.messages > 0 && span.tools > 0, `premise: the raw lists hold the folded span (${JSON.stringify(span)})`)
     } finally { await h.close() }
@@ -237,13 +251,14 @@ test("T-92e: a range of two earlier blocks alone reports no messages, no tool ca
 test("T-92f: `preserved within range` counts only preserved outputs in view", async () => {
     // msg_more's call is a grep; the configured `read` hold, set after the first compress, matches the two reads
     // that compress folded into its block and msg_extra's read, which is in view.
-    const { h } = await fixture([{ name: "more", content: [{ type: "text", text: "more reading" },
+    const { h, notes } = await fixture([{ name: "more", content: [{ type: "text", text: "more reading" },
         tool("call_more", "more recoverable evidence ".repeat(200), "grep", { pattern: "x" })] }, { name: "extra" }])
     try {
         await compress(h, "1", await ref(h, "msg_body"), await ref(h, "msg_spare"), "The primary evidence establishes the needed facts.")
         await h.execute("1")
         const block = await firstBlock(h)
         h.config.tools.compress.protectedTools = ["read"]
+        const before = notes.length
         const result = await compress(h, "2", `b${block}`, await ref(h, "msg_extra"), `Earlier evidence:\n(b${block})\nThe later readings agree with it.`)
         const op: any = h.state().stagedOps.at(-1)
         assert.ok(!op.manageableToolIds.includes("call_extra") && op.manageableToolIds.includes("call_more"),
@@ -251,6 +266,28 @@ test("T-92f: `preserved within range` counts only preserved outputs in view", as
         assert.ok(result.includes(" 1 tool output(s) preserved within range."), result)
         assert.ok(!/ [2-9] tool output\(s\) preserved/.test(result), "the folded reads are not counted as preserved")
         assert.equal(counts(result).blocks, 1, result)
+        // The receipt counts the same preserved output.
+        assert.ok(itemsLine(notes[before]).endsWith("; 1 tool preserved"), notes[before]?.body)
+    } finally { await h.close() }
+})
+
+test("T-92f zero: a hold that matches only folded outputs leaves no `preserved within range` sentence", async () => {
+    // The `read` hold matches only the two reads the first compress folded: msg_more's and msg_extra's calls are greps.
+    const grep = (name: string) => ({ name, content: [{ type: "text", text: `${name} reading` },
+        tool(`call_${name}`, `${name} recoverable evidence `.repeat(200), "grep", { pattern: "x" })] })
+    const { h, notes } = await fixture([grep("more"), grep("extra")])
+    try {
+        await compress(h, "1", await ref(h, "msg_body"), await ref(h, "msg_spare"), "The primary evidence establishes the needed facts.")
+        await h.execute("1")
+        const block = await firstBlock(h)
+        h.config.tools.compress.protectedTools = ["read"]
+        const before = notes.length
+        const result = await compress(h, "2", `b${block}`, await ref(h, "msg_extra"), `Earlier evidence:\n(b${block})\nThe later readings agree with it.`)
+        const op: any = h.state().stagedOps.at(-1)
+        assert.ok(["call_body", "call_spare"].every((id) => !op.manageableToolIds.includes(id)),
+            "premise: the hold matches the folded reads, which the raw count used to report as preserved")
+        assert.equal(result.includes("preserved within range"), false, result)
+        assert.equal(itemsLine(notes[before]).includes("preserved"), false, notes[before]?.body)
     } finally { await h.close() }
 })
 

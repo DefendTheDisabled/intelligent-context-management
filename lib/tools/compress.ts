@@ -78,6 +78,7 @@ import {
     addCompressedBlockHeader,
     buildSearchContext,
     HiddenOnlyIntervalError,
+    RangeResolutionFaultError,
     injectBlockPlaceholders,
     parseBlockPlaceholders,
     resolveAnchorMessageId,
@@ -1203,14 +1204,14 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             // held messages an earlier compression had folded, which the agent no longer sees.
             // CP-ctx-092: the receipt's counts above, what this operation takes out of the model's
             // view, plus the earlier blocks the summary carries or replaces.
-            const blockClause = consolidatedBlocks > 0 ? ` and ${consolidatedBlocks} earlier block(s)` : ""
+            const blockClause = consolidatedBlocks > 0 ? `; ${consolidatedBlocks} earlier block(s) to consolidate` : ""
             // CP-ctx-082 C1 — a normalized side reports the ref actually used and says why; an
             // unnormalized side echoes the agent's argument, so the ordinary result is unchanged.
             const normalizedStart = normalized.find((n) => n.side === "start")
             const normalizedEnd = normalized.find((n) => n.side === "end")
             const usedStart = normalizedStart?.used ?? compressArgs.content.startId
             const usedEnd = normalizedEnd?.used ?? compressArgs.content.endId
-            let compressResult = `Queued compress for message range ${usedStart} to ${usedEnd}: ${receiptMessageIds.length} message(s) (${receiptToolIds.length} tool call(s))${blockClause} planned for summary replacement.`
+            let compressResult = `Queued compress for message range ${usedStart} to ${usedEnd}: ${receiptMessageIds.length} message(s) (${receiptToolIds.length} tool call(s)) planned for summary replacement${blockClause}.`
             if (normalizedStart) {
                 compressResult += ` ${normalizedStart.named} is not shown to you (such as an ICM receipt); the range starts at ${usedStart}.`
             }
@@ -1238,6 +1239,14 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             } catch (error) {
                 state.lastManagementSucceeded = false
                 state.turnHasUnresolvedManagementRetry = true
+                // CP-ctx-092 C3: the agent's text no longer names the step that failed; the log keeps it.
+                if (error instanceof RangeResolutionFaultError) {
+                    logger.warn("Compress refused - range resolution fault", {
+                        site: error.site,
+                        messageID: toolCtx.messageID,
+                        callID: invocationCallId(toolCtx),
+                    })
+                }
                 throw error
             }
         },
@@ -1247,13 +1256,13 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
 function getBoundaryMessageId(reference: BoundaryReference): string {
     if (reference.kind === "message") {
         if (!reference.messageId) {
-            throw new Error("Failed to map boundary matches back to raw messages")
+            throw new RangeResolutionFaultError("boundary-message-id")
         }
         return reference.messageId
     }
 
     if (!reference.anchorMessageId) {
-        throw new Error("Failed to map boundary matches back to raw messages")
+        throw new RangeResolutionFaultError("boundary-message-id")
     }
     return reference.anchorMessageId
 }

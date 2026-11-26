@@ -1,10 +1,12 @@
-// CP-ctx-087 T-7c, C7's sequencing gate, at Node level: a real all-failed extract-distill call throws; Core
-// stores a thrown tool error as an error row; on the Core build that labels errored terminal tools the next
-// prepared request carries the diagnostic, with a seeded echo stripped and exactly one row label, its own.
-// Core here is the A3 fixture: C0's fake Core (c0-pin.json) plans the labels, and the real request assembly at
-// A3_HOST_PIN (07c901eb81, the minimum Core for errored labels) places them. The CP's native form, on a fake
-// provider, belongs to the combined tip's A6. Its old-Core arm (no newly generated label) is not run here: these
-// tests hold no pre-label Core. The gate it protects is that C7 never ships on such a Core.
+// CP-ctx-087 T-7c preflight, at Node level: SEEDED ERROR ROW -> PREPARED REQUEST. A real all-failed
+// extract-distill call throws; the test then SEEDS the error row in the form Core stores a thrown tool error
+// (to-session-error.ts), and checks that the next prepared request carries the diagnostic, with a seeded echo
+// stripped and exactly one row label, its own. It does not prove that Core catches, converts and persists the
+// actual throw: the fixture's `complete` writes the row. Core here is the A3 fixture: C0's fake Core
+// (c0-pin.json) plans the labels, and the real request assembly at A3_HOST_PIN (07c901eb81, the minimum Core
+// for errored labels) places them; no native runner, database or provider serializer runs. CP-ctx-087 §7's
+// T-7c itself, on Core's fake provider at the combined cut's own Core pin, and its old-Core arm (no newly
+// generated label, so C7 must not ship there) remain owed with the combined tip's A6.
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { createA3Fixture, model, tool } from "./host-v2-a3-phaseb-fixture"
@@ -24,7 +26,7 @@ const errored = (id: string, message: string, name: string, input: object) => ({
 const resultPart = (step: any, callID: string) => step.request.messages.flatMap((message: any) => message.content)
     .find((part: any) => part.type === "tool-result" && part.id === callID)
 
-test("T-7c: an all-failed extract-distill is stored as an error, and its next request carries one row label after the echo is stripped", async () => {
+test("T-7c preflight: an all-failed extract-distill throws, and its seeded error row's next request carries one row label after the echo is stripped", async () => {
     assert.equal(A3_HOST_PIN, "07c901eb815620740f5316ce21cf87d51d9a69a6", "PREMISE: the request assembly is the errored-label minimum Core")
     const h = await createA3Fixture({ carrier: "allow", initialTotal: 18200, captureWaitMs: 40 })
     try {
@@ -79,7 +81,7 @@ test("T-7c: an all-failed extract-distill is stored as an error, and its next re
     } finally { await h.close() }
 })
 
-test("T-7c like-for-like control: the same call stored as completed (the pre-C7 record) carries its label on its output", async () => {
+test("T-7c preflight control: the same call stored as completed (the pre-C7 record) carries its label on its output", async () => {
     const h = await createA3Fixture({ carrier: "allow", initialTotal: 18200, captureWaitMs: 40 })
     try {
         h.window(20000)
