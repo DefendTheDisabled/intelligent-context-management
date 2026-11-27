@@ -8,8 +8,7 @@
  *      any application or credited removal since the reading the input keeps its earlier charge, whatever summary
  *      was added (r2/r3 review B1); the post-application HOLD is unchanged.
  * C-2  under stored delivery a figure a preparation stores while a queue is staged is first read after that queue
- *      may have been applied (SAMS context-management:3117); while a queue stands a stored status carries no bare
- *      figure, and one carrying a threshold sentence says it was taken before the staged queue applies.
+ *      may have been applied (SAMS context-management:3117); it now says it was taken before the staged queue applies.
  * C-4  (CP-ctx-085 D-11) the overflow directive states what the applied queue recovered, as ICM credits it, or that it
  *      recovered none, and nothing where that is unknown (host-v2-floor.test.ts R81; host-v2-reasoning-credit.test.ts).
  */
@@ -18,7 +17,7 @@ import assert from "node:assert/strict"
 import { createA3Fixture, model as CLAUDE, tool } from "./host-v2-a3-phaseb-fixture"
 import { createTestSessionState } from "./ordinary-epoch-fixture.js"
 import { buildOverflowDirectiveText, outputInBase, projectOverflow } from "../lib/messages/overflow-protection.js"
-import { CONTEXT_STATUS_LABEL, STAGED_QUEUE_STATUS_LABEL, labelStagedQueueStatus, stagedQueueStoredForm } from "../lib/messages/inject.js"
+import { CONTEXT_STATUS_LABEL, STAGED_QUEUE_STATUS_LABEL, formatContextFigure, labelStagedQueueStatus, labelStagedQueueStatusLines } from "../lib/messages/inject.js"
 import { createExecuteTool } from "../lib/tools/execute.js"
 import { acceptedQueueRecovered } from "../lib/host/v2/floor.js"
 import { defaultConfig, deepCloneConfig, resolveEnrolledContextAwarenessPolicy } from "../lib/config.js"
@@ -35,7 +34,7 @@ const at = (h: Fixture) => (h.core.drive.snapshot().clock + 1) * 100
 type Fixture = Awaited<ReturnType<typeof createA3Fixture>>
 
 // ================================================================
-// C-2 — while a staged queue stands, a stored status carries no bare figure
+// C-2 — a stored figure composed while a queue is staged says so
 // ================================================================
 
 /** A staged queue, then a new turn: the next preparation stores a status figure (3117's trigger). */
@@ -60,20 +59,23 @@ async function executeAt(h: Fixture, model: any = CLAUDE, id = "msg_execute", ca
         .then(String, (error) => assert.fail(`execute-management threw: ${error}`))
 }
 
-describe("CP-ctx-094 C-2 — while a staged queue stands, a stored status carries no bare figure; a threshold status is labelled", () => {
-    it("POSITIVE (3117's shape): the preparation that precedes the execute stores no figure; nothing stale follows the execute result; the next stored figure is plain and current", async () => {
+describe("CP-ctx-094 C-2 — a stored figure composed while a queue is staged says it was taken before the queue applies", () => {
+    it("POSITIVE (3117's shape): the figure stored at the executing request is labelled; it is first read after the application, above the next request; the next stored figure is plain", async () => {
         const h = await stagedTurn("refuse")
         try {
             const injected = h.logs.length
             const step = await h.prepare("msg_execute")
-            // The status this preparation built (its debug record) was the bare figure, and it was omitted.
+            const prep = h.writes.find((w) => w.key === "prep:msg_execute")
+            assert.ok(prep, "a new turn stores a status figure")
+            assert.ok(prep!.text.includes(STAGED_QUEUE_STATUS_LABEL), prep!.text)
+            assert.ok(!prep!.text.includes(CONTEXT_STATUS_LABEL), "the plain label is replaced, not repeated")
+            // The status this preparation built (its debug record), with only the label changed.
             const built = h.logs.slice(injected).findLast((l) => l.message === "Context status injected")?.data?.status
-            assert.ok(typeof built === "string" && built.startsWith(CONTEXT_STATUS_LABEL), `premise: a new turn builds a status: ${built}`)
-            const omitted = h.logs.slice(injected).findLast((l) => l.message === "Context status omitted while a staged queue stands")
-            assert.equal(omitted?.data?.status, built, "the built bare figure is the one omitted")
-            for (const write of h.writes.filter((w) => w.key === "prep:msg_execute"))
-                assert.ok(!write.text.includes(CONTEXT_STATUS_LABEL) && !write.text.includes(STAGED_QUEUE_STATUS_LABEL),
-                    `no figure is stored while the queue stands: ${write.text}`)
+            assert.ok(typeof built === "string" && built.startsWith(CONTEXT_STATUS_LABEL), String(built))
+            assert.ok(prep!.text.includes(STAGED_QUEUE_STATUS_LABEL + built.slice(CONTEXT_STATUS_LABEL.length)),
+                `only the label changes: ${prep!.text} vs ${built}`)
+            assert.equal(formatContextFigure(h.state(), h.config).startsWith(CONTEXT_STATUS_LABEL), true,
+                "the shared formatter (and `icm-cmd context-status`) keeps the plain label")
             const result = await executeAt(h)
             assert.match(result, /^Executed: 1 op, /)
             await h.complete("msg_execute", undefined, [tool("call_execute", result, "execute-management", {})],
@@ -81,30 +83,17 @@ describe("CP-ctx-094 C-2 — while a staged queue stands, a stored status carrie
             const next = await h.prepare("msg_after")
             const messages = next.request.messages as any[]
             const executeAtIndex = messages.findIndex((m) => textOf(m).includes("Executed: 1 op"))
-            assert.ok(executeAtIndex >= 0, "premise: the execute result is in the next request")
-            const later = messages.slice(executeAtIndex + 1).map(textOf).join("\n")
-            assert.ok(!later.includes(CONTEXT_STATUS_LABEL) && !later.includes(STAGED_QUEUE_STATUS_LABEL),
-                `no status figure from before the application follows the execute result: ${later}`)
-            assert.ok(step.projection.figure > next.projection.figure, "premise: the application lowered the next request")
+            const labelledAt = messages.findIndex((m) => textOf(m).includes(STAGED_QUEUE_STATUS_LABEL))
+            assert.ok(executeAtIndex >= 0 && labelledAt > executeAtIndex,
+                `the agent first reads the labelled figure after its application: execute ${executeAtIndex} < figure ${labelledAt}`)
+            assert.ok(step.projection.figure > next.projection.figure, "it is the request before the application")
             const after = h.writes.find((w) => w.key === "prep:msg_after")
             assert.ok(after && after.text.includes(CONTEXT_STATUS_LABEL) && !after.text.includes(STAGED_QUEUE_STATUS_LABEL),
-                `the queue consumed, the next stored figure is plain: ${after?.text}`)
+                `the queue consumed, the next figure is plain: ${after?.text}`)
         } finally { await h.close() }
     })
 
-    it("PREMISE: while the queue stands, the staging result itself carries the agent's figure and the queue's planned total", async () => {
-        const h = await createA3Fixture({ carrier: "refuse" })
-        try {
-            h.state().contextAwareness.activated = true
-            await h.prepare("msg_warm"); await h.complete("msg_warm", 40100)
-            h.state().contextAwareness.managementPhaseActive = true
-            const staged = await h.stage(SUMMARY)
-            assert.match(String(staged.result), /Queue: 1 operation, ~\S+ planned\./)
-            assert.match(String(staged.result), /(Projected after execution: ~\d+%|Currently: ~\d+%)/)
-        } finally { await h.close() }
-    })
-
-    it("CONTROL: the same trigger with no staged queue stores the plain figure", async () => {
+    it("CONTROL: the same trigger with no staged queue stores the plain label", async () => {
         const h = await stagedTurn("refuse", false)
         try {
             await h.prepare("msg_next")
@@ -115,7 +104,7 @@ describe("CP-ctx-094 C-2 — while a staged queue stands, a stored status carrie
     })
 
     for (const stage of [true, false])
-        it(`${stage ? "THRESHOLD" : "CONTROL (no queue)"}: a status carrying a threshold sentence ${stage ? "is stored labelled while a queue stands, not omitted" : "is stored plain"}`, async () => {
+        it(`${stage ? "THRESHOLD" : "CONTROL (no queue)"}: a status carrying a threshold sentence keeps it, ${stage ? "labelled while a queue stands" : "plain"}`, async () => {
             const h = await createA3Fixture({ carrier: "refuse",
                 change: (config) => { config.contextAwareness.thresholds = { advisory: 50, managementPhase: 80, critical: 0 } } })
             try {
@@ -136,7 +125,7 @@ describe("CP-ctx-094 C-2 — while a staged queue stands, a stored status carrie
             } finally { await h.close() }
         })
 
-    it("CONTROL: under request-only (allow) delivery the tail is composed for each request and keeps the plain figure", async () => {
+    it("CONTROL: under request-only (allow) delivery the tail is composed for each request and keeps the plain label", async () => {
         const h = await stagedTurn("allow")
         try {
             const step = await h.prepare("msg_execute")
@@ -147,7 +136,7 @@ describe("CP-ctx-094 C-2 — while a staged queue stands, a stored status carrie
         } finally { await h.close() }
     })
 
-    it("UNIT: the stored form drops exactly the bare figure, labels a threshold status, and leaves other lines as they are", () => {
+    it("UNIT: only the label changes, threshold text included; anything that is not a status is left as it is", () => {
         const plain = "ICM · [context: ~42.4K/958.0K tokens (~4%) | ~915.6K before model input limit, ICM-derived estimate]"
         assert.equal(labelStagedQueueStatus(plain),
             "ICM · [context before staged queue applies: ~42.4K/958.0K tokens (~4%) | ~915.6K before model input limit, ICM-derived estimate]")
@@ -155,15 +144,11 @@ describe("CP-ctx-094 C-2 — while a staged queue stands, a stored status carrie
         assert.equal(labelStagedQueueStatus(advisory), STAGED_QUEUE_STATUS_LABEL + advisory.slice(CONTEXT_STATUS_LABEL.length))
         for (const other of ["ICM · MANAGEMENT PHASE · cycle 1", "<system-reminder>\nICM · [context: x]\n</system-reminder>", ""])
             assert.equal(labelStagedQueueStatus(other), other)
-        assert.equal(stagedQueueStoredForm(`\nICM · MANAGEMENT PHASE · cycle 1\n${plain}\n<context-topology>`, plain),
-            "\nICM · MANAGEMENT PHASE · cycle 1\n<context-topology>", "the bare figure goes; the rest stays")
-        assert.equal(stagedQueueStoredForm(`ICM · MANAGEMENT PHASE · cycle 1\n${advisory}`, plain),
-            `ICM · MANAGEMENT PHASE · cycle 1\n${labelStagedQueueStatus(advisory)}`, "a threshold status is labelled, not dropped")
-        assert.equal(stagedQueueStoredForm(`${plain}\n${advisory}`, ""), `${labelStagedQueueStatus(plain)}\n${labelStagedQueueStatus(advisory)}`,
-            "no bare figure known: nothing is dropped")
+        assert.equal(labelStagedQueueStatusLines(`\nICM · MANAGEMENT PHASE · cycle 1\n${plain}\n<context-topology>`),
+            `\nICM · MANAGEMENT PHASE · cycle 1\n${labelStagedQueueStatus(plain)}\n<context-topology>`, "a composed notice: its status line only")
     })
 
-    it("r3 S1 CARRIER FLIP: a draft composed for request-only delivery that a retry stores carries no bare figure; its own tail keeps it", async () => {
+    it("r3 S1 CARRIER FLIP: a draft composed for request-only delivery that a retry stores is stored labelled; its own tail stays plain", async () => {
         const h = await stagedTurn("allow")
         try {
             const first = await h.prepare("msg_execute", 0)
@@ -172,12 +157,13 @@ describe("CP-ctx-094 C-2 — while a staged queue stands, a stored status carrie
             assert.ok(firstTail.includes(CONTEXT_STATUS_LABEL) && !firstTail.includes(STAGED_QUEUE_STATUS_LABEL), firstTail)
             h.carrier("refuse")
             await h.prepare("msg_execute", 1)
-            for (const stored of h.writes.filter((w) => w.key === "prep:msg_execute"))
-                assert.ok(!stored.text.includes(CONTEXT_STATUS_LABEL) && !stored.text.includes(STAGED_QUEUE_STATUS_LABEL), stored.text)
+            const stored = h.writes.find((w) => w.key === "prep:msg_execute")
+            assert.ok(stored, "the retry stores the row's draft")
+            assert.ok(stored!.text.includes(STAGED_QUEUE_STATUS_LABEL) && !stored!.text.includes(CONTEXT_STATUS_LABEL), stored!.text)
         } finally { await h.close() }
     })
 
-    it("EACH COMPOSITION DECIDES: the preparation before an accepted queue-first floor stores no figure; the floor's suffix, composed after it, carries the plain figure", async () => {
+    it("EACH COMPOSITION DECIDES: the preparation's figure before an accepted queue-first floor is labelled; the floor's suffix, composed after it, is plain", async () => {
         const h = await createA3Fixture({ carrier: "refuse", mode: "compact", model: GPT })
         try {
             h.window(140_000)
@@ -190,8 +176,7 @@ describe("CP-ctx-094 C-2 — while a staged queue stands, a stored status carrie
             h.window(43_000)
             const first = await h.prepare("msg_floor", 0, { finish: false })
             assert.equal(first.projection.overTrigger, true, "premise: over the trigger")
-            for (const write of h.writes.filter((w) => w.key === "prep:msg_floor"))
-                assert.ok(!write.text.includes(CONTEXT_STATUS_LABEL) && !write.text.includes(STAGED_QUEUE_STATUS_LABEL), write.text)
+            assert.ok(h.writes.find((w) => w.key === "prep:msg_floor")?.text.includes(STAGED_QUEUE_STATUS_LABEL))
             assert.equal((await h.floor(first)).floor.accepted, "commit")
             await h.prepare("msg_floor", 0)
             assert.equal(h.state().stagedOps.length, 0, "the floor applied the queue first")

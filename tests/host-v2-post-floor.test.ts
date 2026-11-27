@@ -330,10 +330,9 @@ test("post-floor internal key: unchanged v1 grammar, no host-input override or f
     // key only around its own post-floor suffix; host-v2-a3-phaseb-floor checks the ordinary
     // `prep:<id>` key after a `:floor` suffix.
 })
-function fullCarrier(value: string, figure: RegExp | null = /ICM · \[context:/) {
+function fullCarrier(value: string, figure = /ICM · \[context:/) {
     assert.match(value, /ICM · MANAGEMENT PHASE/)
-    if (figure) assert.match(value, figure)
-    else assert.doesNotMatch(value, /ICM · \[context/)
+    assert.match(value, figure)
     assert.match(value, /<context-topology>/)
     assert.match(value, /OVERFLOW-THRESHOLD/)
     assert.match(value, /call_spare|call_body/)
@@ -514,8 +513,8 @@ for (const reject of ["both", "commit"] as const) test(`post-floor ${reject === 
             await h.driver.hooks.prepared({ ...again.prepared, floor: { mode: "prepare", accepted: "commit" } })
             assert.equal(h.state.stagedOps[0], op, "a misleading prepared report is not proof")
         } else {
-            // CP-ctx-094 C-2: the fallback retained the queue, so the post-floor suffix stores no bare figure while it stands.
-            fullCarrier(suffix!.text, null)
+            // CP-ctx-094 C-2: the fallback retained the queue, so the post-floor figure says it was taken before it applies.
+            fullCarrier(suffix!.text, /ICM · \[context before staged queue applies:/)
             assert.equal(h.services.floorFacts(SESSION)!.acceptedReceipts[0].tier0Applied, false)
             assert.doesNotMatch(suffix!.text, /Your queued management/)
         }

@@ -13,14 +13,13 @@ development session.
 Changes to the context figures and text an agent reads right after a management application (CP-ctx-094).
 The system prompt, tool descriptions, schemas and configuration are unchanged.
 
-- **No status figure is stored while a staged queue stands.** Under stored notice delivery a status figure is first
-  read at the next model call, after the response it was prepared for, so the figure an agent read after applying
-  its queue was often the one computed before the application (in a 3.0.2 field check, 36 of 260 applications, a
-  median 169.9K too high). While a queue is staged, the staging results already give the current figure and the
-  queue's planned total, and the execute result its measured change; the next status after the application is
-  current. A status that carries a threshold sentence is still stored, as `ICM · [context before staged queue
-  applies: …]`, because that crossing is announced only once. Request-only delivery, whose figure is composed for
-  each request, is unchanged.
+- **A status figure stored while a queue is staged says the queue is not applied in it.** Under stored notice
+  delivery a status figure is first read at the next model call, after the response it was prepared for, so the
+  figure an agent read after applying its queue was often the one computed before the application (in a 3.0.2
+  field check, 36 of 260 applications, a median 169.9K too high). Such a figure now reads `ICM · [context before
+  staged queue applies: ~X/Y tokens …]`: only the label changes, threshold sentences included, and only when a
+  staged queue still stands as the figure is stored. `icm-cmd context-status` and the next status line give the
+  current figure. Request-only delivery, whose figure is composed for each request, keeps the plain label.
 - **The projection no longer counts the latest measured step's tool-call inputs twice.** The provider's reading
   counts the calls a step generated as visible output; ICM also counted their inputs as new content. Status
   figures, the overflow trigger and capacity entry were too high by those inputs (a compress summary or a file

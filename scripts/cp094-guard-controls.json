@@ -132,83 +132,6 @@
     "expect": "killed"
   },
   {
-    "id": "CP094-C2-omit-without-queue",
-    "file": "lib/messages/inject.ts",
-    "from": "if (statusText && state.stagedOps.length > 0) {",
-    "to": "if (statusText) {",
-    "tests": [
-      "tests/host-v2-cp094-post-application-figures.test.ts"
-    ],
-    "pattern": "^CONTROL: the same trigger with no staged queue",
-    "expect": "killed"
-  },
-  {
-    "id": "CP094-C2-bare-kept-labelled",
-    "file": "lib/messages/inject.ts",
-    "from": "const replacement = statusBare ? null : labelStagedQueueStatus(statusText)",
-    "to": "const replacement = labelStagedQueueStatus(statusText)",
-    "tests": [
-      "tests/host-v2-cp094-post-application-figures.test.ts"
-    ],
-    "pattern": "^POSITIVE",
-    "expect": "killed"
-  },
-  {
-    "id": "CP094-C2-threshold-omitted",
-    "file": "lib/messages/inject.ts",
-    "from": "const replacement = statusBare ? null : labelStagedQueueStatus(statusText)",
-    "to": "const replacement = statusBare ? null : null",
-    "tests": [
-      "tests/host-v2-cp094-post-application-figures.test.ts"
-    ],
-    "pattern": "^THRESHOLD",
-    "expect": "killed"
-  },
-  {
-    "id": "CP094-C2-bare-never-detected",
-    "file": "lib/messages/inject.ts",
-    "from": "statusBare = !!contextStatus && contextStatus === formatContextFigure(statusState, config)",
-    "to": "statusBare = false",
-    "tests": [
-      "tests/host-v2-cp094-post-application-figures.test.ts"
-    ],
-    "pattern": "^POSITIVE",
-    "expect": "killed"
-  },
-  {
-    "id": "CP094-C2-label-unchanged",
-    "file": "lib/messages/inject.ts",
-    "from": "? STAGED_QUEUE_STATUS_LABEL + status.slice(CONTEXT_STATUS_LABEL.length)",
-    "to": "? status",
-    "tests": [
-      "tests/host-v2-cp094-post-application-figures.test.ts"
-    ],
-    "pattern": "^THRESHOLD",
-    "expect": "killed"
-  },
-  {
-    "id": "CP094-C2-stored-form-keeps-bare",
-    "file": "lib/messages/inject.ts",
-    "from": "text.split(\"\\n\").filter((line) => !bare || line !== bare)",
-    "to": "text.split(\"\\n\").filter(() => true)",
-    "tests": [
-      "tests/host-v2-cp094-post-application-figures.test.ts"
-    ],
-    "pattern": "^UNIT",
-    "expect": "killed"
-  },
-  {
-    "id": "CP094-C2-flip-stored-plain",
-    "file": "lib/host/v2/request-driver.ts",
-    "from": "? stagedQueueStoredForm(tailText.join(\"\\n\"), formatContextFigure(state, options.config))",
-    "to": "? tailText.join(\"\\n\")",
-    "tests": [
-      "tests/host-v2-cp094-post-application-figures.test.ts"
-    ],
-    "pattern": "^r3 S1 CARRIER FLIP",
-    "expect": "killed"
-  },
-  {
     "id": "CP094-C4-zero-reads-recovered",
     "file": "lib/messages/overflow-protection.ts",
     "from": ": queueApplied.totalDelta > 0 ?",
@@ -305,6 +228,72 @@
       "tests/host-v2-floor.test.ts"
     ],
     "pattern": "^CP-ctx-094 C-4 closed phase",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-label-without-queue",
+    "file": "lib/messages/inject.ts",
+    "from": "if (statusText && state.stagedOps.length > 0) {",
+    "to": "if (statusText) {",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^CONTROL: the same trigger with no staged queue",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-no-label",
+    "file": "lib/messages/inject.ts",
+    "from": "if (statusText && state.stagedOps.length > 0) {",
+    "to": "if (false && statusText) {",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^POSITIVE \\(3117",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-label-unchanged",
+    "file": "lib/messages/inject.ts",
+    "from": "? STAGED_QUEUE_STATUS_LABEL + status.slice(CONTEXT_STATUS_LABEL.length)",
+    "to": "? status",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^(POSITIVE \\(3117|UNIT: only the label changes)",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-label-repeats-plain",
+    "file": "lib/messages/inject.ts",
+    "from": "? STAGED_QUEUE_STATUS_LABEL + status.slice(CONTEXT_STATUS_LABEL.length)",
+    "to": "? STAGED_QUEUE_STATUS_LABEL + status",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^(POSITIVE \\(3117|UNIT: only the label changes)",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-flip-stored-plain",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "text: queueStood ? labelStagedQueueStatusLines(tailText.join(\"\\n\")) : tailText.join(\"\\n\"),",
+    "to": "text: tailText.join(\"\\n\"),",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^r3 S1 CARRIER FLIP",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-lines-whole-text",
+    "file": "lib/messages/inject.ts",
+    "from": "text.split(\"\\n\").map(labelStagedQueueStatus).join(\"\\n\")",
+    "to": "labelStagedQueueStatus(text)",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^(UNIT: only the label changes|r3 S1 CARRIER FLIP)",
     "expect": "killed"
   }
 ]
