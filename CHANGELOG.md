@@ -16,8 +16,10 @@ the text that asks them to plan management from their whole context, and what a 
 and the figures after an application say. The system prompt changes in every mode; so do the
 management-entry and checkpoint notices, some call results and refusals, the overflow directive's queue
 figure and the user-only receipts, as described below. Tool descriptions, tool-call schemas and
-configuration keys are unchanged from 3.0.4's. It needs an acf-opencode build that labels errored tool
-calls, as `v2.2.5-acf.1` does. `icm-cmd version` reports 3.1.0.
+configuration keys are unchanged from 3.0.4's. Two defaults change to the settings our daily use runs: a
+model outside the built-in `compact` choice gets `auto`'s choice instead of `cyclic`, and `optimize`'s
+checkpoint interval is 200,000 tokens instead of 150,000 (*Defaults, messages and notices*). It needs an
+acf-opencode build that labels errored tool calls, as `v2.2.5-acf.1` does. `icm-cmd version` reports 3.1.0.
 
 The applied-call display and the whole-context planning text ran in our daily use before this release; the
 changes under *Result accuracy* through *Faster preparation after an execute* have targeted tests, and the
@@ -167,9 +169,37 @@ interval or tool changes.
   none, so a request less often goes out without ICM's step. The request it prepares is the same; nothing an
   agent reads changes.
 
+### Defaults, messages and notices
+
+- **A model outside the built-in choice gets `auto`.** With no mode set, a model ICM does not give `compact` now
+  runs `optimize` when its context window (OpenCode's `limit.context` for it) is at least `modeAutoThreshold`,
+  300,000 tokens by default, and `cyclic` when the window is smaller or not yet known. Before, it always ran
+  `cyclic`. This is the choice `"mode": "auto"` makes, and the one our daily use runs. Such a model with a window
+  of 300,000 or more now receives the `optimize` system prompt and assessment checkpoints; no ICM text changes.
+  The built-in `compact` choice, an explicit mode and model or agent rules are unchanged. `mode` stays unset in
+  the loaded settings, and the schema still declares no default, so an editor's completion writes none.
+- **`accumulationInterval.optimize` defaults to 200,000.** It was 150,000, which interrupted work more often than
+  our use found worthwhile; 200,000 is the interval our daily use runs. A configured interval is unchanged.
+- **The schema describes `positionHints` as it is.** The key has no effect in 3.x: `icm-cmd enumerate` always shows
+  `pos ~N%`, and promote confirmations show no position. It is still accepted.
+- **The schema's tool `permission` descriptions** now say that ICM does not prompt on its own but OpenCode's
+  permission rules still apply to its tools, instead of saying that ICM's tools never request permission.
+- **Two operator messages name the host release.** The instruction-refresh report and the notice-stack warning,
+  shown only on a host that lacks those features, now ask for acf-opencode v2.2.5-acf.1 or later instead of an
+  internal branch and commit.
+- **Notices.** `THIRD_PARTY_NOTICES.md` and `licenses/NOTICES.md` list the three npm packages a packet ships and
+  runs: `@anthropic-ai/tokenizer` 0.0.4, `tiktoken` 1.0.22 and `gpt-tokenizer` 3.4.0. `THIRD_PARTY_NOTICES.md`
+  reproduces tiktoken's MIT licence, which its npm package does not carry. `licenses/NOTICES.md` now says that the
+  Claude engines' source, generators and much of their evidence are held by ICM's maintainers and not published,
+  that the `sourcePath` and `evidenceRef` fields name those maintainer-held references, and what a public builder
+  can verify.
+
 ### For maintainers
 
 - The C0 contract is re-pinned to acf-opencode `c9bb925cd7`; the A1 fixture changes only its C0 source note.
+- `licenses/NOTICES.md` has new pins (13,461 bytes, SHA-256 `950afc04…23fc`) in `qualified-inventory.json` and the
+  seven asset manifests. No asset identity changes: licence pins are outside every closure digest.
+- The bug-report form's example environment names Bun 1.4.4.
 
 ## [3.0.4] — not published on its own
 
