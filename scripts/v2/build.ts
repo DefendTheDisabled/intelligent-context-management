@@ -143,7 +143,7 @@ async function walk(directory: string): Promise<void> {
 }
 await walk(packet)
 const git = (...args: string[]) =>
-    execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim()
+    execFileSync("git", ["-C", root, ...args], { encoding: "utf8", windowsHide: true }).trim()
 const manifest = {
     // v2: no bundled host schema to record (the former runtimeSchema hashed a private path the
     // published @opencode/ai does not ship); the host pin is the C0 contract ICM is tested against.

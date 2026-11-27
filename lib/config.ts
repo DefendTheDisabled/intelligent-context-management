@@ -1097,7 +1097,7 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
                 })
             }
         }
-        // enabledAgents must be string[]
+        // disabledAgents must be string[]
         if (contextAwareness.disabledAgents !== undefined) {
             if (!Array.isArray(contextAwareness.disabledAgents)) {
                 errors.push({

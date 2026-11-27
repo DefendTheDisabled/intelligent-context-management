@@ -1,5 +1,6 @@
 import type { SessionState, WithParts, CompressSummary } from "../state"
 import { formatBlockRef, formatBlockIdTag, parseBoundaryId } from "../boundary-refs"
+import { parseBlockRef } from "../ref-grammar"
 import { isStoredOnlyUserRow, isVisibleHostUserMessage } from "../messages/utils"
 import { isAppliedCompressNote } from "../messages/applied-call-note"
 import { deriveCurrentCompressionSnapshot } from "../state/current-compression"
@@ -46,8 +47,8 @@ import type { CompressionSnapshot } from "../state/compress-journal"
  * With ONE surface form per block ID remaining, `formatBlockPlaceholder`'s re-render from the
  * parsed integer is faithful by construction — the string ICM echoes is the string the agent
  * wrote. That retires the undiagnosability defect above WITHOUT adding lexeme-quoting machinery;
- * the need dissolves rather than being met. Residual, named rather than mechanised: leading zeros
- * (`(b07)` parses to 7 and would echo `(b7)`); unobserved in 92 corpus occurrences.
+ * the need dissolves rather than being met. CP-ctx-095 also refuses line-final numeric markers
+ * that are not canonical block refs, including the old leading-zero alias `(b07)`.
  *
  * A CARRY INSTRUCTION MUST END ITS LINE (CP-ctx-063 C1). `parseBlockPlaceholders` admits a match
  * only when nothing but whitespace follows it on that line; anywhere else the same characters are
@@ -85,7 +86,9 @@ import type { CompressionSnapshot } from "../state/compress-journal"
  * canonical `54a33bc`** — so this is not a field-build regression, and canonical needs the same
  * fix wherever it is served.
  */
-const BLOCK_PLACEHOLDER_REGEX = /\(b(\d+)\)/g
+// Recognize numeric-looking candidates so a malformed line-final marker fails rather than
+// silently becoming prose. The shared block parser, not this scanner, decides validity.
+const BLOCK_PLACEHOLDER_REGEX = /\((b\d+)\)/g
 
 export interface CompressToolArgs {
     topic: string
@@ -674,11 +677,6 @@ export function parseBlockPlaceholders(summary: string): ParsedBlockPlaceholder[
     let match: RegExpExecArray | null
     while ((match = regex.exec(summary)) !== null) {
         const full = match[0]
-        const parsed = Number.parseInt(match[1], 10)
-        if (!Number.isInteger(parsed)) {
-            continue
-        }
-
         // A carry marker is a block-level instruction: it splices a whole stored summary at
         // its position. It therefore counts only when it ends its line. Anywhere else the
         // same characters are prose about a block, which compress summaries write constantly.
@@ -691,6 +689,13 @@ export function parseBlockPlaceholders(summary: string): ParsedBlockPlaceholder[
             continue
         }
 
+        const parsed = parseBlockRef(match[1])
+        if (parsed === null) {
+            const marker = full.length <= 32 ? full : `${full.slice(0, 31)}…`
+            throw new Error(
+                `Compress failed: \`content.summary\` contains a malformed block carry marker: \`${marker}\`. To carry a block, use its exact ref in parentheses, for example \`(b3)\`. This call staged nothing and did not change your queue.`,
+            )
+        }
         placeholders.push({
             raw: full,
             blockId: parsed,

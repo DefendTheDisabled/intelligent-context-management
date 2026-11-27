@@ -10,12 +10,12 @@
  * CP-040 §3.2.1 means by "put every site on one predicate". This module is that predicate; it
  * imports nothing so that every site can import it.
  *
- * TWO INDEPENDENT PRODUCTIONS LIVE HERE, and conflating them is the error this file exists to
- * prevent:
+ * Reference productions are distinct:
  *
  *   1. the MESSAGE component, `msgNNNN` — an ICM-allocated session-local label; and
  *   2. the compound-ref FRAGMENT, which is a DISJUNCTION of two alternatives (§3.2) — a minted
- *      CallID fragment, or an exposed region tag naming an interior of a message's body.
+ *      CallID fragment, or an exposed region tag naming an interior of a message's body; and
+ *   3. the compressed-block ref, `bN` — not part of the message or compound-ref namespace.
  */
 
 /* ------------------------------------------------------------------------------------------ *
@@ -428,4 +428,24 @@ export function parseCompoundRef(ref: string): { messageRef: string; fragment: s
 /** Is this string a well-formed compound ref? Delegates so there is one rule. */
 export function isCompoundRef(ref: string): boolean {
     return parseCompoundRef(ref) !== null
+}
+
+/* ------------------------------------------------------------------------------------------ *
+ * 3. Compressed-block refs (CP-033 §4.1)
+ * ------------------------------------------------------------------------------------------ */
+
+/** Shape only: dispatch already distinguishes a block-shaped but unusable ID from other refs. */
+export function isBlockRef(ref: string): boolean {
+    return /^b[1-9]\d*$/.test(ref)
+}
+
+/**
+ * Parse exactly `bN`, with a positive safe integer and no leading zeros. Each block has one
+ * displayed identity, not aliases (as with CP-040 message refs). The shape check alone admits
+ * integers that would round and could not identify the block written by the caller.
+ */
+export function parseBlockRef(ref: string): number | null {
+    if (!isBlockRef(ref)) return null
+    const id = Number(ref.slice(1))
+    return Number.isSafeInteger(id) ? id : null
 }

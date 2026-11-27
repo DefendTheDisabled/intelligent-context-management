@@ -602,8 +602,8 @@ describe("CP-ctx-087 T-12 — the copy refusals and the compress suffix", () => 
         // compress.ts: the instruction, empty-range, non-block, ineligible, queued and re-wrap refusals.
         assert.equal(compress.split(SUFFIX).length - 1, 6)
         // compress-utils.ts: three misplaced-field refusals, the copy refusal, the hidden-only interval,
-        // the combined-issues frame, and the frame's docblock.
-        assert.equal(utils.split(SUFFIX).length - 1, 7)
+        // the combined-issues frame, its docblock, and CP-ctx-095's malformed carry marker.
+        assert.equal(utils.split(SUFFIX).length - 1, 8)
         // Per site: each refusal's own literal carries the suffix after its causes. Every one of these literals is
         // on one line, so the next suffix after the site's opening must follow on that line, outside any comment,
         // with no other refusal (`throw`) in between.
@@ -630,6 +630,7 @@ describe("CP-ctx-087 T-12 — the copy refusals and the compress suffix", () => 
             "Compress failed: `content.summary` holds an applied-call placeholder",
             "so the range holds nothing to compress",
             'throwCombinedIssues(issues, { prefix: "Compress failed:", suffix:',
+            "contains a malformed block carry marker:",
         ]) site("compress-utils.ts", utils, opening)
         // The empty-range step-hold form inserts its sentence after the causes and keeps the literal's suffix.
         assert.ok(compress.includes(`retained by compress protection, user-message protection, a file-pattern or step hold, or \`preserve\`. ${SUFFIX}`))

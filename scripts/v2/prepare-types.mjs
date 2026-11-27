@@ -12,7 +12,7 @@ if (!host) throw new Error("Usage: node scripts/v2/prepare-types.mjs <host git r
 if (!existsSync(join(root, "node_modules")))
     throw new Error("Install this worktree's lockfile first")
 const packages = ["plugin", "client", "protocol", "schema", "util", "ai", "theme"]
-const git = (...args) => execFileSync("git", ["-C", host, ...args], { maxBuffer: 32 * 1024 * 1024 })
+const git = (...args) => execFileSync("git", ["-C", host, ...args], { maxBuffer: 32 * 1024 * 1024, windowsHide: true })
 // A commissioned reader may have show-only access to the host. Enumerate public source
 // trees through that same read-only path; never inspect the host's working tree.
 const files = []
