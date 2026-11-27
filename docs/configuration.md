@@ -164,8 +164,8 @@ mode does not reset numeric values.
 exact: `provider/model`, or a bare model ID. They are not version patterns. On each request a matching
 `modelModes` rule overrides whatever mode the model would otherwise get, an explicit agent or global
 mode and the built-in choice included; numeric settings stay as the session enrolled them.
-`auto`, global or an agent's, leaves the choice to ICM: `compact` for the models the built-in choice
-covers, and for other models `optimize` or `cyclic` by the current model's context window (OpenCode's
+`auto`, global or an agent's, leaves the choice to ICM, as leaving every mode unset does: `compact`
+for the models the built-in choice covers, and for other models `optimize` or `cyclic` by the current model's context window (OpenCode's
 `limit.context` for it), not its input window or usable capacity ([Modes](modes.md#modes)).
 
 **Use a model rule to override the mode a model would otherwise get:** to keep a model out of
@@ -351,7 +351,8 @@ The most-used settings and their defaults; [`icm.schema.json`](../icm.schema.jso
     "contextAwareness": {
         "enabled": true,
         // "mode" is unset by default, which leaves it to ICM's built-in choice (compact for
-        // Claude 5.1+ and GPT-6.2+ on their providers' routes, cyclic otherwise; see Modes).
+        // Claude 5.1+ and GPT-6.2+ on their providers' routes; otherwise optimize at a context
+        // window of modeAutoThreshold or more, cyclic below it; see Modes).
         // Setting "cyclic" | "optimize" | "compact" turns that choice off; "auto" keeps it.
         // Percentages of usable capacity
         "thresholds": {
@@ -362,7 +363,7 @@ The most-used settings and their defaults; [`icm.schema.json`](../icm.schema.jso
         // Tokens of accumulated work between assessment checkpoints; 0 turns them off
         "accumulationInterval": {
             "cyclic": 0,
-            "optimize": 150000,
+            "optimize": 200000,
             "compact": 250000
         },
         "modeAutoThreshold": 300000,

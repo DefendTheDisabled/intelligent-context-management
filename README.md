@@ -144,11 +144,11 @@ change anything. Which mode to use depends largely on the model and how its prov
 Unless you set a mode, ICM makes a *built-in choice* for each request: `compact` for Claude 5.1 or
 later on the `anthropic` and `amazon-bedrock` providers (Anthropic's API and Amazon Bedrock) and for
 GPT-6.2 or later on the `openai` provider (OpenAI's API), recognizing the model by the ID sent to the
-provider, and `cyclic` for every other model. `compact` needs stored notice delivery, the default;
-under request-only delivery, which you opt into per model, it runs as `optimize`. Setting `auto`
-keeps the built-in choice for the covered models and picks `optimize` or `cyclic` for the rest by the
-size of the model's context window. Any other mode you set takes precedence, whether for one model,
-for an agent or globally: a global `"mode": "optimize"` gives Claude and GPT-6.2 `optimize` too,
+provider. For every other model it picks `optimize` or `cyclic` by the size of the model's context
+window: `optimize` at 300,000 tokens or more. Setting `auto` makes the same choice. `compact` needs
+stored notice delivery, the default; under request-only delivery, which you opt into per model, it
+runs as `optimize`. Any other mode you set takes precedence, whether for one model, for an agent or
+globally: a global `"mode": "optimize"` gives Claude and GPT-6.2 `optimize` too,
 unless a rule for the model or the agent's own mode says otherwise
 ([Choosing a mode](docs/modes.md#modes)).
 
@@ -583,8 +583,8 @@ subtracts from the input window to give usable capacity, on which ICM's threshol
 `compaction.auto`, which should stay on, its default, so that sessions ICM does not manage keep
 automatic native compaction. Where no mode is set, or the setting that wins is `auto`, ICM's built-in
 choice runs Claude 5.1 or later on Anthropic's API or Amazon Bedrock, and GPT-6.2 or later on OpenAI's
-API, in `compact`; other models get `cyclic` with no setting, and `optimize` or `cyclic` by context
-window under `auto`. A rule for the model outranks an agent's mode, which outranks the global `mode`.
+API, in `compact`, and other models in `optimize` or `cyclic` by context window. A rule for the model
+outranks an agent's mode, which outranks the global `mode`.
 A rule under `contextAwareness.modelModes` in ICM's settings file, `icm.jsonc`, gives one model a mode
 of its own: use one to keep a model out of `compact`, or to give `compact` to a route the built-in
 choice does not recognize, such as Claude on Google Vertex AI. A rule's `provider/model` key uses the IDs OpenCode

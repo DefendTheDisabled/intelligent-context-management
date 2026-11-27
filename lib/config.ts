@@ -86,7 +86,7 @@ export interface StepProtection {
 
 export interface AccumulationInterval {
     cyclic: number // 0 = disabled (default for mode-cyclic)
-    optimize: number // default 150000
+    optimize: number // default 200000
     compact: number // default 250000; zero disables checkpoints, not manual entry
 }
 
@@ -156,8 +156,9 @@ export type AgentContextAwarenessOverrides = Record<string, AgentContextAwarenes
 
 export interface ContextAwarenessConfig {
     enabled: boolean
-    /** Absent when no layer sets it (CP-ctx-089): ICM's own default, `cyclic` except on a route
-     *  `reasoningBindingFamily` covers, which gets `compact`. An explicit value, `cyclic` included,
+    /** Absent when no layer sets it (CP-ctx-089): ICM's own default, `auto` (3.1.0), so a route
+     *  `reasoningBindingFamily` covers gets `compact` and any other route follows
+     *  `modeAutoThreshold`. An explicit value, `cyclic` included,
      *  applies to every model. "active" is accepted for backward compat and resolves to "cyclic". */
     mode?: ManagementMode | "active"
     thresholds: ContextAwarenessThresholds
@@ -1461,7 +1462,7 @@ export const defaultConfig: PluginConfig = {
             managementPhase: 90,
             critical: 94,
         },
-        accumulationInterval: { cyclic: 0, optimize: 150000, compact: 250000 },
+        accumulationInterval: { cyclic: 0, optimize: 200000, compact: 250000 },
         assessmentStepLimit: 6,
         promotion: { enabled: true },
         reset: { enabled: true, cyclicTriggerCount: 4 },
@@ -2242,14 +2243,18 @@ export function resolveEnrolledContextAwarenessPolicy(
             configuredMode = modelMode
             modeSource = "modelMode"
         } else {
-            configuredMode = resolveMode(contextAwareness.mode)
+            // No mode at any level: ICM's own default, `auto` (3.1.0). The config keeps it unset,
+            // distinct from an explicit mode (CP-ctx-089).
+            configuredMode =
+                contextAwareness.mode === undefined ? "auto" : resolveMode(contextAwareness.mode)
             modeSource = "global"
         }
     }
 
     // CP-ctx-089: where the choice is left to ICM — no mode set at any level, or `auto` — a route
-    // whose provider documents dropping reasoning after a prefix edit gets compact. Every explicit
-    // mode above, an explicit global `cyclic` included, wins.
+    // whose provider documents dropping reasoning after a prefix edit gets compact; other routes
+    // keep `auto`'s window rule. Every explicit mode above, an explicit global `cyclic` included,
+    // wins.
     const leftToIcm =
         configuredMode === "auto" || (modeSource === "global" && contextAwareness.mode === undefined)
     if (

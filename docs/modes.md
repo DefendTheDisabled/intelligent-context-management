@@ -10,22 +10,22 @@ capacity management and overflow protection work the same way in every mode.
 
 With no mode set, ICM makes its *built-in choice* for each request: `compact` for the models it
 recognizes as served on routes whose provider documents dropping reasoning after an edit to earlier
-conversation, and `cyclic` for every other model (see *Choosing a mode*, below). A mode other than
-`auto` that wins for a request turns that choice off for it:
+conversation, and `optimize` or `cyclic` for every other model by its context window (see *Choosing
+a mode*, below). A mode other than `auto` that wins for a request turns that choice off for it:
 
 ```jsonc
 // icm.jsonc: optimize for every model without a modelModes rule or an agent mode of its own,
 // Claude 5.1+ and GPT-6.2+ included. Leave "mode" unset to keep the built-in choice; "auto" keeps
-// it too, and picks optimize or cyclic for other models by context window.
+// it too.
 { "contextAwareness": { "mode": "optimize" } }
 ```
 
 | Mode | When management opens | Assessment checkpoints |
 |---|---|---|
-| `cyclic` | When context reaches the management-phase threshold (90% of usable capacity by default), and by the limited manual entry described below. It has no scheduled checkpoints by default: the agent manages in one phase and returns to work. The built-in choice for models it does not give `compact`. | Off (`accumulationInterval.cyclic: 0`) |
-| `optimize` | At the agent's own choice after an assessment checkpoint, by the limited manual entry described below, and at the management-phase threshold. When it manages, it prepares its whole working model and applies one staged queue. | Every 150,000 tokens of accumulated work (`accumulationInterval.optimize`) |
+| `cyclic` | When context reaches the management-phase threshold (90% of usable capacity by default), and by the limited manual entry described below. It has no scheduled checkpoints by default: the agent manages in one phase and returns to work. The built-in choice for models it does not give `compact` whose context window is under `modeAutoThreshold` or not known. | Off (`accumulationInterval.cyclic: 0`) |
+| `optimize` | At the agent's own choice after an assessment checkpoint, by the limited manual entry described below, and at the management-phase threshold. When it manages, it prepares its whole working model and applies one staged queue. The built-in choice for models it does not give `compact` whose context window is at least `modeAutoThreshold`. | Every 200,000 tokens of accumulated work (`accumulationInterval.optimize`) |
 | `compact` | When the agent enters management, during work or after an assessment checkpoint, and at its own threshold (`compactThreshold`, the management percentage by default). It renews the whole working context in one deliberate pass with the same selective tools. The built-in choice for Claude 5.1+ on `anthropic` and `amazon-bedrock` and GPT-6.2+ on `openai`. Needs stored notice delivery: under request-only delivery a request that would use it runs as `optimize`. | Every 250,000 tokens (`accumulationInterval.compact`); `0` turns checkpoints off but not manual entry |
-| `auto` | `compact` for the models the built-in choice gives `compact`; for other models, `optimize` when the model's context window (OpenCode's `limit.context` for that model, not its input window or usable capacity) is at least `modeAutoThreshold` (300,000 tokens), otherwise `cyclic` | As the chosen mode |
+| `auto` | The built-in choice, as with no mode set: `compact` for the models it gives `compact`; for other models, `optimize` when the model's context window (OpenCode's `limit.context` for that model, not its input window or usable capacity) is at least `modeAutoThreshold` (300,000 tokens), otherwise `cyclic` | As the chosen mode |
 
 In every mode, ICM can open a capacity management phase when its early estimate of the context's
 size, made as each request is prepared, reaches the management-phase threshold, or in `compact` its
@@ -94,7 +94,8 @@ serving it:
   `claude-opus-5-5`, a namespaced ID such as `us.anthropic.claude-opus-5-5-v1:0` counts, and a supplied
   ID that names no covered model is not rescued by a configured alias that looks like one. Later
   versions are covered without a configuration change.
-- `cyclic` for every other model.
+- for every other model, `optimize` when its context window is at least `modeAutoThreshold` (300,000
+  tokens by default), and `cyclic` when it is smaller or not known.
 
 The built-in choice recognizes provider and model IDs; it does not see the protocol, the thinking
 setting, acf-opencode's compatibility override or what an endpoint does. So a covered model run with
@@ -109,8 +110,8 @@ the serving model (a `provider/model` key, then a bare model ID, each matched ag
 uses for the model, such as an alias like `anthropic/opus-5-5`, not the ID sent to the provider), then
 the agent's mode in `agentOverrides`, then a legacy `agentModes` entry, then the global `mode`. If the
 first one it finds
-is `auto`, or you set none, the built-in choice applies: `compact` for a covered model; otherwise
-`cyclic` when nothing is set, and `optimize` or `cyclic` by context window under `auto`. Any other mode
+is `auto`, or you set none, the built-in choice applies: `compact` for a covered model, otherwise
+`optimize` or `cyclic` by context window. Any other mode
 it finds applies as set. An unrecognized or legacy global value counts as set and runs as `cyclic`. So:
 
 - a global `"mode"` of `"cyclic"`, `"optimize"` or `"compact"` turns the built-in choice off for every
@@ -119,8 +120,8 @@ it finds applies as set. An unrecognized or legacy global value counts as set an
 - to give `compact` to a route the built-in choice does not cover, give each model ID that route
   serves a `modelModes` rule (see
   [Per-agent and per-model settings](configuration.md#per-agent-and-per-model-settings));
-- to let ICM choose wherever no model or agent setting wins, set the global `mode` to `auto`: covered
-  models get `compact`, others `optimize` or `cyclic` by context window, and lowering
+- to let ICM choose wherever no model or agent setting wins, leave the global `mode` unset or set it
+  to `auto`: covered models get `compact`, others `optimize` or `cyclic` by context window, and lowering
   `modeAutoThreshold` gives `optimize` to models with smaller windows too;
 - an agent's `auto` leaves the choice to ICM, as a global `auto` does, even when a global mode is set.
 
@@ -132,7 +133,7 @@ under another delivery policy, follows that attempt's mode; a retry does not rep
 capture or stored write.
 
 **When a model moves to `compact`.** At the default intervals, `compact` offers assessment
-checkpoints after 250,000 tokens of accumulated work, against none in `cyclic` and 150,000 in
+checkpoints after 250,000 tokens of accumulated work, against none in `cyclic` and 200,000 in
 `optimize`. It lets the agent open a management phase at any time during work, a phase does not close
 after `sunsetSteps`, and it uses an applicable configured `compactThreshold`. It still needs stored
 notice delivery. A session that continues under a new mode receives that mode's system prompt at its
@@ -154,7 +155,7 @@ token reserve (`compactThreshold`).
 | `contextAwareness.thresholds.managementPhase` | Opens a capacity management phase | `90` |
 | `contextAwareness.thresholds.critical` | Shows the near-limit notice | `94` |
 | `contextAwareness.thresholds.advisory` | Shows an advisory notice when utilization reaches it, then not again until utilization has fallen back below it; set it under `managementPhase`, or `0` to turn it off | `0` |
-| `contextAwareness.accumulationInterval` | Work between assessment checkpoints, per mode | `cyclic: 0`, `optimize: 150000`, `compact: 250000` |
+| `contextAwareness.accumulationInterval` | Work between assessment checkpoints, per mode | `cyclic: 0`, `optimize: 200000`, `compact: 250000` |
 | `contextAwareness.compactThreshold` | Compact's capacity threshold: exactly `{ "percent": N }` or `{ "reserveTokens": N }`; absent, the management percentage | absent |
 | `contextAwareness.sunsetSteps` | Steps without management activity before a phase closes by itself (compact has no such sunset) | `6` |
 | `contextAwareness.assessmentStepLimit` | Steps an assessment checkpoint may stay open | `6` |

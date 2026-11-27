@@ -2031,12 +2031,12 @@ test("CP-ctx-089 driver: the event's API model ID decides, not the facts the acc
     h.state.modelLimitsFor = stale
     await h.run("msg_cp089_old", { apiModelID: "claude-opus-5" })
     assert.deepEqual(h.state.modelLimitsFor, stale, "the cache still names Opus 5.5")
-    assert.equal(h.state.resolvedMode, "cyclic", "Opus 5.0 is not covered; the unset default is cyclic")
+    assert.equal(h.state.resolvedMode, "optimize", "Opus 5.0 is not covered; the unset default, auto, gives optimize at this 1M window")
     assert.equal(h.state.enrolledContextAwareness?.modeSource, "global")
     await h.run("msg_cp089_new", { apiModelID: "claude-opus-5-5" })
     assert.equal(h.state.resolvedMode, "compact")
     const witness = h.logs.filter((line) => line.message === "Mode selected")
-    assert.deepEqual(witness.map((line) => line.data.mode), ["cyclic", "compact"])
+    assert.deepEqual(witness.map((line) => line.data.mode), ["optimize", "compact"])
 })
 
 test("CP-ctx-089 driver: an explicit global mode outranks the built-in choice; request-only keeps its optimize fallback", async () => {

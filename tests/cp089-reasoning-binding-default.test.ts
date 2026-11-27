@@ -120,13 +120,13 @@ const resolve = (
 const pick = (policy: { configuredMode: string; modeSource: string }) => [policy.configuredMode, policy.modeSource]
 
 describe("CP-ctx-089 precedence: the built-in choice fills in only what the user left to ICM", () => {
-    it("an unset global mode: covered routes compact, others cyclic", () => {
+    it("an unset global mode behaves as auto (3.1.0): covered routes compact, others auto for the window rule", () => {
         const ca = fresh()
         assert.equal(ca.mode, undefined, "the default config leaves mode unset")
         assert.deepEqual(pick(resolve(ca, AGENT, "anthropic", "opus-5-5", "claude-opus-5-5")), ["compact", "reasoningBinding"])
         assert.deepEqual(pick(resolve(ca, AGENT, "openai", "gpt-6.2-sol", "gpt-6.2-sol")), ["compact", "reasoningBinding"])
-        assert.deepEqual(pick(resolve(ca, AGENT, "openai", "gpt-6.1-sol", "gpt-6.1-sol")), ["cyclic", "global"])
-        assert.deepEqual(pick(resolve(ca, AGENT, "anthropic", "opus-5", "claude-opus-5")), ["cyclic", "global"])
+        assert.deepEqual(pick(resolve(ca, AGENT, "openai", "gpt-6.1-sol", "gpt-6.1-sol")), ["auto", "global"])
+        assert.deepEqual(pick(resolve(ca, AGENT, "anthropic", "opus-5", "claude-opus-5")), ["auto", "global"])
     })
     it("global auto: covered routes compact, others stay auto for the window rule", () => {
         const ca = fresh()
@@ -178,7 +178,7 @@ describe("CP-ctx-089 precedence: the built-in choice fills in only what the user
         // No provider: the agent's mode still outranks a bare model rule, as in 3.0.3.
         assert.deepEqual(pick(configApi.resolveEnrolledContextAwarenessPolicy(ca, AGENT, "opus-5-5")), ["cyclic", "agentOverride"])
         const bare = fresh()
-        assert.deepEqual(pick(configApi.resolveEnrolledContextAwarenessPolicy(bare, AGENT, "claude-opus-5-5")), ["cyclic", "global"])
+        assert.deepEqual(pick(configApi.resolveEnrolledContextAwarenessPolicy(bare, AGENT, "claude-opus-5-5")), ["auto", "global"])
         assert.deepEqual(
             pick(configApi.resolveEnrolledContextAwarenessPolicy(bare, AGENT, "opus-5-5", undefined, {
                 providerId: "anthropic",
@@ -225,7 +225,8 @@ describe("CP-ctx-089 request refresh: the request's own API model ID", () => {
         const config = configApi.deepCloneConfig(configApi.defaultConfig)
         const state = stateFor("anthropic", "opus-5-5")
         state.modelLimitsFor = { providerId: "anthropic", modelId: "opus-5-5", apiModelId: "claude-opus-5-5" }
-        assert.equal(modeApi.resolveRequestMode(state, config, undefined, () => {}, { apiModelId: "claude-opus-5" }), "cyclic")
+        // Opus 5.0 is not covered: the unset default, auto, gives optimize at this 1M window.
+        assert.equal(modeApi.resolveRequestMode(state, config, undefined, () => {}, { apiModelId: "claude-opus-5" }), "optimize")
         assert.equal(state.enrolledContextAwareness.modeSource, "global")
         assert.equal(modeApi.resolveRequestMode(state, config, undefined, () => {}, { apiModelId: "claude-opus-5-5" }), "compact")
         assert.equal(state.enrolledContextAwareness.modeSource, "reasoningBinding")
@@ -242,6 +243,21 @@ describe("CP-ctx-089 request refresh: the request's own API model ID", () => {
         const small = stateFor("openai", "gpt-6.1-sol")
         small.modelContextLimit = 200_000
         assert.equal(modeApi.resolveRequestMode(small, config, undefined, () => {}, { apiModelId: "gpt-6.1-sol" }), "cyclic")
+    })
+    it("unset (3.1.0): the same choices as auto, and auto while the window is unknown", () => {
+        const config = configApi.deepCloneConfig(configApi.defaultConfig)
+        assert.equal(config.contextAwareness.mode, undefined)
+        const covered = stateFor("openai", "gpt-6.2-sol")
+        assert.equal(modeApi.resolveRequestMode(covered, config, undefined, () => {}, { apiModelId: "gpt-6.2-sol" }), "compact")
+        const large = stateFor("openai", "gpt-6.1-sol")
+        assert.equal(modeApi.resolveRequestMode(large, config, undefined, () => {}, { apiModelId: "gpt-6.1-sol" }), "optimize")
+        const small = stateFor("openai", "gpt-6.1-sol")
+        small.modelContextLimit = 200_000
+        assert.equal(modeApi.resolveRequestMode(small, config, undefined, () => {}, { apiModelId: "gpt-6.1-sol" }), "cyclic")
+        // No window yet: the mode stays auto, which every consumer runs as cyclic until one is known.
+        const unknown = stateFor("openai", "gpt-6.1-sol")
+        unknown.modelContextLimit = undefined
+        assert.equal(modeApi.resolveRequestMode(unknown, config, undefined, () => {}, { apiModelId: "gpt-6.1-sol" }), "auto")
     })
     it("request-only delivery turns built-in compact into optimize, as for an explicit compact", () => {
         const config = configApi.deepCloneConfig(configApi.defaultConfig)
@@ -276,7 +292,7 @@ describe("CP-ctx-089 request refresh: the request's own API model ID", () => {
             seen.map((details) => [details?.mode, details?.modeSource, details?.apiModelId]),
             [
                 ["compact", "reasoningBinding", "gpt-6.2-sol"],
-                ["cyclic", "global", "gpt-6.1-sol"],
+                ["optimize", "global", "gpt-6.1-sol"],
             ],
         )
         // Scalars, because the logger drops long object fields.
@@ -332,7 +348,9 @@ describe("CP-ctx-089 config loading: an unset mode stays distinct from an explic
         assert.equal(unsetKept.contextAwareness.mode, undefined)
         assert.deepEqual(unsetKept.contextAwareness.thresholds, { advisory: 0, managementPhase: 80, critical: 90 })
     })
-    it("the schema declares no default mode, so an editor's completion does not write an explicit cyclic", () => {
+    // Unset behaves as auto, but an explicit mode in a later layer resets omitted thresholds (above),
+    // so the schema still offers no default an editor could write.
+    it("the schema declares no default mode, so an editor's completion does not write an explicit mode", () => {
         const schema = JSON.parse(readFileSync(new URL("../icm.schema.json", import.meta.url), "utf8"))
         const mode = schema.properties.contextAwareness.properties.mode
         assert.ok(Array.isArray(mode.enum) && mode.enum.includes("auto"))

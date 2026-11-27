@@ -301,7 +301,7 @@
                         "max-task-performance",
                         "max-coding-performance"
                     ],
-                    "description": "When ICM invites or opens management. 'optimize': assessment checkpoints after a set amount of accumulated work. 'compact': designed for fewer changes to earlier context, each renewing the whole working context, for routes that can drop reusable reasoning after an edit to the conversation before it. 'cyclic': no scheduled checkpoints by default. 'auto': ICM chooses per model. If the winning preference is unset or 'auto', ICM makes its built-in choice: 'compact' for Claude 5.1+ on the anthropic or amazon-bedrock provider and GPT-6.2+ on openai, judged by the model ID sent to the provider; otherwise 'cyclic' when unset, and by modeAutoThreshold for 'auto'. A non-'auto' global mode overrides that choice where no modelModes rule or agent mode wins. 'active' and older names map to 'cyclic'."
+                    "description": "When ICM invites or opens management. 'optimize': assessment checkpoints after a set amount of accumulated work. 'compact': designed for fewer changes to earlier context, each renewing the whole working context, for routes that can drop reusable reasoning after an edit to the conversation before it. 'cyclic': no scheduled checkpoints by default. 'auto': ICM chooses per model; a mode no setting gives behaves as 'auto'. If the winning preference is unset or 'auto', ICM makes its built-in choice: 'compact' for Claude 5.1+ on the anthropic or amazon-bedrock provider and GPT-6.2+ on openai, judged by the model ID sent to the provider; for any other model, 'optimize' when its context window is modeAutoThreshold or more, otherwise 'cyclic', and 'cyclic' while its window is unknown. A non-'auto' global mode overrides that choice where no modelModes rule or agent mode wins. 'active' and older names map to 'cyclic'."
                 },
                 "thresholds": {
                     "type": "object",
@@ -338,9 +338,9 @@
                         },
                         "optimize": {
                             "type": "number",
-                            "default": 150000,
+                            "default": 200000,
                             "minimum": 0,
-                            "description": "Accumulation interval for mode-optimize (default 150000)"
+                            "description": "Accumulation interval for mode-optimize (default 200000)"
                         },
                         "compact": {
                             "type": "number",
@@ -463,7 +463,7 @@
                 "modeAutoThreshold": {
                     "type": "number",
                     "default": 300000,
-                    "description": "With mode 'auto', the context window (OpenCode's limit.context for the model, not its input window) at or above which ICM chooses 'optimize' rather than 'cyclic'. Models ICM gives 'compact' by default are not affected."
+                    "description": "With mode 'auto', or no mode set, the context window (OpenCode's limit.context for the model, not its input window) at or above which ICM chooses 'optimize' rather than 'cyclic'. Models ICM gives 'compact' by default are not affected."
                 },
                 "modelModes": {
                     "type": "object",

@@ -206,10 +206,9 @@ project; restart OpenCode so every project picks up a change. A small example:
 With no mode configured, ICM makes its built-in choice: `compact` for Claude 5.1 or later on the
 `anthropic` and `amazon-bedrock` providers and for GPT-6.2 or later on `openai`, recognized by the
 model ID sent to the provider when that is supplied (so an alias is covered when the ID it sends is a
-covered model), and `cyclic` for other models. `"auto"` keeps
-`compact` for those models and, for others, chooses `optimize` for a model whose context window (not
-its input window or usable capacity) is at least a configurable cutoff, `modeAutoThreshold`, 300,000
-tokens by default, and `cyclic` otherwise. Any other `mode` turns the built-in choice off for every
+covered model). For other models it chooses `optimize` for a model whose context window (not its
+input window or usable capacity) is at least a configurable cutoff, `modeAutoThreshold`, 300,000
+tokens by default, and `cyclic` otherwise. `"auto"` makes the same choice. Any other `mode` turns the built-in choice off for every
 model without a rule or agent mode of its own
 ([Choosing a mode](https://github.com/DefendTheDisabled/intelligent-context-management/blob/main/docs/modes.md#modes)).
 A `modelModes` rule for the model in use outranks the agent's mode, `mode` and the built-in choice:

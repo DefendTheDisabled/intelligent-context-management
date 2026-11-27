@@ -874,10 +874,11 @@ test("CP-ctx-089 assembly: the cold-failure prompt chooses its mode from the eve
     const covered = await promptFor("claude-opus-5-5")
     assert.ok(covered.includes("## Structured Context Renewal"), "a covered alias renders the compact body, whose heading is its own")
     const older = await promptFor("claude-opus-5")
-    // A line of the cyclic body that the optimize body lacks: the unset default, not some other mode.
+    // A line of the cyclic body that the optimize body lacks. The unset default is auto (3.1.0); this
+    // fixture supplies no context window, and auto runs as cyclic until one is known.
     const { MODE_OPTIMIZE } = await import("../lib/prompts/_codegen/mode-optimize.generated")
     const cyclicOnly = MODE_CYCLIC.split("\n").find((line) => line.trim().length > 40 && !MODE_OPTIMIZE.includes(line.trim()) && !MODE_COMPACT.includes(line.trim()))
     assert.ok(cyclicOnly, "the cyclic body has a line of its own")
-    assert.ok(older.includes(cyclicOnly!.trim()), "an uncovered backing model keeps the unset default")
+    assert.ok(older.includes(cyclicOnly!.trim()), "an uncovered backing model with no known window gets auto's cyclic body")
     assert.ok(!older.includes("## Structured Context Renewal"))
 })
