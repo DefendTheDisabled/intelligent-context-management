@@ -22,7 +22,7 @@ tools (acf-opencode Core `07c901eb81` or later). `icm-cmd version` reports 3.1.0
 - **Extract-distill fails as an error when no target stages**, as prune and compress do; the diagnostic text is
   unchanged, and the message keeps its `<icm-id>` under the Core build this release requires (errored-tool labels,
   Core `07c901eb81` or later). A call that stages at least one target still completes and lists its failed targets.
-  As with a failed prune, the error's short text can afterwards be removed only by compress; prune can still scrub
+  A call that stages nothing no longer updates the last-management time the stats command shows. As with a failed prune, the error's short text can afterwards be removed only by compress; prune can still scrub
   the call's input (CP-ctx-087).
 - **A compress result counts what the call takes out of your view.** `Queued compress for message range …: N
   message(s) (M tool call(s)) planned for summary replacement.` used to count the messages and tool calls in the
