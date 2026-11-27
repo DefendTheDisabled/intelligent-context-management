@@ -343,6 +343,13 @@ export function floorBatchWithholdingOnly(
     const byID = new Map(view.records.map((entry) => [entry.id, entry]))
     return batch.batch.records.every((record) => withholdingKind(record)) && retire.every((id) => withholdingKind(byID.get(id)))
 }
+/** CP-ctx-094 C-4: what an accepted correction's queue recovered, or null when that is unknown: the queue-only change
+ *  (priced with the revision's new withholding disabled) as its own removal guard credits it (`revalue`'s
+ *  `acceptedQueueCredited`). Not its management total, a raw content change, and not the installation's guard, which
+ *  covers the whole revision, withholding included. */
+export function acceptedQueueRecovered(credited: number | undefined): number | null {
+    return typeof credited === "number" && Number.isFinite(credited) ? credited : null
+}
 /** Core authors record batches. A zero-result attempt may settle its owned state directly. */
 export function createIcmV2Floor(options: Accounting & {
     context: ContextDomain; getSlot: (id: string) => RecordsSession; config: PluginConfig; logger: Logger
@@ -462,7 +469,13 @@ export function createIcmV2Floor(options: Accounting & {
         const excess = lateReasoningExcess(input, data, state(slot).prepared, live)
         if (excess > 0) logger.debug("ICM late floor adds the OpenAI reasoning excess", { sessionID: input.sessionID, excess,
             reasoningCarry: data?.projection?.components.reasoningCarry, figure: input.projected })
-        const need = input.mode === "prepare" && data?.projection ? Math.max(0, input.projected - data.projection.recoveryTarget) : floorNeed(input, config, window, reserved, excess)
+        // CP-ctx-094 C-1: recovery is sized without the projection's reading-step call-input discount. That discount
+        // holds only while nothing before the reading is removed, and a withholding (or a queue) this floor selects can
+        // remove exactly that, spending the output the discount relied on; an accepted floor's re-render runs no
+        // second floor. Sizing high here can withhold more than needed when the removals all follow the reading.
+        const covered = positive(input.projected) ? data?.projection?.anchorInputCovered ?? 0 : 0
+        const sizing = covered > 0 ? { ...input, projected: input.projected + covered } : input
+        const need = input.mode === "prepare" && data?.projection ? Math.max(0, sizing.projected - data.projection.recoveryTarget) : floorNeed(sizing, config, window, reserved, excess)
         if (need === null || need <= 0 || !data?.view) return {}
         const current = () => { const next = options.request(slot)
             return getSlot(input.sessionID) === slot && Math.max(slot.latestViewRevision ?? 0, slot.accounting?.expectedRevision ?? 0) === head &&
@@ -593,7 +606,16 @@ export function createIcmV2Floor(options: Accounting & {
                 return initial?.raw?.total ?? initial?.total ?? 0
             }
             const relief = !tier0 ? 0 : unknown ? countsOnlyRelief() :
-                data.figure !== undefined && afterFigure !== undefined ? data.figure - afterFigure : 0
+                // CP-ctx-094 C-1: from the same undiscounted figure the need was sized on; the after-figure has no discount.
+                data.figure !== undefined && afterFigure !== undefined ? data.figure + covered - afterFigure : 0
+            // CP-ctx-094 C-4: what the directive reports the queue recovered, as ICM credits it. With a projection, the
+            // projected request before less after the queue, on one basis: the relief the floor spends. Counts-only,
+            // the removal guard's own credited relief for the same pricing (`credited`), which the floor's inherited
+            // counts-only spend is not on routes that credit reasoning: that spends the raw total. Never the raw content
+            // change, which counts removals the guard does not credit (removed reasoning on Anthropic-family and
+            // unknown routes, CP-ctx-084; any debit a reading contradicts). Unknown where neither figure exists.
+            const recovered = !tier0 ? null : unknown ? scopes.get(recovery.kind)!.credited ?? null :
+                data.figure !== undefined && afterFigure !== undefined ? data.figure + covered - afterFigure : null
             const selectionNeed = Math.max(0, need - relief)
             const selected = selectCandidates(replacements.map((r) => r.candidate), selectionNeed, config.contextAwareness.overflowProtection)
             // v1's cap predicate over THIS branch's actual selector input/output. Unmet
@@ -621,7 +643,7 @@ export function createIcmV2Floor(options: Accounting & {
                 freshRetire: (batch.retire ?? []).filter((id) => !basis?.view.records.find((r) => r.id === id)?.retired),
                 ...(tier0 ? { products: { graph: finished!.graph, regions: finished!.regions }, plan, degraded: attempt?.degraded,
                     evidence, appliedCount, queuePostTokens: valued!.effects.removalGuard?.count ?? projected.contextAwareness.lastTokenCount,
-                    ...((appliedCount ?? 0) > 0 ? { queueApplied: { opCount: appliedCount!, totalDelta: valued!.effects.totalDelta,
+                    ...((appliedCount ?? 0) > 0 ? { queueApplied: { opCount: appliedCount!, totalDelta: recovered,
                         guardedRemoval: !!valued!.effects.removalGuard?.withheldCredit, completedReset: false } } : {}) } : {}) }
         }
         // No evidence awaits follow this validation before returning the proposal.
@@ -841,7 +863,11 @@ export function createIcmV2Floor(options: Accounting & {
                     if (batch.batch.records.some((record) => (record.meta as any)?.kind === "withholding"))
                         enterOverflowPhase(live, live.contextAwareness.lastTokenCount, logger)
                 }
-                if (batch.queueApplied) batch.queueApplied = { ...batch.queueApplied, completedReset: completesReset }
+                // CP-ctx-094 C-4: where Core normalized the commit, the directive reports what the ACCEPTED queue
+                // recovered (`acceptedQueueRecovered`), which can differ in sign from the proposal's. Never the whole
+                // revision's figure, which counts withholding too. Where it is unknown, the directive states no figure.
+                if (batch.queueApplied) batch.queueApplied = { ...batch.queueApplied, completedReset: completesReset,
+                    ...(actual ? { totalDelta: acceptedQueueRecovered(actual.effects.acceptedQueueCredited) } : {}) }
                 markPersistPending(live, "overflow-queue-apply")
             }
             live.overflowEventThisStep = true

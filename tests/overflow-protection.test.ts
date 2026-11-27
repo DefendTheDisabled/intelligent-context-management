@@ -502,6 +502,7 @@ describe("retained overflow directive/injection rendering", () => {
         s.lastOverflowProjection = { projectedTokens: 42000, triggerThreshold: 48000, recoveryTarget: 44000, effectiveBoundary: 50000,
             withheldTokens: 0, withheldCount: 0, eligibleCount: 0, withholdingCapped: false, headroomAfter: 8000, outcome: "full-success" }
         const rendered = buildOverflowDirectiveText(s, config())
-        assert.ok(rendered.includes(`Your queued management (${count} operation${count === 1 ? "" : "s"}, ~1K) was applied first`))
+        // CP-ctx-094 C-4 (CP-ctx-085 D-11): the figure is the queue's named net change.
+        assert.ok(rendered.includes(`Your queued management (${count} operation${count === 1 ? "" : "s"}, ~1K tokens recovered) was applied first`))
     })
 })

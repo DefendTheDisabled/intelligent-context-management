@@ -122,7 +122,12 @@ for (const reasoning of [true, false]) test(`actual HOLD projection: ${reasoning
     const input = JSON.stringify({ path: "evidence.ts" }), outputTokens = encode(h.output).length
     const notice = buildOverflowReplacementNotice("call-read", { tool: "grep", tier: "rerun-safe", estimatedTokens: outputTokens })
     const net = encode([input, h.output + suffix].join(" ")).length - encode([input, notice + suffix].join(" ")).length
-    const expectedBefore = h.tokens.input + h.tokens.output + h.tokens.reasoning + encode([input, h.output + suffix].join(" ")).length + 4 + 65
+    // CP-ctx-094 C-1: before the floor the base is the reading itself, and the call is on its own row, so its input is
+    // inside that reading's output as far as the output holds it (1 token here); the rest is charged back. After the
+    // floor's commit the base is a net figure and the whole input keeps its charge. The floor's net (above) still
+    // prices the whole part on both sides.
+    const uncovered = Math.max(0, encode(input).length - h.tokens.output)
+    const expectedBefore = h.tokens.input + h.tokens.output + h.tokens.reasoning + encode(h.output + suffix).length + uncovered + 4 + 65
     const expectedAfter = h.tokens.input + h.tokens.output + h.tokens.reasoning + encode([input, notice + suffix].join(" ")).length + 4 + 65
     assert.equal(before.projection.figure, expectedBefore)
     if (!reasoning) assert.notEqual(net, encode(h.output + suffix).length - encode(notice + suffix).length)
@@ -178,6 +183,8 @@ test(`HOLD tail discriminator: same stored user tail ${timing}`, async (t) => {
     const tailTexts = tails[0].content.map((part: any) => { assert.equal(part.type, "text"); return part.text as string })
     assert.match(resultTexts.join("\n"), /<icm-id>msg\d+<\/icm-id>$/)
     assert.match(tailTexts.join("\n"), /<icm-id>msg\d+<\/icm-id>$/)
+    // CP-ctx-094 C-1 does not apply here: an application's commit stands between the reading and this projection
+    // (before installation as after), so the base is a net figure and the call's input keeps its charge.
     const body = encode([JSON.stringify(call.input), resultTexts.join("\n\n"), ...tailTexts].join(" ")).length
     const expected = h.tokens.input + h.tokens.output + h.tokens.reasoning + body + 2 * 4 + 65
     const tailMass = encode(tailTexts.join(" ")).length + 4

@@ -36,6 +36,38 @@ unchanged. Beside that, an extract-distill call whose targets all failed no long
   that ran after the queue commit now run before it, so "staged nothing" holds at every site. With debug logging
   on, the log records which step failed (`Compress refused - range resolution fault`, `site`) (CP-ctx-092).
 
+## [Unreleased] - next model-visible cut: figures after an application (branch `agent/icm3-cut2-status`)
+
+Changes to the context figures and text an agent reads right after a management application (CP-ctx-094).
+The system prompt, tool descriptions, schemas and configuration are unchanged.
+
+- **The projection no longer counts the latest measured step's tool-call inputs twice.** The provider's reading
+  counts the calls a step generated as visible output; ICM also counted their inputs as new content. Status
+  figures, the overflow trigger and capacity entry were too high by those inputs (a compress summary or a file
+  write can be thousands of tokens) until the next reading. An input now leaves the projection only as far as the
+  reading's output can hold it, and only while the projection stands on that reading as measured: after an
+  application or removal since the reading, and in the post-application estimate, inputs keep their earlier
+  charge. A reading that reports no output, or too little, also keeps it. Results are still counted, and everything
+  after the reading is unchanged.
+- **The overflow directive says what the applied queue recovered**: `~X tokens recovered`, or `no capacity
+  recovered` when the queue grew the context or left it unchanged, where it printed a bare `~X` (and `~-X` for a
+  queue that added content). The figure is the capacity ICM credits, not the raw content change: with a projection,
+  the projected request before less after the queue; without one, the removal guard's credited relief; where Core
+  normalized the floor's commit, the accepted queue's own credited change, whose sign can differ from the
+  proposal's. Removed reasoning earns no credit on Anthropic-family and unknown routes (CP-ctx-084), and a debit a
+  reading contradicts earns none on any route, so such a queue recovered none. Where the figure is unknown, none is
+  stated. The closed-phase action line after a completed reset no longer says the queue recovered capacity.
+- **The execute receipt in the TUI uses the same words.** The user-only receipt of an execute-management states what
+  the application recovered as ICM credits it, `~X tokens recovered` or `no capacity recovered`, in its title and
+  body, in place of CP-ctx-085's `~X net removed`, `~X net added` or `no net change`: what the execute credited the
+  context count with - on OpenCode v2 the removal guard's credited change for the count it installed, so a removal
+  the reading contradicts recovers none however much content it removed; no amount where no count was credited.
+  Its session total is unchanged. (`lib/ui/notification.ts`, `lib/tools/execute.ts`)
+- **The overflow floor no longer counts restored call inputs as queue relief.** The floor sizes its need on the
+  projection plus the call inputs the change above left out of it; when a queue removed the reading's own row, the
+  queue's after-figure started from the projection without them, so those inputs read as relief and withholding
+  could be skipped. It now starts from the same estimate.
+
 ## [3.1.0-trial.3] - trial build, not released
 
 The candidate for testing CP-ctx-090's display with its own prompts steering it, built for our own use. It rewords

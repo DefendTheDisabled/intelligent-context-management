@@ -410,7 +410,8 @@ describe("CP-036 F-1 — the directive must not claim licensure against a closed
             !text.includes("Recover capacity if possible with extract-distill, compress, or prune"),
             "no invitation to call a management tool while the phase is closed",
         )
-        assert.ok(text.includes("no management phase is open"), "and the agent is told why")
+        // CP-ctx-094 C-4: the closed-phase line now opens with the reason, so match it in either case.
+        assert.ok(/no management phase is open/i.test(text), "and the agent is told why")
     })
 
     it("CONTROL: with the phase OPEN the licence claim is correct and still renders", () => {

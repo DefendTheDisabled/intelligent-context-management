@@ -566,6 +566,16 @@ export function createExecuteTool(
                         // that removed nothing and suppressing genuine readings until release.
                         // Gated identically in `projectPostInstallState`, because the persisted
                         // candidate and the live install must not disagree about the baseline.
+                        // CP-ctx-094 C-5: what the arming below credits the count with, for the operator's receipt. v2's
+                        // valuation states it with the adjustment it installs (`creditedRelief`), whose own pre/post pair
+                        // partitions the RAW total; the v1-shaped install's guard pair is its credit; with no guard, the raw
+                        // total comes off a count that exists (`postApplyTokenEstimate`); with no count nothing is credited.
+                        const credited = applied.opCount <= 0 ? undefined
+                            : applied.creditedRelief !== undefined ? applied.creditedRelief
+                            : applied.removalGuard ? applied.removalGuard.preDelta + applied.removalGuard.postDelta
+                            : state.contextAwareness.lastTokenCount !== null ? applied.totalDelta : undefined
+                        const { creditedRelief: _installed, ...rest } = applied
+                        const receipt: ApplyStagedQueueResult = credited === undefined ? rest : { ...rest, creditedRelief: credited }
                         const approx =
                             applied.opCount > 0
                                 ? armCumulativeBaseline(
@@ -587,7 +597,7 @@ export function createExecuteTool(
                             completeAppliedReset(state, now)
                         }
                         accepted?.installed?.()
-                        return { applied, approx, completedReset: completesReset }
+                        return { applied: receipt, approx, completedReset: completesReset }
                     },
                     abandon: ({ accepted }: ExplicitQueueCandidate) => accepted?.abandon?.(),
                 }

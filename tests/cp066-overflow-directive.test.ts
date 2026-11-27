@@ -35,7 +35,8 @@ const CURRENT_KEEP =
 // Unchanged lines for the two remaining cases (CP §3.10: "The withheld-output lines and the
 // closed-phase line (after a reset completes) are unchanged").
 const CLOSED_RECOVER =
-    "• The applied queue already recovered capacity; no management phase is open, so recovering more would need a new one — do so as your mode and configuration provide."
+    // CP-ctx-094 C-4: the closed-phase line no longer claims the queue recovered capacity.
+    "• No management phase is open, so recovering capacity would need a new one — do so as your mode and configuration provide."
 const WITHHELD_ACTIONS =
     "• To bring one back: a file read or search returns the same output when re-run; a state-changing command must not be re-run — read its saved output from session storage instead. A large output may not fit until you recover capacity — how much to recover is your judgment.\n• Or keep working without it."
 
@@ -44,7 +45,8 @@ const WITHHELD_ACTIONS =
 const EXPECTED_NEW_CASE = [
     "OVERFLOW-THRESHOLD. ICM's preflight projection initially crossed the safety-buffer threshold below — and indicated risk of exceeding — the model input limit, the hard ceiling past which a request cannot be sent. ICM did not withhold text tool output after applying the queue:",
     "",
-    "Your queued management (3 operations, ~12K) was applied first; nothing remains staged.",
+    // CP-ctx-094 C-4 (CP-ctx-085 D-11) names the queue's figure as its net change; the rest of §3.10 is unchanged.
+    "Your queued management (3 operations, ~12K tokens recovered) was applied first; nothing remains staged.",
     "",
     "· No text tool output was withheld. Non-withholdable content may still be present; the preflight projection below shows the remaining margin or overage.",
     "",
@@ -355,7 +357,7 @@ describe("CP-ctx-066 P5 — T4b: actual Core floor and native driver delivery", 
         // The directive the agent receives.
         const text = actual.text
         assert.equal(occurrences(text, "OVERFLOW-THRESHOLD."), 1, "one directive")
-        assert.ok(actual.receipt!.queueApplied!.totalDelta > 0, "the actual applied queue earns real relief")
+        assert.ok((actual.receipt!.queueApplied!.totalDelta ?? 0) > 0, "the actual applied queue earns real relief")
         assert.match(text, /\(1 operation, ~[^)]+\) was applied first; nothing remains staged\./)
         assert.ok(text.includes(`What to do next is your call:\n${NEW_KEEP}\n${NEW_MORE}`))
         assert.ok(!text.includes("Recover capacity if possible"))

@@ -213,6 +213,8 @@ export interface AppliedStagedOperationSummary {
 
 export interface ApplyStagedQueueResult {
     removalGuard?: import("../accounting/removal-guard").RemovalAdjustment
+    /** CP-ctx-094 C-5: the installed count's credited change (`AppliedEffectsRecord.creditedRelief`); absent when unknown. */
+    creditedRelief?: number
     /**
      * CP-ctx-058 §5.3 step 4 — which arithmetic the deltas below are actually in, carried OFF THE
      * APPLIED ARM rather than re-derived by each caller from `bound ? … : …`.
@@ -2757,6 +2759,7 @@ export function installStagedQueue(
         // object literal, so the label and the numbers cannot be sourced differently.
         representation: applied.representation,
         removalGuard: applied.removalGuard,
+        ...(applied.creditedRelief === undefined ? {} : { creditedRelief: applied.creditedRelief }),
         totalDelta: applied.totalDelta,
         preAnchorDelta: applied.preAnchorDelta,
         postAnchorDelta: applied.postAnchorDelta,

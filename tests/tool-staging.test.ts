@@ -1059,9 +1059,10 @@ describe("execute-management tool", () => {
         // (`24` committed, `24 + 90 = 114` removed). The totals it feeds are identical, which is
         // what `~370`/`~382` above establish.
         assert.match(capture.prompts[0], /compress 1 \(~114→~24\)/)
-        // CP-ctx-085: the figure is the queue's signed net change, not "recovered" room.
-        assert.match(capture.prompts[0], / ~370 net removed; session total ~382 tokens managed\./)
-        assert.doesNotMatch(capture.prompts[0], /recovered/)
+        // CP-ctx-094: the figure is what the application recovered as ICM credits it; with no removal guard, the
+        // raw total its count was credited with.
+        assert.match(capture.prompts[0], / ~370 tokens recovered; session total ~382 tokens managed\./)
+        assert.doesNotMatch(capture.prompts[0], /net (removed|added)|no net change/)
     })
 
     // User request 2026-10-09: the operator's execute report states the approximate size of the

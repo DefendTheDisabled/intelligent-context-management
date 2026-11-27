@@ -369,8 +369,11 @@ test("A2 genuine R tool plus idless snapshot recovery never loses the generated 
     const frame = t.accounting.getFrame(SESSION)!, anchor = frame.view.messages.findIndex((message) => message.info.id === id("reading"))
     assert.equal(frame.view.anchorIndex, anchor)
     const reference = cloneStateForValuation(t.slot.policy!)
+    // CP-ctx-094 C-1: the kernel passes the reading's output as the call-input coverage bound on this undebited base;
+    // the reference passes the same bound (the counting view's copy of the reading row carries that usage).
     const expected = projectOverflow(reference, t.config, frame.view.messages, new Set(), frame.counter,
-        { actualPresentation: true, offCharge: 0, anchorIndex: anchor })!
+        { actualPresentation: true, offCharge: 0, anchorIndex: anchor,
+            anchorOutputInBase: (frame.view.messages[anchor].info as any).tokens?.output })!
     assert.equal(added.figure, expected.projected)
     assert.equal(frame.view.addresses.get(`${id("reading")}#0`)!.canonical, output)
     assert.equal(frame.view.canonicalIndices.get(id("reading"))!.at(-1), 3)

@@ -1195,7 +1195,11 @@ export interface SessionState {
      *  survives applyOverflowProtection so inject can render the queue-applied directive variant. */
     overflowQueueAppliedThisStep?: {
         opCount: number
-        totalDelta: number
+        /** The capacity the applied queue recovered, as ICM credits it (positive = recovered; zero or negative = none,
+         *  the queue grew the context or left it unchanged); `null` when unknown (CP-ctx-094 C-4). Not the raw content
+         *  change: removed reasoning earns no credit on Anthropic-family and unknown routes (CP-ctx-084), and a debit a
+         *  reading contradicts earns none on any route. */
+        totalDelta: number | null
         guardedRemoval?: boolean
         /**
          * CP-036 §6.4 — this applied queue COMPLETED an in-session reset. Required rather
@@ -2790,6 +2794,15 @@ export interface AppliedEffectsRecord extends StagedApplicationEffects {
             keys: SessionState["overflowWithheldRegionKeys"]; regions: SessionState["overflowWithheldRegions"] }
     }
     readonly acceptedStatsEpoch?: string
+    /** CP-ctx-094 C-4, in memory only: an accepted correction's queue-only change as its own removal guard credits it. */
+    readonly acceptedQueueCredited?: number
+    /**
+     * CP-ctx-094 C-5, in memory only: what this application recovered as its removal guard credits it - the change
+     * in the count it installed. Absent where no count was installed from the valuation (no provider reading, or a
+     * route without one): the operator's receipt then states no amount. Not `removalGuard`'s pre/post sum, which
+     * partitions the raw total.
+     */
+    readonly creditedRelief?: number
     readonly acceptedInstallation?: import("../host/v2/accounting-contract").AccountingInstallation
     readonly perIntentBefore?: ReadonlyMap<number, number>
     readonly removalAccounting?: import("../accounting/removal-guard").ScopedRemovalAccounting

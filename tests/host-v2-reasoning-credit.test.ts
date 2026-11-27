@@ -27,6 +27,7 @@ import type { ApplicationCountingObservation } from "../lib/host/v2/accounting-c
 import type { Reading } from "../lib/host/v2/owner-contract"
 import { applicationPartition, priceApplicationChange } from "../lib/host/v2/application-accounting"
 import { createIcmV2Floor } from "../lib/host/v2/floor"
+import { buildOverflowDirectiveText } from "../lib/messages/overflow-protection"
 import { createSessionState } from "../lib/state/state"
 import type { WithParts } from "../lib/state/types"
 import type { OverflowTokenCounter } from "../lib/token-utils"
@@ -289,6 +290,9 @@ for (const valuer of ["token-quote", "ordinary"] as const)
                 const observation = recoveryObservation(seen, counter()!)
                 assert.equal(observation.delta.raw!.total, raw, "premise: the same raw valuation as the probe")
                 assert.equal(observation.relief, expected, policy ? "healthy: the relief excludes only the reasoning" : "GPT relief is the raw total")
+                // CP-ctx-094 C-4: the overflow directive reports the guard's credited relief, here also the relief spent.
+                assert.equal(commit.queueApplied?.totalDelta, observation.credited, "the applied queue's reported figure is the credited relief")
+                assert.equal(observation.credited, observation.relief, "premise: no contradicted debit, so credited and spent agree")
                 const total = saved.reduce((sum, value) => sum + value, 0)
                 assert.ok(expected + total >= need, "resulting occupancy at or below the target")
                 t.diagnostic(JSON.stringify({ route, valuer, relief: observation.relief, raw, reasoning, need, saved }))
@@ -370,8 +374,44 @@ for (const near of [true, false])
             // The known-projection relief tier zero spent: the request figure less the after-application figure.
             const after = recoveryObservation(seen, frame.counter)
             assert.equal(figure - after.figure!, relief, "tier zero's after-figure keeps the omitted reasoning")
+            // CP-ctx-094 C-4: the directive reports that projected relief, not the raw total the valuation also carries.
+            assert.equal(lastOffer(run.h).find((batch) => batch.name === "commit")!.queueApplied?.totalDelta, relief,
+                "the applied queue's reported figure is the projected relief, not the raw total")
             assert.ok(raw >= need && relief < need, "premise: raw relief would cover the need; the credit-0 relief does not")
             t.diagnostic(JSON.stringify({ near, relief, raw, reasoning, need, figure, trigger: frame.projection!.triggerThreshold, withheld: withheld.length }))
+        } finally { await run.h.close() }
+    })
+
+// CP-ctx-094 C-4: a summary longer than the conclusion it replaces but shorter than the conclusion and reasoning together.
+// The raw content change is positive on both routes. On the policy route the removed reasoning earns no credit, so the
+// queue recovered nothing and the directive says so; reporting the raw total would say capacity was recovered. GPT
+// credits the reasoning: the same queue recovers capacity and the directive states it.
+const CP094_LONG_SUMMARY = "The deliberation weighed the primary evidence and carried its conclusion forward with the rationale. ".repeat(40)
+for (const [route, model, policy] of [["Anthropic", CLAUDE, true], ["GPT control", GPT, false]] as const)
+    test(`CP-ctx-094 C-4 ${route}: a queue whose ${policy ? "uncredited reasoning was its only net removal recovered no capacity" : "credited reasoning removal recovered capacity"}`, async (t) => {
+        const run = await floorScenario(model, { summary: CP094_LONG_SUMMARY })
+        try {
+            const { floor, seen, counter } = observedFloor(run.h, "token-quote")
+            await ok(floor.floor(lateCounts(run.h, 1)), "floor")
+            const commit = lastOffer(run.h).find((batch) => batch.name === "commit")!
+            assert.ok(commit?.products, "the offer applies the staged queue (tier zero)")
+            const observation = recoveryObservation(seen, counter()!)
+            const raw = observation.delta.raw!.total, reasoning = counter()!.countBatch([REASONING])
+            assert.ok(raw > 0, `premise: the raw content change is a removal (${raw})`)
+            assert.ok(raw < reasoning, `premise: without the reasoning the summary outweighs what it replaced (${raw} < ${reasoning})`)
+            const reported = commit.queueApplied!.totalDelta
+            assert.equal(reported, observation.credited, "the reported figure is the guard's credited relief")
+            const state = run.h.state()
+            state.overflowQueueAppliedThisStep = commit.queueApplied
+            const text = buildOverflowDirectiveText(state, run.h.config, "refuse")
+            if (policy) {
+                assert.ok(reported !== null && reported <= 0, `the policy route credits no reasoning: nothing recovered (${reported})`)
+                assert.match(text, /\(1 operation, no capacity recovered\) was applied first/)
+            } else {
+                assert.equal(reported, raw, "GPT credits the reasoning: the relief is the raw total")
+                assert.match(text, /\(1 operation, ~\S+ tokens recovered\) was applied first/)
+            }
+            t.diagnostic(JSON.stringify({ route, raw, reasoning, reported }))
         } finally { await run.h.close() }
     })
 

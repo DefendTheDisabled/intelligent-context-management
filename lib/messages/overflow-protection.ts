@@ -55,6 +55,7 @@ import {
 } from "../shared-utils"
 import {
     extractToolContent,
+    extractToolInputContent,
     hasTokenizedAssistantUsage,
     requiresFullCurrentViewProjection,
     observeAppliedCallFirstTransform,
@@ -198,6 +199,10 @@ export interface OverflowProjection {
     recoveryTarget: number
     effectiveBoundary: number
     components: ProjectionComponents
+    /** CP-ctx-094 C-1: the reading step's call input `projected` leaves out as inside the reading's output; present
+     * only when positive. It is valid only while nothing before the reading is removed, so a recovery that may
+     * remove such content sizes itself on `projected` plus this (`host/v2/floor.ts`). */
+    anchorInputCovered?: number
 }
 
 export interface OverflowProtectionResult {
@@ -257,10 +262,12 @@ function boundProjectionTransaction(
  */
 export function presentedPartContribution(
     part: any,
+    /** CP-ctx-094 C-1: `input: false` drops a tool call's own input; only the growth walk's anchor arm passes it. */
+    options: { input?: boolean } = {},
 ): { kind: string; texts: string[]; mediaTokens: number } | null {
     if (part.type === "step-start" || part.type === "step-finish") return null
     if (part.type === "tool") {
-        const texts = [...extractOverflowToolContent(part)]
+        const texts = [...extractOverflowToolContent(part, options)]
         let mediaTokens = 0
         for (const attachment of getToolAttachments(part)) {
             mediaTokens += appendImageMediaAccounting(attachment, texts)
@@ -733,10 +740,20 @@ export function buildOverflowDirectiveText(
     const remainderThen = stagedRemainder
         ? `leaving ${stagedRemainder} operation${stagedRemainder === 1 ? "" : "s"} staged.`
         : "leaving nothing staged."
+    // CP-ctx-094 C-4 (CP-ctx-085 D-11): the applied queue's figure is the capacity it recovered, in the directive's own
+    // term (`recover capacity`), as ICM credits it (`overflowQueueAppliedThisStep.totalDelta`). A queue that recovered
+    // none - its replacements were as long as or longer than what they replaced, or the removed content earns no credit
+    // on this route - says so in words rather than as a count. A bare `~X` read as relief and showed growth as a
+    // negative count. Where the amount is unknown (`null`), no figure is stated.
+    const queueOps = queueApplied ? `${queueApplied.opCount} operation${queueApplied.opCount === 1 ? "" : "s"}` : ""
+    const queueChange = !queueApplied ? ""
+        : queueApplied.totalDelta === null ? queueOps
+        : queueApplied.totalDelta > 0 ? `${queueOps}, ~${formatTokenCount(queueApplied.totalDelta)} tokens recovered`
+        : `${queueOps}, no capacity recovered`
     const queueAppliedLine = queueApplied
         ? stored
-            ? `Your queued management (${queueApplied.opCount} operation${queueApplied.opCount === 1 ? "" : "s"}, ~${formatTokenCount(queueApplied.totalDelta)}) was applied first, ${remainderThen}${queueApplied.completedReset ? " The staged reset queue applied and reset elevation closed before re-projection; overflow recovery continued from the transformed view." : ""}${queueApplied.guardedRemoval ? `\n\n${REMOVAL_GUARD_QUALIFIER}` : ""}`
-            : `Your queued management (${queueApplied.opCount} operation${queueApplied.opCount === 1 ? "" : "s"}, ~${formatTokenCount(queueApplied.totalDelta)}) was applied first; ${remainderNow}${queueApplied.completedReset ? " The staged reset queue applied and reset elevation closed before re-projection; overflow recovery continues from the transformed view." : ""}${queueApplied.guardedRemoval ? `\n\n${REMOVAL_GUARD_QUALIFIER}` : ""}`
+            ? `Your queued management (${queueChange}) was applied first, ${remainderThen}${queueApplied.completedReset ? " The staged reset queue applied and reset elevation closed before re-projection; overflow recovery continued from the transformed view." : ""}${queueApplied.guardedRemoval ? `\n\n${REMOVAL_GUARD_QUALIFIER}` : ""}`
+            : `Your queued management (${queueChange}) was applied first; ${remainderNow}${queueApplied.completedReset ? " The staged reset queue applied and reset elevation closed before re-projection; overflow recovery continues from the transformed view." : ""}${queueApplied.guardedRemoval ? `\n\n${REMOVAL_GUARD_QUALIFIER}` : ""}`
         : ""
     const opening = hasWithheld
         ? "ICM withheld the output(s) below after its preflight projection crossed the safety buffer; each call ran and its full output is saved in your harness's session storage:"
@@ -800,8 +817,10 @@ export function buildOverflowDirectiveText(
     const recoverAction = toolsLicensed
         ? "• Recover capacity if possible with extract-distill, compress, or prune; non-withholdable content may require starting a new session or avoiding more context."
         : stored
-          ? "• The applied queue had already recovered capacity and the management phase had closed; if recovering more would serve, enter management as your mode and configuration provide."
-          : "• The applied queue already recovered capacity; no management phase is open, so recovering more would need a new one — do so as your mode and configuration provide."
+          // CP-ctx-094 C-4: a completed reset closes the phase on its resulting occupancy, not on a gain, so these
+          // lines no longer say the queue recovered capacity; the queue line above says what it recovered.
+          ? "• The management phase had closed; if recovering capacity would serve, enter management as your mode and configuration provide."
+          : "• No management phase is open, so recovering capacity would need a new one — do so as your mode and configuration provide."
     const actionLines = hasWithheld
         ? `• To bring one back: a file read or search returns the same output when re-run; a state-changing command must not be re-run — read its saved output from session storage instead. A large output may not fit until you recover capacity — how much to recover is your judgment.
 • Or keep working without it.`
@@ -874,7 +893,11 @@ export function projectOverflow(
     messages: WithParts[],
     compressionOmittedMessageIds: ReadonlySet<string>,
     counter?: OverflowTokenCounter,
-    appliedCalls: { survivalSource?: RawMessageIndex; offCharge?: number; actualPresentation?: boolean; anchorIndex?: number; prefixTexts?: readonly string[] } = {},
+    appliedCalls: { survivalSource?: RawMessageIndex; offCharge?: number; actualPresentation?: boolean; anchorIndex?: number; prefixTexts?: readonly string[]
+        /** CP-ctx-094 C-1: how much of the anchor reading's visible output covers the reading step's own call inputs.
+         * Only a caller that can establish it passes it (the v2 kernel, for an undebited base); absent or 0, the
+         * inputs keep their earlier charge. Never inferred from a message's own usage. */
+        anchorOutputInBase?: number } = {},
 ): OverflowProjection | null {
     observeAppliedCallFirstTransform(state, config)
     const cfg = getOverflowConfig(config)
@@ -897,7 +920,7 @@ export function projectOverflow(
     const baseTokens = getProjectionBase(state, offCharge)!
     const triggerThreshold = Math.max(0, effectiveBoundary - cfg.safetyMargin)
     const recoveryTarget = Math.max(0, triggerThreshold - cfg.operationalRoom)
-    const components = estimateCurrentProjection(
+    const { anchorInputCovered, ...components } = estimateCurrentProjection(
         state,
         messages,
         compressionOmittedMessageIds,
@@ -905,6 +928,7 @@ export function projectOverflow(
         overflowCounter,
         appliedCalls.anchorIndex,
         appliedCalls.prefixTexts,
+        appliedCalls.anchorOutputInBase,
     )
     // CP-ctx-074 R-69: v2 prices labels and the allow tail already present in
     // the canonical request. Only their two v1 stand-ins disappear; framing,
@@ -921,7 +945,8 @@ export function projectOverflow(
         components.providerToolOverhead +
         components.futureIcmInjection +
         components.messageIdTags
-    return { projected, triggerThreshold, recoveryTarget, effectiveBoundary, components }
+    return { projected, triggerThreshold, recoveryTarget, effectiveBoundary, components,
+        ...(anchorInputCovered > 0 ? { anchorInputCovered } : {}) }
 }
 
 export function enterOverflowPhase(state: SessionState, projectedAfter: number | null, logger: Logger): void {
@@ -1045,12 +1070,14 @@ function estimateCurrentProjection(
     counter: OverflowTokenCounter,
     anchorIndex?: number,
     prefixTexts: readonly string[] = [],
-): ProjectionComponents {
+    anchorOutputInBase?: number,
+): ProjectionComponents & { anchorInputCovered: number } {
     const anchorIdx = anchorIndex ?? resolveOverflowAnchorIndex(state, messages)
     const {
         tokens: postReadingGrowth,
         imageMediaTokens,
         toolCount,
+        anchorInputCovered,
     } = estimatePostReadingGrowthForOverflow(
         state,
         messages,
@@ -1058,6 +1085,7 @@ function estimateCurrentProjection(
         anchorIdx,
         counter,
         prefixTexts,
+        anchorOutputInBase,
     )
     const messageIdTags = estimateMessageIdTagBudget(
         state,
@@ -1076,6 +1104,7 @@ function estimateCurrentProjection(
         // Tags keep their separate presentation allowance.
         futureIcmInjection: effectiveDelivery(state.requestContext) === "refuse" ? 0 : FUTURE_ICM_INJECTION_BUDGET,
         messageIdTags,
+        anchorInputCovered,
     }
 }
 
@@ -1104,7 +1133,9 @@ function estimatePostReadingGrowthForOverflow(
     // (no O value is written), so the map was always null and every covered-part arm below it was
     // never taken; they are removed, and every other line of the walk is unchanged.
     prefixTexts: readonly string[] = [],
-): { tokens: number; imageMediaTokens: number; toolCount: number } {
+    /** CP-ctx-094 C-1: the anchor reading's visible output that covers its step's call inputs (`projectOverflow`). */
+    anchorOutputInBase?: number,
+): { tokens: number; imageMediaTokens: number; toolCount: number; anchorInputCovered: number } {
     // R88's no-reading v2 caller supplies current system/tool-definition text.
     // It belongs to this SAME joined batch, not a separately priced marginal or
     // extra message/tool envelope. Existing reading-relative callers supply none.
@@ -1117,10 +1148,17 @@ function estimatePostReadingGrowthForOverflow(
         messages,
         state.requestContext?.servingModel ?? state.replayedRequestModel,
     )
+    let uncoveredAnchorInput = 0
+    let anchorInputCovered = 0
     for (let i = Math.max(0, anchorIdx); i < messages.length; i++) {
         const msg = messages[i]
         if (isMessageOutsideModelView(state, msg, compressionOmittedMessageIds)) continue
         const includeAllParts = anchorIdx === -1 || i > anchorIdx
+        // CP-ctx-094 C-1: whether the reading's output covers its own step's call inputs (below).
+        const coverage = includeAllParts ? null : anchorInputCoverage(msg, (texts) => tryCountBatch(counter, texts),
+            anchorOutputInBase)
+        uncoveredAnchorInput += coverage?.uncovered ?? 0
+        anchorInputCovered += coverage?.omitted ?? 0
         let countedThisMessage = false
         // CP-ctx-067 §B1: the reading anchor's R is already inside the base/carry.
         if (includeAllParts) {
@@ -1132,7 +1170,28 @@ function estimatePostReadingGrowthForOverflow(
         }
         for (const part of msg.parts ?? []) {
             const p = part as any
-            const contribution = presentedPartContribution(p)
+            const side = includeAllParts ? null : anchorPartSide(msg, part)
+            // CP-ctx-094 C-1 — IN THE READING'S OWN STEP, A TOOL CALL'S INPUT IS INSIDE THE READING'S OUTPUT; ITS
+            // RESULT IS NOT.
+            //
+            // The reading is that step's usage, `input + output + cache`, and its visible output is what the model
+            // generated in the step: its text and the tool calls it made. So a call's input (a compress summary, a
+            // file write) is already in the base, priced as output tokens; only the tool's result arrived after
+            // the reading. Charging the input again over-projected by its size. A daily-v2 census of 24,344
+            // consecutive request pairs (November 25-26) corroborates it on the Claude and GPT counters: where the
+            // step's inputs dominated, the projection's excess over the provider's input was about the step's
+            // whole output count, and it did not rise with tool output.
+            //
+            // Two conditions, each with its own evidence. The step evidence must place the part in the measured
+            // step ("post"); v2's counting view gives every reading row that evidence (canonical-counting.ts: one
+            // row is one step), and a message without it keeps its earlier charge, as L9-R1 below declines there.
+            // And the reading's output must be able to hold the inputs (`anchorInputCoverage`), on a base that is
+            // still that reading, undebited: only then does the caller pass the output (`anchorOutputInBase`). The
+            // inputs are dropped from the batch and any part the output cannot hold is charged back, so an input-only
+            // or partly metered reading keeps its inputs charged, and after a removal or application since the reading
+            // (a net base) every input keeps its earlier charge. Earlier-step parts ("pre") stay skipped whole, inputs
+            // and results, as before. Non-anchor messages are unchanged.
+            const contribution = presentedPartContribution(p, { input: !(side === "post" && coverage?.covered) })
             if (!contribution) continue
             // CP-ctx-058 L9-R1 — AT THE ANCHOR MESSAGE, ONLY ITS FINAL STEP LIES OUTSIDE THE READING.
             //
@@ -1152,9 +1211,9 @@ function estimatePostReadingGrowthForOverflow(
             // step boundary, and this walk's pre-existing answer there was to charge every tool
             // part — so a `null` falls through and is charged, unchanged. The repair applies where
             // the step evidence exists and declines where it does not.
-            if (!includeAllParts && anchorPartSide(msg, part) === "pre") continue
-            // Tool parts are charged regardless of the anchor rule; everything else at the anchor
-            // message is step-start/step-finish scaffolding the reading already priced.
+            if (side === "pre") continue
+            // At the anchor message only a tool part is charged, and in the measured step only its result (C-1
+            // above); its text and reasoning, and its step scaffolding, are inside the reading.
             if (contribution.kind !== "tool" && !includeAllParts) continue
             contents.push(...contribution.texts)
             imageMediaTokens += contribution.mediaTokens
@@ -1181,12 +1240,61 @@ function estimatePostReadingGrowthForOverflow(
                       contents,
                   )) +
             messageCount * PER_MESSAGE_OVERHEAD +
+            // CP-ctx-094 C-1: the reading step's call input its output could not hold, charged back.
+            uncoveredAnchorInput +
             // Added AFTER the degradation branch, never inside it: replayed reasoning is a reported
             // amount, not counted text, so byte-degrading it would mix two kinds of figure.
             reasoningGrowth,
         imageMediaTokens,
         toolCount,
+        anchorInputCovered,
     }
+}
+
+/**
+ * CP-ctx-094 C-1 — how much of the reading step's own call input that reading's output holds.
+ *
+ * `covered` says the inputs may leave the growth batch: the step has call inputs in its measured step, the reading
+ * reports a positive visible output, and the inputs counted in this currency. `uncovered` is what that output cannot
+ * hold, charged back as growth: the inputs' count above the output left once the step's own text (also visible
+ * output, and skipped as growth) is set against it. Without a positive output, when the step's text already fills
+ * it, or when a count fails, nothing is covered and the caller keeps the earlier charge: a reading that reports only
+ * input is no evidence that it holds the calls. The output is the visible output in the reading's own count (Core's `tokens.output`), never reasoning,
+ * which `readingCount` does not include. A count above the provider's makes `uncovered` larger, never smaller.
+ *
+ * `outputTokens` is passed only where the base is the reading's own measurement, undebited (the v2 kernel). After a
+ * removal credit or an application's pre-reading delta, the base is a NET figure: a removal priced above the
+ * reading's measured input can spend output, while a newly added summary refills the total without refilling the
+ * output that held the retained call, so no amount of the original output can be established from the net base. The
+ * caller then passes nothing and the inputs keep their earlier charge.
+ */
+export function anchorInputCoverage(
+    msg: WithParts,
+    count: (texts: string[]) => { ok: true; value: number } | { ok: false },
+    outputTokens: number | undefined,
+): { covered: boolean; uncovered: number; omitted: number } {
+    // The bound first: without one nothing is extracted or counted (a net base, an input-only reading).
+    if (!(typeof outputTokens === "number" && outputTokens > 0)) return { covered: false, uncovered: 0, omitted: 0 }
+    const measured = (msg.parts ?? []).filter((part: any) => anchorPartSide(msg, part) === "post")
+    const inputs = measured.flatMap((part: any) => part.type === "tool" ? extractToolInputContent(part) : [])
+    if (!inputs.length) return { covered: false, uncovered: 0, omitted: 0 }
+    const texts = measured.flatMap((part: any) => part.type === "text" && typeof part.text === "string" && part.text ? [part.text] : [])
+    const countedInputs = count(inputs)
+    const countedTexts = texts.length ? count(texts) : { ok: true as const, value: 0 }
+    if (!countedInputs.ok || !countedTexts.ok) return { covered: false, uncovered: 0, omitted: 0 }
+    const room = outputTokens - countedTexts.value
+    // No room left once the step's text is set against it: the output is no evidence for any input.
+    if (room <= 0) return { covered: false, uncovered: 0, omitted: 0 }
+    const uncovered = Math.max(0, countedInputs.value - room)
+    // `omitted`: what the projection leaves out, so a recovery that may remove earlier content can add it back.
+    return { covered: true, uncovered, omitted: countedInputs.value - uncovered }
+}
+
+/** CP-ctx-094 C-1: the reading's visible output that a base of `base` holds, at most (`anchorInputCoverage`). No
+ * numeric output, or no numeric base, holds none. A bound for an undebited base only; a net base proves nothing. */
+export function outputInBase(output: number | undefined, base: number | null | undefined): number {
+    if (typeof output !== "number" || !(output > 0) || typeof base !== "number" || Number.isNaN(base)) return 0
+    return Math.max(0, Math.min(output, base))
 }
 
 function estimateMessageIdTagBudget(
@@ -1566,12 +1674,12 @@ function getToolAttachments(part: any): any[] {
     return Array.isArray(part.state?.attachments) ? part.state.attachments : []
 }
 
-function extractOverflowToolContent(part: any): string[] {
-    if (!isCompactedToolPart(part)) return extractToolContent(part)
+function extractOverflowToolContent(part: any, options: { input?: boolean } = {}): string[] {
+    if (!isCompactedToolPart(part)) return extractToolContent(part, options)
     return extractToolContent({
         ...part,
         state: { ...part.state, output: COMPACTED_TOOL_OUTPUT_TEXT },
-    })
+    }, options)
 }
 
 function isCompactedToolPart(part: any): boolean {
