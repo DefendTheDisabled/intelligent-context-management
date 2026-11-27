@@ -305,7 +305,7 @@ export function recordsToolBridge(
                 if (options.ownApplication) try {
                     options.ownApplication(input.sessionID as Session.ID, { view: basis.view, base: basis.revision, revision: result.revision,
                         operator: author.kind === "operator", normalized: !!result.normalized?.length || correctionRevision !== undefined,
-                        records: compiled.records.map((record) => ({ id: record.id, meta: record.meta })), supersede: compiled.supersede,
+                        records: compiled.records, supersede: compiled.supersede,
                         retire: compiled.retire ?? [], closure: result.closure ?? [], suppressed: afterSuppressed })
                 } catch (error) {
                     logger.forSession(input.sessionID).debug("ICM restore selection advance failed; the next preparation derives", { error: String(error) })

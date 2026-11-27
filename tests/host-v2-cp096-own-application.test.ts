@@ -52,10 +52,12 @@ async function observeSelection(h: Fixture, run: () => Promise<unknown>) {
     try { await run() } finally { h.services.prepareRestoreSelection = original; setRestoreSelectionObserverForTests(undefined) }
     return { paths, selected, history }
 }
-/** Core's carrier IDs embed a per-run UUID. Records compare after relabelling each UUID by its first appearance in
- * one mapping over the whole record list, so a UUID that changes identity within a run still differs. */
+/** ICM's generated record IDs (`icm_<uuid>_<n>` for management records, `icm_applied_<uuid>` for applied-call records,
+ * and the carrier message IDs Core derives from them, `ctx_icm_<uuid>_<n>`) embed a per-run UUID. Only those generated
+ * UUIDs are relabelled, by first appearance in one mapping per run, so a generated ID that changes identity within a
+ * run still differs; every other byte, including a UUID that is literal content, compares exactly. */
 const canonical = (text: string, seen = new Map<string, string>()) =>
-    text.replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, (uuid) => {
+    text.replace(/(?<=icm_|icm_applied_)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?=_\d|")/g, (uuid) => {
         if (!seen.has(uuid)) seen.set(uuid, `uuid${seen.size}`)
         return seen.get(uuid)!
     })
@@ -388,16 +390,19 @@ const short = (call: string) => call.replace(/^call_/, "").slice(0, 6)
 const filler = (n: number, seed: string) => (seed + " ").repeat(Math.ceil(n / (seed.length + 1))).slice(0, n)
 
 type Op = { name: "compress" | "prune" | "extract-distill"; args: (ref: (id: string) => string) => object; expect: string }
-// Each application with its expected outcome at installation: "advanced", or the decline reason. Op 5 compresses a range
-// that contains block b2's range, so its omission supersedes b2's (an ordinary supersession: the record graph changes
-// beyond an addition, and the next preparation derives in full).
+// Each application with its expected outcome at installation: "advanced", or the decline reason.
+// - Op 3 compresses rows holding the outputs ops 1 and 2 replaced: its omission lands on rows existing records land on.
+// - Op 5 compresses a range that contains op 4's block: its omission supersedes that block's (an ordinary supersession).
+// - Op 6 removes block b1: a block removal targets an existing block.
+// Each of these changes the record graph beyond a disjoint addition, and the next preparation derives in full.
 const SCRIPT: Op[] = [
     { name: "compress", expect: "advanced", args: (ref) => ({ topic: "early reads", content: { startId: ref("msg_e_u0"), endId: ref("msg_e_a1"), summary: filler(3000, "Early reads established the layout") } }) },
     { name: "prune", expect: "advanced", args: (ref) => ({ ids: [`${ref("msg_e_a3")}-${short("call_rd3xyz")}`] }) },
     { name: "extract-distill", expect: "advanced", args: (ref) => ({ targets: [{ id: `${ref("msg_e_a4")}-${short("call_rd4xyz")}`, distillation: "File 4 holds the parser; lines 10-40 matter." }] }) },
+    { name: "compress", expect: "shared rows", args: (ref) => ({ topic: "reads 2 to 4", content: { startId: ref("msg_e_u2"), endId: ref("msg_e_a4"), summary: filler(2200, "Reads two to four located the parser") } }) },
     { name: "compress", expect: "advanced", args: (ref) => ({ topic: "middle reads", content: { startId: ref("msg_e_u5"), endId: ref("msg_e_a6"), summary: filler(2500, "Middle reads found the defect") } }) },
-    { name: "compress", expect: "supersession", args: (ref) => ({ topic: "middle and late reads", content: { startId: ref("msg_e_u5"), endId: ref("msg_e_a7"), summary: `${filler(2800, "Middle and late reads found and bounded the defect")}\nThe earlier middle-reads summary: (b2)` } }) },
-    { name: "prune", expect: "advanced", args: () => ({ ids: ["b1"] }) },
+    { name: "compress", expect: "supersession", args: (ref) => ({ topic: "middle and late reads", content: { startId: ref("msg_e_u5"), endId: ref("msg_e_a7"), summary: `${filler(2800, "Middle and late reads found and bounded the defect")}\nThe earlier middle-reads summary: (b3)` } }) },
+    { name: "prune", expect: "shared rows", args: () => ({ ids: ["b1"] }) },
 ]
 
 /** The script, with staging and execution in separate responses (as CP-ctx-093 requires natively): each op is staged in
@@ -442,6 +447,11 @@ async function scripted() {
         h.state().contextAwareness.managementPhaseActive = false
         const own = ownLogs(h, from)
         outcomes.push(own.advanced ? "advanced" : own.declined.join(",") || "none")
+        // Review r2 #5: a compress's applied-call pair is born in its execute commit (split rows), not in a later write.
+        const commit = h.commits.find((item: any) => item.author?.kind === "tool-call" && item.author.callID === execCall)
+        assert.ok(commit, `${op.name}: its execute commit`)
+        if (op.name === "compress") assert.deepEqual(commit.records.filter((record: any) => record.meta?.kind === "applied-call" &&
+            record.target?.callID === stageCall).map((record: any) => record.field).sort(), ["tool.input", "tool.output"], `${op.name}: the pair in the execute commit`)
         await h.complete(execRow, 10350 + index, [executed(execCall)])
         await measure(`msg_e_after${index}`); await h.complete(`msg_e_after${index}`, 10400 + index)
         await measure(`msg_e_next${index}`); await h.complete(`msg_e_next${index}`, 10500 + index)
@@ -462,7 +472,7 @@ const withoutAdvance = async <T>(run: () => Promise<T>) => {
     try { return await run() } finally { setOwnApplicationAdvanceForTests(true); advanceOff = false }
 }
 
-test("CP-096 equivalence: a six-application split-row script takes the same selections and sends the same bytes with and without the advance", async () => {
+test("CP-096 equivalence: a seven-application split-row script takes the same selections and sends the same bytes with and without the advance", async () => {
     const on = await scripted()
     const off = await withoutAdvance(scripted)
     assert.deepEqual(on.outcomes, SCRIPT.map((op) => op.expect), "each application's outcome at installation")
@@ -485,12 +495,19 @@ test("CP-096 equivalence: a six-application split-row script takes the same sele
     assert.equal(on.records, off.records, "the same records, every field")
 })
 
-test("CP-096 instrument: the record comparison separates a changed identity from a consistent relabelling", () => {
+test("CP-096 instrument: the comparison relabels generated IDs consistently and nothing else", () => {
     const a = "11111111-1111-4111-8111-111111111111", b = "22222222-2222-4222-8222-222222222222", c = "33333333-3333-4333-8333-333333333333"
-    const list = (x: string, y: string) => JSON.stringify([{ id: x, supersedes: [] }, { id: y, supersedes: [x] }])
+    const g = (uuid: string, n = 1) => `icm_${uuid}_${String(n).padStart(16, "0")}`
+    const list = (x: string, y: string) => JSON.stringify([{ id: g(x), supersedes: [] }, { id: g(y), supersedes: [g(x)] }])
     assert.equal(canonical(list(a, b)), canonical(list(c, a)), "the same structure under other per-run UUIDs compares equal")
-    assert.notEqual(canonical(list(a, b)), canonical(JSON.stringify([{ id: a, supersedes: [] }, { id: b, supersedes: [b] }])), "an edge to another record differs")
-    assert.notEqual(canonical(list(a, b)), canonical(JSON.stringify([{ id: a, supersedes: [] }, { id: a, supersedes: [a] }])), "two records collapsing to one identity differs")
+    assert.notEqual(canonical(list(a, b)), canonical(JSON.stringify([{ id: g(a), supersedes: [] }, { id: g(b), supersedes: [g(b)] }])), "an edge to another record differs")
+    assert.notEqual(canonical(list(a, b)), canonical(JSON.stringify([{ id: g(a), supersedes: [] }, { id: g(a), supersedes: [g(a)] }])), "two records collapsing to one identity differs")
+    // Review r2 #2: a literal UUID in content is not an identity.
+    const request = (carrierUuid: string, literal: string) => JSON.stringify({ messages: [{ id: `ctx_${g(carrierUuid)}`, text: "[Compressed conversation section]" },
+        { id: "msg_user", text: `Look up order ${literal} in the ledger.` }] })
+    assert.equal(canonical(request(a, c)), canonical(request(b, c)), "a carrier message ID under another per-run UUID compares equal")
+    assert.notEqual(canonical(request(a, c)), canonical(request(a, b)), "a changed UUID in ordinary text differs")
+    assert.notEqual(canonical(request(a, c)), canonical(request(b, a)), "even when its new value is another run's generated UUID")
 })
 
 test("CP-096: the operator's sweep is declined (its installer is not the explicit one), and the next preparation derives in full", async () => {
@@ -515,27 +532,49 @@ test("CP-096: the operator's sweep is declined (its installer is not the explici
 
 const proof = { presentation: 10, revision: 12 }
 const slot = { latestViewRevision: 12, policy: { renderSuppressedBlockIds: new Set<number>() } }
-const record = (id: string, createdSeq: number, kind: string, retired?: number) =>
-    ({ id, createdSeq, meta: { kind }, ...(retired === undefined ? {} : { retired: { rev: retired } }) })
-// old_ap2 is an applied-call record that supersedes old_ap; masker is a withholding record that (unlike any the floor
-// writes) supersedes an ordinary record, the review's constructed masking case.
-const masker = { ...record("masker", 8, "withholding"), supersedes: ["old_omit"] }
+// Rows m1..m20 at seq 1..20. Existing records, as Core's view entries (kind, targets, body, meta):
+//   old_carrier: an exact compression anchored at m4 that directly selected rows 2-4; old_omit its omission of 2-3;
+//   old_prune: a prune of an output in m6; old_ap/old_ap2: an applied-call chain on m8 (old_ap retired);
+//   old_wh: a withholding replacement on m9; masker: a withholding replacement that (unlike any the floor writes)
+//   supersedes old_prune, the review's constructed masking case; fake_wh: an omission tagged withholding.
+const rows = Array.from({ length: 20 }, (_, i) => ({ id: `m${i + 1}`, seq: i + 1 }))
+type Entry = OwnApplicationTransition["view"]["records"][number]
+const entry = (id: string, createdSeq: number, kind: string, tag: string, body: object, targets: string[], extra: Partial<Entry> = {}): Entry =>
+    ({ id, kind, createdSeq, meta: { kind: tag }, record: { id, kind, ...body }, targets, ...extra })
+const existing: Entry[] = [
+    entry("old_carrier", 4, "carrier", "exact-compress", { anchor: "m4" }, ["m4"], { meta: { kind: "exact-compress", direct: [[2, 4]] } }),
+    entry("old_omit", 4, "omit", "exact-compress", { intervals: [{ lo: 2, hi: 3 }] }, ["m2", "m3"]),
+    entry("old_prune", 5, "replace", "tool", { target: { messageID: "m6", callID: "c6" } }, ["m6"]),
+    entry("old_ap", 6, "replace", "applied-call", { target: { messageID: "m8", callID: "c8" } }, ["m8"], { retired: { rev: 9 } }),
+    entry("old_ap2", 9, "replace", "applied-call", { target: { messageID: "m8", callID: "c8" } }, ["m8"], { supersedes: ["old_ap"] }),
+    entry("old_wh", 8, "replace", "withholding", { target: { messageID: "m9", callID: "c9" } }, ["m9"]),
+    entry("masker", 8, "replace", "withholding", { target: { messageID: "m6", callID: "c6" } }, ["m6"], { supersedes: ["old_prune"] }),
+    entry("fake_wh", 7, "omit", "withholding", { intervals: [{ lo: 7, hi: 7 }] }, ["m7"]),
+]
 const transition = (over: Partial<OwnApplicationTransition> = {}): OwnApplicationTransition => ({
-    view: { revision: 11, records: [record("old_omit", 4, "compress"), record("old_ap", 6, "applied-call", 9), record("old_wh", 8, "withholding"),
-        { ...record("old_ap2", 9, "applied-call"), supersedes: ["old_ap"] }, masker] },
-    base: 11, revision: 12, normalized: false, retire: [], closure: [], suppressed: new Set(), ...over })
-const created = (id: string, kind: string) => ({ id, meta: { kind } })
+    view: { revision: 11, rows, records: existing }, base: 11, revision: 12, normalized: false,
+    records: [], supersede: [], retire: [], closure: [], suppressed: new Set(), ...over })
+// New records, as the compiler writes them.
+const omit = (id: string, lo: number, hi: number) => ({ id, kind: "omit", intervals: [{ lo, hi }], meta: { kind: "exact-compress" } })
+const carrier = (id: string, anchor: string, direct: [number, number][]) => ({ id, kind: "carrier", anchor, meta: { kind: "exact-compress", direct } })
+const replace = (id: string, messageID: string, tag = "tool") => ({ id, kind: "replace", target: { messageID, callID: `c_${id}` }, meta: { kind: tag } })
+const fresh = [carrier("new_carrier", "m15", [[12, 15]]), omit("new_omit", 12, 14)]
 
-test("CP-096 unit: a qualifying (additive) transition advances", () => {
+test("CP-096 unit: a qualifying (additive, disjoint) transition advances", () => {
     assert.equal(ownApplicationDecline(proof, slot, transition()), undefined)
+    assert.equal(ownApplicationDecline(proof, slot, transition({ records: fresh })), undefined, "a compression of rows no existing record lands on")
+    assert.equal(ownApplicationDecline(proof, slot, transition({ records: [replace("new_prune", "m10")] })), undefined, "a prune of an output in an untouched row")
+    assert.equal(ownApplicationDecline(proof, slot, transition({ records: [...fresh, replace("new_ap", "m3", "applied-call"), replace("new_wh", "m2", "withholding")] })), undefined,
+        "applied-call and withholding replacements may land anywhere: the selection does not read them")
     assert.equal(ownApplicationDecline(proof, slot, transition({ retire: ["old_wh"], closure: ["old_wh", "old_ap2"] })), undefined,
         "retiring records the selection never reads, including an applied-call record that masks only another applied-call record")
-    assert.equal(ownApplicationDecline(proof, slot, transition({ records: [created("new_ap", "applied-call"), created("new_omit", "compress")],
+    assert.equal(ownApplicationDecline(proof, slot, transition({ records: [replace("new_ap", "m8", "applied-call")],
         supersede: [{ by: "new_ap", ids: ["old_ap2"] }] })), undefined, "an applied-call record superseding an applied-call record")
     assert.equal(ownApplicationDecline(proof, slot, transition({ operator: false })), undefined)
 })
 
 test("CP-096 unit: every unproved transition declines with its own reason", () => {
+    const view = (records: Entry[]) => ({ revision: 11, rows, records })
     const cases: Array<[string, Parameters<typeof ownApplicationDecline>]> = [
         ["no warm proof", [undefined, slot, transition()]],
         ["no warm proof", [proof, undefined, transition()]],
@@ -543,25 +582,38 @@ test("CP-096 unit: every unproved transition declines with its own reason", () =
         ["normalized", [proof, slot, transition({ normalized: true })]],
         ["base", [proof, slot, transition({ base: 10 })]],
         ["overtaken", [proof, { ...slot, latestViewRevision: 13 }, transition()]],
-        ["unobserved record change", [proof, slot, transition({ view: { revision: 11, records: [record("late", 11, "compress")] } })]],
-        ["unobserved record change", [proof, slot, transition({ view: { revision: 11, records: [record("late_retire", 4, "compress", 11)] } })]],
+        ["unobserved record change", [proof, slot, transition({ view: view([entry("late", 11, "omit", "exact-compress", { intervals: [{ lo: 1, hi: 1 }] }, ["m1"])]) })]],
+        ["unobserved record change", [proof, slot, transition({ view: view([entry("late_retire", 4, "omit", "exact-compress", { intervals: [{ lo: 1, hi: 1 }] }, ["m1"], { retired: { rev: 11 } })]) })]],
         ["operator", [proof, slot, transition({ operator: true })]],
         ["retirement", [proof, slot, transition({ retire: ["old_omit"] })]],
         ["retirement", [proof, slot, transition({ closure: ["old_omit"] })]],
         ["retirement", [proof, slot, transition({ closure: ["absent"] })]],
         ["retirement", [proof, slot, transition({ retire: ["masker"] })]],
-        ["supersession", [proof, slot, transition({ records: [created("new_omit", "compress")], supersede: [{ by: "new_omit", ids: ["old_omit"] }] })]],
-        ["supersession", [proof, slot, transition({ records: [created("new_ap", "applied-call")], supersede: [{ by: "new_ap", ids: ["old_omit"] }] })]],
-        ["supersession", [proof, slot, transition({ records: [], supersede: [{ by: "unknown", ids: ["old_ap"] }] })]],
+        ["retirement", [proof, slot, transition({ retire: ["fake_wh"] })]],
+        ["supersession", [proof, slot, transition({ records: [omit("nested", 2, 5)], supersede: [{ by: "nested", ids: ["old_omit"] }] })]],
+        ["supersession", [proof, slot, transition({ records: [replace("new_ap", "m2", "applied-call")], supersede: [{ by: "new_ap", ids: ["old_omit"] }] })]],
+        ["supersession", [proof, slot, transition({ records: [{ ...omit("tagged", 16, 16), meta: { kind: "withholding" } }], supersede: [{ by: "tagged", ids: ["old_wh"] }] })]],
+        ["supersession", [proof, slot, transition({ supersede: [{ by: "unknown", ids: ["old_ap"] }] })]],
+        // Shared rows: the review's R81b case first (a new omission of a row an older compression selected directly).
+        ["shared rows", [proof, slot, transition({ records: [carrier("b", "m5", [[4, 5]]), omit("b_omit", 4, 4)] })]],
+        ["shared rows", [proof, slot, transition({ records: [omit("over_prune", 6, 6)] })]],
+        ["shared rows", [proof, slot, transition({ records: [replace("same_row", "m6")] })]],
+        ["shared rows", [proof, slot, transition({ records: [carrier("anchored_inside", "m3", [[11, 11]])] })]],
+        ["shared rows", [proof, slot, transition({ records: [{ id: "hide", kind: "hideCarrier", carrier: "old_carrier", meta: { kind: "block-removal" } }] })]],
+        ["shared rows", [proof, slot, transition({ records: [replace("unknown_row", "absent")] })]],
+        ["shared rows", [proof, slot, transition({ records: [omit("over_tagged", 7, 7)] })]],
+        ["shared rows", [proof, slot, transition({ view: view([...existing, entry("opaque", 3, "omit", "exact-compress", {}, [])]) })]],
         ["unvalued", [proof, slot, transition({ suppressed: undefined })]],
         ["suppression", [proof, slot, transition({ suppressed: new Set([3]) })]],
         ["suppression", [proof, { ...slot, policy: { renderSuppressedBlockIds: new Set([2]) } }, transition()]],
         ["suppression", [proof, { ...slot, policy: null }, transition()]],
     ]
-    for (const [reason, args] of cases) assert.equal(ownApplicationDecline(...args), reason, JSON.stringify(args[2] ?? null).slice(0, 160))
+    for (const [reason, args] of cases) assert.equal(ownApplicationDecline(...args), reason, JSON.stringify(args[2] ?? null).slice(0, 200))
 })
 
 test("CP-096 unit: a record exactly at the proved revision is observed, one past it is not", () => {
-    assert.equal(ownApplicationDecline(proof, slot, transition({ view: { revision: 11, records: [record("edge", 10, "compress", 10)] } })), undefined)
-    assert.equal(ownApplicationDecline(proof, slot, transition({ view: { revision: 11, records: [record("edge", 11, "compress")] } })), "unobserved record change")
+    const at = (createdSeq: number, retired?: number) => transition({ view: { revision: 11, rows,
+        records: [entry("edge", createdSeq, "omit", "exact-compress", { intervals: [{ lo: 1, hi: 1 }] }, ["m1"], retired === undefined ? {} : { retired: { rev: retired } })] } })
+    assert.equal(ownApplicationDecline(proof, slot, at(10, 10)), undefined)
+    assert.equal(ownApplicationDecline(proof, slot, at(11)), "unobserved record change")
 })
