@@ -61,6 +61,68 @@ const unconfirmed = (launches: ReadonlyMap<string, unknown>) => {
 }
 const tuple = (facts: PreRenderFacts) => JSON.stringify([facts.agent, facts.model.providerID, facts.model.id, facts.apiModelID])
 const RECORDS_CURRENT = Symbol("records-current")
+/** CP-ctx-096: what ICM's own deliberate application (`execute-management`, or the operator's sweep) hands the
+ * restore selection at its live installation. */
+export interface OwnApplicationTransition {
+    /** The tool read's record view: the CAS base Core applied the batch at. */
+    readonly view: { readonly revision: number; readonly records: readonly OwnApplicationRecord[] }
+    readonly base: number
+    /** The revision Core accepted the batch at. */
+    readonly revision: number
+    /** Core normalized the batch (R81) or a correction followed it: the accepted records are not the proposal's. */
+    readonly normalized: boolean
+    /** The records the batch named for retirement, and every retirement Core reports for it (its closure). */
+    readonly retire: readonly string[]
+    readonly closure: readonly string[]
+    /** Block suppression of the application's own after-render (its valuation); absent when it was not valued. */
+    readonly suppressed?: ReadonlySet<number>
+}
+type OwnApplicationRecord = { readonly id: string; readonly createdSeq: number; readonly retired?: { readonly rev: number }
+    readonly meta?: unknown; readonly record?: unknown }
+let ownApplicationAdvanceOff = false
+/** Test-only: turn CP-ctx-096 off, so a test can compare the advanced proof with the full derive it replaces. */
+export function setOwnApplicationAdvanceForTests(enabled: boolean): void {
+    if (process.env.ICM_TEST_RAW_FREEZE !== "1") throw new Error("setOwnApplicationAdvanceForTests is test-only")
+    ownApplicationAdvanceOff = !enabled
+}
+/** The record kind the selection's derive never reads: applied-call records are routed out of the record graph
+ * (records/read.ts) and withholding records do not enter the counter or block suppression (cost fix D3 P1). */
+const unreadKind = (entry: OwnApplicationRecord | undefined) => {
+    const kind = ((entry?.meta ?? (entry?.record as { meta?: unknown } | undefined)?.meta) as { kind?: unknown } | undefined)?.kind
+    return kind === "applied-call" || kind === "withholding"
+}
+/** CP-ctx-096: why the warm proof an own deliberate application held at its acceptance cannot move to the accepted
+ * revision, or undefined when it can. The proof may move when the records at `revision` are provably the proved ones
+ * plus this batch, and the batch cannot have changed what the selection derives beyond the live state ICM just
+ * installed: the counter (re-proved from the reading by `quiet` at every preparation) and block suppression (empty in
+ * the live state's last render and in the application's own after-render). Pure; the caller logs. */
+export function ownApplicationDecline(
+    proof: { readonly presentation: number; readonly revision: number } | undefined,
+    slot: { readonly latestViewRevision?: number | null; readonly policy?: { readonly renderSuppressedBlockIds: ReadonlySet<number> } | null } | undefined,
+    transition: OwnApplicationTransition,
+): string | undefined {
+    if (!slot || !proof) return "no warm proof"
+    if (proof.revision !== transition.revision) return "another application"
+    // Advance only from the commit Core accepted: a normalized batch's records are Core's, not ICM's proposal.
+    if (transition.normalized) return "normalized"
+    // Core applied the batch at the read's revision (its CAS), so the records at `revision` are the read's plus this
+    // batch; a later ICM write moves the slot's view revision.
+    if (transition.base !== transition.view.revision) return "base"
+    if (slot.latestViewRevision !== transition.revision) return "overtaken"
+    // Nothing but ICM's own observed writes since the proof: every record the read saw was created and retired no
+    // later than the proved record revision.
+    const proved = proof.presentation
+    if (transition.view.records.some((record) => record.createdSeq > proved || (record.retired && record.retired.rev > proved)))
+        return "unobserved record change"
+    // Core's closure retired nothing the selection reads beyond the records the batch itself named.
+    const named = new Set(transition.retire), byID = new Map(transition.view.records.map((record) => [record.id, record]))
+    if (transition.closure.some((ref) => !named.has(ref) && !unreadKind(byID.get(ref)))) return "closure"
+    // Block suppression: the live state's last render and the application's after-render both suppress nothing, so
+    // the live set `quiet` reads equals the derive's. A nonempty set (never observed on daily v2) derives.
+    if (!transition.suppressed) return "unvalued"
+    if (transition.suppressed.size || !slot.policy || slot.policy.renderSuppressedBlockIds.size) return "suppression"
+    return undefined
+}
 /** S2 demand: blocks a staged operation removes or supersedes. */
 function stagedBlocks(slot: IcmV2OwnerSession | undefined): ReadonlySet<number> | undefined {
     const ops = slot?.policy?.stagedOps
@@ -268,11 +330,14 @@ export function createIcmV2RestoreSelection(options: Options) {
     // R8: a fork child's R-83 retirement is needed on its first load and after invalidation,
     // not on every step. Lifecycle invalidation (and an application) clears the latch.
     let forkSettled = new WeakSet<IcmV2OwnerSession>()
+    // CP-ctx-096: the warm proof an own deliberate application took out of `warm` at its acceptance, kept only until
+    // that application's live installation decides whether to advance it. Never read by `quiet`.
+    let held = new WeakMap<IcmV2OwnerSession, { tuple: string; presentation: number; revision: number }>()
     let closed = false
     const invalidate = (id: Session.ID) => {
         pending.delete(id)
         const slot = options.getSlot(id)
-        if (slot) { warm.delete(slot); forkSettled.delete(slot) }
+        if (slot) { warm.delete(slot); forkSettled.delete(slot); held.delete(slot) }
     }
     /** A selection when the warm slot proves it; RECORDS_CURRENT when only the reading's counter or
      * identity is unproved (the records gate passed); undefined when the records are not proved. */
@@ -391,8 +456,36 @@ export function createIcmV2RestoreSelection(options: Options) {
             warm.set(slot, { ...known, presentation: revision })
             return true
         },
+        /** CP-ctx-096: ICM's own deliberate application was accepted at `revision`. The selection drops its warm
+         * proof exactly as `invalidate` does, so nothing reads it while the live state is not yet installed, and
+         * keeps it aside for that application's installation (`advanceApplication`). No proof, or no revision:
+         * nothing is kept, and the next preparation derives as before. */
+        holdForApplication(id: Session.ID, revision: number | undefined) {
+            const slot = options.getSlot(id), known = slot && warm.get(slot)
+            invalidate(id)
+            if (slot && known?.presentation !== undefined && revision !== undefined && !ownApplicationAdvanceOff)
+                held.set(slot, { tuple: known.tuple, presentation: known.presentation, revision })
+        },
+        /** CP-ctx-096: the live installation of ICM's own deliberate application. The warm proof held at its
+         * acceptance moves to the accepted revision unless `ownApplicationDecline` names a reason; a decline leaves
+         * the proof dropped, and the next preparation derives, as before this CP. Returns the reason, or undefined. */
+        advanceApplication(id: Session.ID, transition: OwnApplicationTransition): string | undefined {
+            const slot = options.getSlot(id), proof = slot && held.get(slot)
+            if (slot) held.delete(slot)
+            if (ownApplicationAdvanceOff) return "disabled"
+            const reason = ownApplicationDecline(proof, slot, transition)
+            if (reason !== undefined || !slot || !proof) {
+                options.logger.forSession(id).debug("ICM restore selection not advanced from ICM's own application; the next preparation derives",
+                    { reason, revision: transition.revision })
+                return reason ?? "no warm proof"
+            }
+            warm.set(slot, { tuple: proof.tuple, presentation: transition.revision })
+            options.logger.forSession(id).debug("ICM restore selection advanced from ICM's own application",
+                { from: proof.presentation, revision: transition.revision })
+            return undefined
+        },
         invalidate,
         forget: invalidate,
-        dispose() { closed = true; for (const item of pending.values()) item.operation?.finish(); pending.clear(); warm = new WeakMap(); forkSettled = new WeakSet() },
+        dispose() { closed = true; for (const item of pending.values()) item.operation?.finish(); pending.clear(); warm = new WeakMap(); forkSettled = new WeakSet(); held = new WeakMap() },
     }
 }

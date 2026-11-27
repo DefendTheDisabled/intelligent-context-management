@@ -637,8 +637,19 @@ export function createIcmV2DriverServices(options: {
         return result
     }
     const accounting = { ...kernel, select, applied, preRender, prepared, project, floor: floor.floor }
+    // CP-ctx-096: ICM's own deliberate application (the tool bridge: execute-management and the operator's sweep) holds
+    // the restore selection's warm proof aside instead of only dropping it, and its live installation advances it
+    // (`ownApplication`) when the accepted commit provably changed nothing the selection derives beyond the installed
+    // state. Every other application (the floor's tier zero) still drops the proof, as `applied` above does.
+    const appliedOwn: IcmV2Accounting["applied"] = (...args) => {
+        kernel.applied(...args)
+        advancedOwn.delete(args[0])
+        restoreSelection.holdForApplication(args[0], args[2])
+        options.applied(...args)
+    }
     const toolBridge = recordsToolBridge(context, getSlot, config, logger, {
-        select, valueApplication: kernel.valueApplication, revalue: kernel.revalue, applied,
+        select, valueApplication: kernel.valueApplication, revalue: kernel.revalue, applied: appliedOwn,
+        ownApplication: (id, transition) => { restoreSelection.advanceApplication(id, transition) },
         publicationFence: withholding.publicationFence,
         // Gap Phase 2 P5-b: an `execute` read's capture, qualified at that application's live installation.
         ...(options.changes && options.changesRevision ? { recovery: {
