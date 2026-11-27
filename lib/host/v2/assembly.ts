@@ -145,6 +145,7 @@ export async function assembleIcmV2Driver(
         active: authority.active,
         synthetic: (input) => ctx.session.synthetic(input),
         accounting: services.accounting,
+        core: context,
         floorFacts: services.floorFacts,
         floorFailedRow: services.floorFailedRow,
         reconcileAfterFloor: services.renderAfterFloor &&

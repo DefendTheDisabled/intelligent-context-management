@@ -231,72 +231,6 @@
     "expect": "killed"
   },
   {
-    "id": "CP094-C2-label-without-queue",
-    "file": "lib/messages/inject.ts",
-    "from": "if (statusText && state.stagedOps.length > 0) {",
-    "to": "if (statusText) {",
-    "tests": [
-      "tests/host-v2-cp094-post-application-figures.test.ts"
-    ],
-    "pattern": "^CONTROL: the same trigger with no staged queue",
-    "expect": "killed"
-  },
-  {
-    "id": "CP094-C2-no-label",
-    "file": "lib/messages/inject.ts",
-    "from": "if (statusText && state.stagedOps.length > 0) {",
-    "to": "if (false && statusText) {",
-    "tests": [
-      "tests/host-v2-cp094-post-application-figures.test.ts"
-    ],
-    "pattern": "^POSITIVE \\(3117",
-    "expect": "killed"
-  },
-  {
-    "id": "CP094-C2-label-unchanged",
-    "file": "lib/messages/inject.ts",
-    "from": "? STAGED_QUEUE_STATUS_LABEL + status.slice(CONTEXT_STATUS_LABEL.length)",
-    "to": "? status",
-    "tests": [
-      "tests/host-v2-cp094-post-application-figures.test.ts"
-    ],
-    "pattern": "^(POSITIVE \\(3117|UNIT: only the label changes)",
-    "expect": "killed"
-  },
-  {
-    "id": "CP094-C2-label-repeats-plain",
-    "file": "lib/messages/inject.ts",
-    "from": "? STAGED_QUEUE_STATUS_LABEL + status.slice(CONTEXT_STATUS_LABEL.length)",
-    "to": "? STAGED_QUEUE_STATUS_LABEL + status",
-    "tests": [
-      "tests/host-v2-cp094-post-application-figures.test.ts"
-    ],
-    "pattern": "^(POSITIVE \\(3117|UNIT: only the label changes)",
-    "expect": "killed"
-  },
-  {
-    "id": "CP094-C2-flip-stored-plain",
-    "file": "lib/host/v2/request-driver.ts",
-    "from": "text: queueStood ? labelStagedQueueStatusLines(tailText.join(\"\\n\")) : tailText.join(\"\\n\"),",
-    "to": "text: tailText.join(\"\\n\"),",
-    "tests": [
-      "tests/host-v2-cp094-post-application-figures.test.ts"
-    ],
-    "pattern": "^r3 S1 CARRIER FLIP",
-    "expect": "killed"
-  },
-  {
-    "id": "CP094-C2-lines-whole-text",
-    "file": "lib/messages/inject.ts",
-    "from": "text.split(\"\\n\").map(labelStagedQueueStatus).join(\"\\n\")",
-    "to": "labelStagedQueueStatus(text)",
-    "tests": [
-      "tests/host-v2-cp094-post-application-figures.test.ts"
-    ],
-    "pattern": "^(UNIT: only the label changes|r3 S1 CARRIER FLIP)",
-    "expect": "killed"
-  },
-  {
     "id": "CP094-receipt-raw-not-credited",
     "file": "lib/ui/notification.ts",
     "from": "const value = applied.removalGuard ? applied.removalGuard.preDelta + applied.removalGuard.postDelta : applied.totalDelta",
@@ -360,6 +294,94 @@
       "tests/tool-staging.test.ts"
     ],
     "pattern": "^applies the queued records, folds stats once, arms the execute-step baseline",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-no-withhold",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "await postApplication?.withhold(facts.sessionID, entry, policy.managementAppliedSinceNotice, projected)",
+    "to": "void projected",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^POSITIVE \\(3117",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-ignores-application-hint",
+    "file": "lib/host/v2/post-application-status.ts",
+    "from": "if (!item || !applied) return undefined",
+    "to": "if (!item) return undefined",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^(CONTROL \\(staging only\\)|NOT APPLIED)",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-no-application-check",
+    "file": "lib/host/v2/post-application-status.ts",
+    "from": "if (!applications.some((c) => view.records.some((record) => record.createdSeq === c.revision)))",
+    "to": "if (false)",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^CONTROL \\(no application by the row",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-any-notice",
+    "file": "lib/host/v2/post-application-status.ts",
+    "from": "lines.every((line) => line.startsWith(CONTEXT_STATUS_PREFIX))",
+    "to": "lines.some((line) => line.startsWith(CONTEXT_STATUS_PREFIX))",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^(CONTROL \\(notice with more than a figure\\)|UNIT: status-only)",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-already-read-ignored",
+    "file": "lib/host/v2/post-application-status.ts",
+    "from": "if (view.rows.some((row) => row.type === \"assistant\" && row.seq > notice.seq)) return \"already read\"",
+    "to": "if (false) return \"already read\"",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^CONTROL \\(already read\\)",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-loaded-ignored",
+    "file": "lib/host/v2/post-application-status.ts",
+    "from": "if (loaded()) return \"request already loaded\"",
+    "to": "if (false) return \"request already loaded\"",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^LOADED:",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-late-not-restored",
+    "file": "lib/host/v2/post-application-status.ts",
+    "from": "if (item.presented === \"after\") return undefined",
+    "to": "if (item.presented) return undefined",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^LATE:",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-presented-inverted",
+    "file": "lib/host/v2/post-application-status.ts",
+    "from": "item.presented = revision < item.revision ? \"before\" : \"after\"",
+    "to": "item.presented = revision <= item.revision ? \"before\" : \"after\"",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^POSITIVE: loaded after the omission",
     "expect": "killed"
   }
 ]
