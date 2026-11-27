@@ -208,7 +208,7 @@ Agreement offline shows the rule is right, not that a provider serves that token
 - Add an entry to `lib/accounting/model-registrations.ts` with:
   - its admission level (`exact`, `qualified-proxy` or `class-proxy`);
   - its profile;
-  - an `evidenceRef` pointing to your evidence, committed in this repository (for example `testing/model-tokenizers/<route>/`).
+  - an `evidenceRef` pointing to your evidence, committed in this repository (for example `testing/model-tokenizers/<route>/`). Some existing registrations and the Claude engines' inventory entries name maintainer-held results that are not in this repository (`lib/accounting/licenses/NOTICES.md` §5); a new registration commits its own.
 - Test:
   - selection through the real registry;
   - a confusable or unknown route;

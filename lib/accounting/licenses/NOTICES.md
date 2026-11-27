@@ -91,8 +91,8 @@ In every case the upstream artifacts themselves — `tokenizer.json`, `tiktoken.
   `5eb557d4488da3f2635f873b271a982152e2a1a44142b4e439d2aed067758232`) is the source of the
   preceding sentence. The absent licence file is not an assumption either: the exact-revision
   Hugging Face tree response enumerated **9 paths with `licenseSiblingPresent: false`**, and the
-  model card reported `license: apache-2.0` with `gated: false`. Recorded in
-  `results/governance-evidence-manifest.json` in this CP's evidence home. **The retrieval carries no
+  model card reported `license: apache-2.0` with `gated: false`. Recorded in a governance evidence
+  manifest held by ICM's maintainers and not published. **The retrieval carries no
   recorded timestamp** — the date is established by three independent lines (CDN signed-URL expiry
   epochs embedded in the responses, artifact mtimes, and the B1 report), so the day is solid and the
   time of day is deliberately not stated. If a future revision
@@ -141,8 +141,29 @@ The product driver is `lib/accounting/wasm-body-counter.ts`; the Phase-B researc
 *loaders* in front of it are `lib/accounting/wasm-asset-engine.ts` (Claude artifacts, one shared
 instance per artifact) and `lib/accounting/vocabulary-engine.ts` (the compact core, one instance per
 vocabulary), and both return counters built by that single driver rather than reimplementing one.
-Durable source, generators, candidate manifests, licence provenance, and conformance evidence remain
-in the outer context-management repository under `testing/estimator-accounting/cp-ctx-053/candidates/utok-wasm-v5/`
-and `testing/model-tokenizers/cp-ctx-058/`. Both runtimes require only the checked WebAssembly assets,
-their checked data tables, and standard JavaScript host APIs; neither performs network, Python,
-subprocess, package-install, or native-ABI work.
+Both runtimes require only the checked WebAssembly assets, their checked data tables, and standard
+JavaScript host APIs; neither performs network, Python, subprocess, package-install, or native-ABI
+work.
+
+The Claude-family engines' source, generators, candidate manifests, licence provenance and much of
+their conformance evidence are held by ICM's maintainers and are not published. The `sourcePath` and
+`evidenceRef` fields in `qualified-inventory.json`, in the asset manifests beside it and in
+`lib/accounting/model-registrations.ts` are the maintainers' references: they name those
+maintainer-held paths and results, and some of them are not in this repository.
+
+What a public builder can verify:
+
+- every shipped engine and table against its byte pin (size and SHA-256) in
+  `qualified-inventory.json`, the same check ICM makes before it executes or interprets the file;
+- the compact BPE engine (§2) against its source, `tools/bpec-wasm` in this repository, with its
+  table packers in `tools/bpec-pack`.
+
+## 6. npm packages ICM ships and runs
+
+A built packet carries these packages in its `node_modules/` folder and runs them:
+
+| Package | Version | Licence | Used for | Licence text |
+|---|---|---|---|---|
+| `@anthropic-ai/tokenizer` | 0.0.4 | Its `package.json` says Apache-2.0; its shipped `LICENSE` file is MIT text ("Copyright 2023 Anthropic, PBC.") | The fallback body counter (`lib/accounting/legacy-body-counter.ts`) | `node_modules/@anthropic-ai/tokenizer/LICENSE` |
+| `tiktoken` | 1.0.22 | MIT ("Copyright (c) 2022 OpenAI, Shantanu Jain") | Loaded by `@anthropic-ai/tokenizer` (`tiktoken/lite`) | The npm package carries no licence file; its text is reproduced in `THIRD_PARTY_NOTICES.md` |
+| `gpt-tokenizer` | 3.4.0 | MIT | The o200k body counter (`lib/accounting/o200k-body-counter.ts`) | `node_modules/gpt-tokenizer/LICENSE` |

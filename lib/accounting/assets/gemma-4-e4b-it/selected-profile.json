@@ -25,8 +25,8 @@
     "licenses": [
         {
             "file": "NOTICES.md",
-            "bytes": 12073,
-            "sha256": "fede198168085a69bae9dc3487e51681547d19e3767e088de38ae9b6251ed604"
+            "bytes": 13461,
+            "sha256": "950afc047dfdf166d360ff4af09a61ab12631829e3c679c702ea9babd57223fc"
         },
         {
             "file": "Apache-2.0.txt",
