@@ -43,6 +43,7 @@ import { ICM_NOT_MANAGING } from "../lib/host/v2/handover"
 import { applicationPrice, applicationPartition, priceApplicationChange, renderApplicationViews } from "../lib/host/v2/application-accounting"
 import { createCertifiedSiblingValuer } from "../lib/messages/certified-closure-valuation"
 import { recordsToolBridge, type RecordApplicationValued } from "../lib/host/v2/records/tool-bridge"
+import { ownApplicationDecline, type OwnApplicationTransition } from "../lib/host/v2/cold-selection"
 import type { ManageToolContext } from "../lib/tools/types"
 import type { SessionState } from "../lib/state/types"
 import { observeTestReadingRequest } from "./ordinary-epoch-fixture"
@@ -3006,7 +3007,9 @@ test(`A3 component residual recovery ${route}: actual queued relief cannot stran
 async function publicExecuteNormalizationFixture(drift: boolean, mixed?: "kept" | "ordinary" | "old-goal", observe?: PublicCommitObserver,
     options: { priorEpoch?: boolean; growthHeavy?: boolean; multi?: boolean; qualified?: boolean; body?: string; actualLabels?: boolean
         /** CP-ctx-094 C-5: the execute reading's total, and whether the operator receipt is captured. */
-        meter?: number; receipt?: boolean } = {}) {
+        meter?: number; receipt?: boolean
+        /** CP-ctx-096: observe the installation's own-application handoff. */
+        ownApplication?: (sessionID: any, transition: OwnApplicationTransition) => void } = {}) {
     // No unused empty "next" row: explicit valuation includes missing raw rows,
     // whereas shown() omits an empty row. This fixture supplies its own executor.
     const t = await setup({ noNext: true, body: options.body, actualLabels: options.actualLabels }), state = t.slot.policy!, goal = id("public_goal")
@@ -3052,6 +3055,7 @@ async function publicExecuteNormalizationFixture(drift: boolean, mixed?: "kept" 
             catch (error) { call.error = String(error); throw error }
         },
         applied: (session, plan, revision, restoration) => t.accounting.applied(session, plan, revision, restoration),
+        ownApplication: options.ownApplication,
     })
     const notices: string[] = []
     const context: ManageToolContext = { client: { session: {
@@ -3852,6 +3856,29 @@ test(`CP-ctx-094 C-5 (r11 review S2): a normalized explicit execute's receipt st
         assert.equal(credit > 0, meter !== 80, `${meter}: a healthy credit vs a denied debit, same normalized membership and raw sign`)
         const receipt = f.notices.at(-1)!
         assert.ok(receipt.includes(meter === 80 ? " — no capacity recovered;" : ` — ~${formatTokenCount(credit)} recovered;`), receipt)
+    } finally { restore() }
+})
+
+// CP-ctx-096 (review r1 #5): the real bridge hands the restore selection Core's actual R81 outcome. On the normalized
+// arm (real normalized X, then correction Y) the transition is marked normalized and the advance declines; on the
+// clean twin it is not, and only the warm-proof conditions this fixture does not model remain.
+for (const drift of [false, true])
+test(`CP-096 PUBLIC explicit execute: the installation's transition ${drift ? "reports Core's normalization, and the advance declines" : "is unnormalized on the clean twin"}`, async () => {
+    const restore = setHostToolBinding(V2_HOST_BINDING)
+    try {
+        const transitions: OwnApplicationTransition[] = []
+        const f = await publicExecuteNormalizationFixture(drift, undefined, undefined, { ownApplication: (_id, transition) => { transitions.push(transition) } })
+        assert.equal(f.refusal, undefined)
+        const x = f.calls.find((call) => call.input.records.some((record) => record.kind === "omit"))
+        assert.ok(x?.result.ok)
+        assert.equal(transitions.length, 1, "one installation, one handoff")
+        const [transition] = transitions
+        assert.equal(transition.revision, x!.result.ok ? x!.result.revision : -1, "the revision Core accepted the batch at, not the correction's")
+        assert.equal(transition.normalized, drift)
+        const proof = { presentation: transition.base, revision: transition.revision }
+        const slot = { latestViewRevision: transition.revision, policy: { renderSuppressedBlockIds: new Set<number>() } }
+        const reason = ownApplicationDecline(proof, slot, transition)
+        assert.equal(reason, drift ? "normalized" : undefined, "the twin qualifies; the normalized arm declines for its normalization")
     } finally { restore() }
 })
 

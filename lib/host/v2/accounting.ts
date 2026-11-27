@@ -1159,7 +1159,8 @@ export function createIcmV2Accounting(options: {
         check(current)
         // Publish only with a successful return, after every count/state calculation.
         if (observe) for (const observation of observations) observe(observation)
-        return { delta, state, effects }
+        // CP-ctx-096: the after-render's block suppression, for the restore selection's advance at installation.
+        return { delta, state, effects, suppressed: new Set(rendered.afterState.renderSuppressedBlockIds) }
     }
     const valueApplication: ValueIcmApplication = (input, observe, current) => value(input, observe, false, [], current)
     const adoptInstallation = (sessionID: string, installed: AccountingInstallation | undefined, delta: unknown, revision: number, subject?: RecordsSession) => {
