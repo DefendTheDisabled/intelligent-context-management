@@ -339,6 +339,10 @@ for (const injected of [false, true]) test(`AC-7 the deferred placeholder lands 
         assert.equal(failed(h), 0)
         assert.ok(await current(h), "the current stub is in place after the writing preparation")
         assert.equal((await live(h)).length, 2)
+        // CP-ctx-096: in the race-free case the writing preparation's restore selection now takes the derive's
+        // records-current arm (the application advanced its proof), which reads the same two record views as the full
+        // derive and skips only the history read and record decode. These counts are record views, so they are
+        // unchanged; with the unobserved state-only write the selection derives in full, as before.
         assert.deepEqual([io.bodyViews, io.unbounded], [6, 2], "the same reads as the race-free case")
     } finally { await h.close() }
 })

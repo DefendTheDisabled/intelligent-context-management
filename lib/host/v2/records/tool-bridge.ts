@@ -133,6 +133,8 @@ export function recordsToolBridge(
         ) => void
         /** CP-ctx-096: the restore selection's handoff from this accepted application to its live installation. */
         ownApplication?: (sessionID: Session.ID, transition: OwnApplicationTransition) => void
+        /** CP-ctx-096: the application accepted at `revision` was abandoned before its live installation. */
+        ownApplicationAbandoned?: (sessionID: Session.ID, revision: number) => void
         /** Gap Phase 2 P5-b: withholding recovery's handoff from a tool read to that application's installation. */
         recovery?: {
             capture(sessionID: Session.ID): Promise<string>
@@ -302,7 +304,8 @@ export function recordsToolBridge(
                 // its warm proof to this accepted revision, or declines and the next preparation derives. Never throws.
                 if (options.ownApplication) try {
                     options.ownApplication(input.sessionID as Session.ID, { view: basis.view, base: basis.revision, revision: result.revision,
-                        normalized: !!result.normalized?.length || correctionRevision !== undefined,
+                        operator: author.kind === "operator", normalized: !!result.normalized?.length || correctionRevision !== undefined,
+                        records: compiled.records.map((record) => ({ id: record.id, meta: record.meta })), supersede: compiled.supersede,
                         retire: compiled.retire ?? [], closure: result.closure ?? [], suppressed: afterSuppressed })
                 } catch (error) {
                     logger.forSession(input.sessionID).debug("ICM restore selection advance failed; the next preparation derives", { error: String(error) })
@@ -310,7 +313,11 @@ export function recordsToolBridge(
             },
             // F-79 on 3.x: an install that throws leaves this accepted application for the
             // settle step to restore from Core, exactly as a dispatched failure does above.
-            abandon: () => { try { operation.suspend() } catch { operation.finish() } },
+            abandon: () => {
+                try { operation.suspend() } catch { operation.finish() }
+                // CP-ctx-096: this application will not install, so the proof its acceptance held is dropped (its own only).
+                try { options.ownApplicationAbandoned?.(input.sessionID as Session.ID, result.revision) } catch {}
+            },
             effects: acceptedEffects ? { ...effects, ...acceptedEffects,
                 perIntentSummaryAfter: new Map([...effects.perIntentSummaryAfter, ...acceptedEffects.perIntentSummaryAfter]),
                 perIntentSiblingDelta: effects.perIntentSiblingDelta } : effects }

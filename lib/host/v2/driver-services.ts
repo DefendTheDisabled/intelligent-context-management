@@ -650,6 +650,7 @@ export function createIcmV2DriverServices(options: {
     const toolBridge = recordsToolBridge(context, getSlot, config, logger, {
         select, valueApplication: kernel.valueApplication, revalue: kernel.revalue, applied: appliedOwn,
         ownApplication: (id, transition) => { restoreSelection.advanceApplication(id, transition) },
+        ownApplicationAbandoned: (id, revision) => { restoreSelection.releaseApplication(id, revision) },
         publicationFence: withholding.publicationFence,
         // Gap Phase 2 P5-b: an `execute` read's capture, qualified at that application's live installation.
         ...(options.changes && options.changesRevision ? { recovery: {

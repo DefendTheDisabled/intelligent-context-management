@@ -169,17 +169,27 @@ async function appliedWriteThenNext(between?: (h: Awaited<ReturnType<typeof crea
         return { reads, settled: reads0() - base }
     } finally { await h.close() }
 }
-test("D5-C: ICM's real applied-call input write keeps the next preparation off full history; a real application does not", async () => {
+test("D5-C: ICM's real applied-call input write keeps the next preparation off full history; a foreign record write does not", async () => {
     const own = await appliedWriteThenNext()
     assert.equal(own.reads, 0, "accepted applied-call write advanced the warm proof (no full-history derive)")
     assert.equal(own.settled, 0)
-    // Opposite control: a real non-input write (a second compress application, from its own rows)
-    // between the applied-call write and the next request makes the selection re-derive.
-    const other = await appliedWriteThenNext(async (h) => {
+    // CP-ctx-096: ICM's own second deliberate application (a second compress, from its own rows) now advances the
+    // proof too, so it no longer serves as the re-derive control.
+    const application = await appliedWriteThenNext(async (h) => {
         h.state().contextAwareness.managementPhaseActive = true
         await h.stage("A second, separate finding with its own rationale. ".repeat(30), "msg0002", "_d5")
         await h.execute("_d5")
         h.state().contextAwareness.managementPhaseActive = false
     })
-    assert.ok(other.reads > 0, "calibration: a real non-input record write re-derives from full history")
+    assert.equal(application.reads, 0, "CP-ctx-096: ICM's own deliberate application advances the warm proof")
+    // Opposite control: a record another writer commits, unobserved by ICM, between the applied-call write and
+    // the next request makes the selection re-derive.
+    const other = await appliedWriteThenNext(async (h) => {
+        const view = await h.context.view(h.sid, { presented: false })
+        const result = await h.context.commit(h.sid, { base: view.revision, author: { kind: "preparation" }, state: view.state,
+            records: [{ id: "d5_foreign_input", kind: "replace", field: "tool.input", target: { messageID: "msg_body", callID: "call_body" },
+                value: { path: "other.ts" }, meta: { v: 2, kind: "applied-call" } }] } as any)
+        assert.ok(result.ok, JSON.stringify(result))
+    })
+    assert.ok(other.reads > 0, "calibration: an unobserved record write re-derives from full history")
 })
