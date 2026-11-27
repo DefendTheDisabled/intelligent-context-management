@@ -55,50 +55,6 @@
     "expect": "killed"
   },
   {
-    "id": "CP094-C2-label-without-queue",
-    "file": "lib/messages/inject.ts",
-    "from": "if (statusText && state.stagedOps.length > 0) {",
-    "to": "if (statusText) {",
-    "tests": [
-      "tests/host-v2-cp094-post-application-figures.test.ts"
-    ],
-    "pattern": "^CONTROL: the same trigger with no staged queue",
-    "expect": "killed"
-  },
-  {
-    "id": "CP094-C2-no-label",
-    "file": "lib/messages/inject.ts",
-    "from": "if (statusText && state.stagedOps.length > 0) {",
-    "to": "if (false && statusText) {",
-    "tests": [
-      "tests/host-v2-cp094-post-application-figures.test.ts"
-    ],
-    "pattern": "^POSITIVE \\(3117",
-    "expect": "killed"
-  },
-  {
-    "id": "CP094-C2-label-unchanged",
-    "file": "lib/messages/inject.ts",
-    "from": "? STAGED_QUEUE_STATUS_LABEL + status.slice(CONTEXT_STATUS_LABEL.length)",
-    "to": "? status",
-    "tests": [
-      "tests/host-v2-cp094-post-application-figures.test.ts"
-    ],
-    "pattern": "^(POSITIVE \\(3117|UNIT: only the label changes)",
-    "expect": "killed"
-  },
-  {
-    "id": "CP094-C2-label-repeats-plain",
-    "file": "lib/messages/inject.ts",
-    "from": "? STAGED_QUEUE_STATUS_LABEL + status.slice(CONTEXT_STATUS_LABEL.length)",
-    "to": "? STAGED_QUEUE_STATUS_LABEL + status",
-    "tests": [
-      "tests/host-v2-cp094-post-application-figures.test.ts"
-    ],
-    "pattern": "^(POSITIVE \\(3117|UNIT: only the label changes)",
-    "expect": "killed"
-  },
-  {
     "id": "CP094-C1-v2-net-base-covered",
     "file": "lib/host/v2/accounting.ts",
     "from": "const outputHeld = !change && !held && typeof transaction?.base === \"number\" && !commitSinceReading()",
@@ -156,8 +112,8 @@
   {
     "id": "CP094-C1-floor-relief-discounted",
     "file": "lib/host/v2/floor.ts",
-    "from": "data.figure + covered - afterFigure",
-    "to": "data.figure - afterFigure",
+    "from": "data.figure + covered - afterFigure : 0",
+    "to": "data.figure - afterFigure : 0",
     "tests": [
       "tests/host-v2-cp094-post-application-figures.test.ts"
     ],
@@ -176,25 +132,80 @@
     "expect": "killed"
   },
   {
+    "id": "CP094-C2-omit-without-queue",
+    "file": "lib/messages/inject.ts",
+    "from": "if (statusText && state.stagedOps.length > 0) {",
+    "to": "if (statusText) {",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^CONTROL: the same trigger with no staged queue",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-bare-kept-labelled",
+    "file": "lib/messages/inject.ts",
+    "from": "const replacement = statusBare ? null : labelStagedQueueStatus(statusText)",
+    "to": "const replacement = labelStagedQueueStatus(statusText)",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^POSITIVE",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-threshold-omitted",
+    "file": "lib/messages/inject.ts",
+    "from": "const replacement = statusBare ? null : labelStagedQueueStatus(statusText)",
+    "to": "const replacement = statusBare ? null : null",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^THRESHOLD",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-bare-never-detected",
+    "file": "lib/messages/inject.ts",
+    "from": "statusBare = !!contextStatus && contextStatus === formatContextFigure(statusState, config)",
+    "to": "statusBare = false",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^POSITIVE",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-label-unchanged",
+    "file": "lib/messages/inject.ts",
+    "from": "? STAGED_QUEUE_STATUS_LABEL + status.slice(CONTEXT_STATUS_LABEL.length)",
+    "to": "? status",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^THRESHOLD",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-stored-form-keeps-bare",
+    "file": "lib/messages/inject.ts",
+    "from": "text.split(\"\\n\").filter((line) => !bare || line !== bare)",
+    "to": "text.split(\"\\n\").filter(() => true)",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^UNIT",
+    "expect": "killed"
+  },
+  {
     "id": "CP094-C2-flip-stored-plain",
     "file": "lib/host/v2/request-driver.ts",
-    "from": "text: queueStood ? labelStagedQueueStatusLines(tailText.join(\"\\n\")) : tailText.join(\"\\n\"),",
-    "to": "text: tailText.join(\"\\n\"),",
+    "from": "? stagedQueueStoredForm(tailText.join(\"\\n\"), formatContextFigure(state, options.config))",
+    "to": "? tailText.join(\"\\n\")",
     "tests": [
       "tests/host-v2-cp094-post-application-figures.test.ts"
     ],
     "pattern": "^r3 S1 CARRIER FLIP",
-    "expect": "killed"
-  },
-  {
-    "id": "CP094-C2-lines-whole-text",
-    "file": "lib/messages/inject.ts",
-    "from": "text.split(\"\\n\").map(labelStagedQueueStatus).join(\"\\n\")",
-    "to": "labelStagedQueueStatus(text)",
-    "tests": [
-      "tests/host-v2-cp094-post-application-figures.test.ts"
-    ],
-    "pattern": "^(UNIT: only the label changes|r3 S1 CARRIER FLIP)",
     "expect": "killed"
   },
   {
@@ -233,7 +244,7 @@
   {
     "id": "CP094-C4-floor-reports-raw",
     "file": "lib/host/v2/floor.ts",
-    "from": "queueApplied: { opCount: appliedCount!, totalDelta: measured,",
+    "from": "queueApplied: { opCount: appliedCount!, totalDelta: recovered,",
     "to": "queueApplied: { opCount: appliedCount!, totalDelta: valued!.effects.totalDelta,",
     "tests": [
       "tests/host-v2-reasoning-credit.test.ts"
@@ -242,25 +253,58 @@
     "expect": "killed"
   },
   {
+    "id": "CP094-C4-counts-only-reports-spent",
+    "file": "lib/host/v2/floor.ts",
+    "from": "unknown ? scopes.get(recovery.kind)!.credited ?? null :",
+    "to": "unknown ? relief :",
+    "tests": [
+      "tests/host-v2-floor.test.ts"
+    ],
+    "pattern": "^CP-ctx-094 C-4 counts-only",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C4-normalized-reports-raw",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "{ acceptedQueueCredited: primary.managementCredited }",
+    "to": "{ acceptedQueueCredited: deltas[0].management?.total }",
+    "tests": [
+      "tests/host-v2-floor.test.ts"
+    ],
+    "pattern": "^CP-ctx-094 C-4 normalized",
+    "expect": "killed"
+  },
+  {
     "id": "CP094-C4-normalized-reports-proposal",
     "file": "lib/host/v2/floor.ts",
-    "from": "...(actual ? { totalDelta: acceptedQueueRecovered(decodeAccountingDelta(actual.delta), batch.omitsReasoningCredit !== false) } : {}) }",
+    "from": "...(actual ? { totalDelta: acceptedQueueRecovered(actual.effects.acceptedQueueCredited) } : {}) }",
     "to": "}",
     "tests": [
       "tests/host-v2-floor.test.ts"
     ],
-    "pattern": "^CP-ctx-094 C-4",
+    "pattern": "^CP-ctx-094 C-4: a normalized floor commit",
     "expect": "killed"
   },
   {
-    "id": "CP094-C4-normalized-positive-on-policy-route",
-    "file": "lib/host/v2/floor.ts",
-    "from": "return total <= 0 || !omitsReasoningCredit ? total : null",
-    "to": "return total",
+    "id": "CP094-C4-anchor-after-discounted",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "figure = frame.figure + (frame.projection?.anchorInputCovered ?? 0) - credited",
+    "to": "figure = frame.figure - credited",
     "tests": [
-      "tests/host-v2-cp094-post-application-figures.test.ts"
+      "tests/host-v2-floor.test.ts"
     ],
-    "pattern": "^a normalized commit's accepted figure",
+    "pattern": "^CP-ctx-094 C-1/C-4 anchor removal",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C4-closed-line-claims",
+    "file": "lib/messages/overflow-protection.ts",
+    "from": "\"• The management phase had closed; if recovering capacity would serve, enter management as your mode and configuration provide.\"",
+    "to": "\"• The applied queue had already recovered capacity and the management phase had closed; if recovering more would serve, enter management as your mode and configuration provide.\"",
+    "tests": [
+      "tests/host-v2-floor.test.ts"
+    ],
+    "pattern": "^CP-ctx-094 C-4 closed phase",
     "expect": "killed"
   }
 ]

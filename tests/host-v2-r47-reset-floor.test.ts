@@ -8,7 +8,7 @@ test("R47 reset floor: actual accepted queue and post-floor directive stay close
     assert.equal(result.state.contextAwareness.managementPhaseActive, false)
     assert.equal(result.state.overflowEventThisStep, true)
     assert.match(result.text, /OVERFLOW-THRESHOLD/)
-    assert.match(result.text, /no management phase is open/)
+    assert.match(result.text, /no management phase is open/i) // CP-ctx-094 C-4: the closed-phase line now opens with it
     assert.doesNotMatch(result.text, /Management tools are licensed/)
 })
 test("R47 reset floor: actual residual withholding reopens after a completed reset", async () => {

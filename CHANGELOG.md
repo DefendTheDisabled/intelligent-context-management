@@ -10,16 +10,17 @@ development session.
 
 ## [Unreleased] - next model-visible cut: figures after an application (branch `agent/icm3-cut2-status`)
 
-Three changes to the context figures and text an agent reads right after a management application (CP-ctx-094).
+Changes to the context figures and text an agent reads right after a management application (CP-ctx-094).
 The system prompt, tool descriptions, schemas and configuration are unchanged.
 
-- **A status figure stored while a queue is staged says the queue is not applied in it.** Under stored notice
-  delivery a status figure is first read at the next model call, so the figure an agent read after applying its
-  queue was often the one computed before the application (in a 3.0.2 field check, 36 of 260 applications, a
-  median 169.9K too high). Such a figure now reads `ICM · [context before staged queue applies: ~X/Y tokens …]`:
-  only the label changes, and only when a staged queue still stands as the figure is stored. `icm-cmd
-  context-status` and the next status line give the current figure. Request-only delivery, whose figure is
-  composed for each request, keeps the plain label.
+- **No status figure is stored while a staged queue stands.** Under stored notice delivery a status figure is first
+  read at the next model call, after the response it was prepared for, so the figure an agent read after applying
+  its queue was often the one computed before the application (in a 3.0.2 field check, 36 of 260 applications, a
+  median 169.9K too high). While a queue is staged, the staging results already give the current figure and the
+  queue's planned total, and the execute result its measured change; the next status after the application is
+  current. A status that carries a threshold sentence is still stored, as `ICM · [context before staged queue
+  applies: …]`, because that crossing is announced only once. Request-only delivery, whose figure is composed for
+  each request, is unchanged.
 - **The projection no longer counts the latest measured step's tool-call inputs twice.** The provider's reading
   counts the calls a step generated as visible output; ICM also counted their inputs as new content. Status
   figures, the overflow trigger and capacity entry were too high by those inputs (a compress summary or a file
@@ -30,11 +31,16 @@ The system prompt, tool descriptions, schemas and configuration are unchanged.
   after the reading is unchanged.
 - **The overflow directive says what the applied queue recovered**: `~X tokens recovered`, or `no capacity
   recovered` when the queue grew the context or left it unchanged, where it printed a bare `~X` (and `~-X` for a
-  queue that added content). The figure is the capacity ICM credits, the relief the floor measured to size its
-  withholding, not the raw content change: on Anthropic-family and unknown routes removed reasoning earns no
-  credit (CP-ctx-084), so a queue whose only net removal was reasoning recovered none. Where Core normalized the
-  floor's commit, the figure is what the accepted queue recovered, whose sign can differ from the proposal's; where
-  that is unknown, no figure is stated.
+  queue that added content). The figure is the capacity ICM credits, not the raw content change: with a projection,
+  the projected request before less after the queue; without one, the removal guard's credited relief; where Core
+  normalized the floor's commit, the accepted queue's own credited change, whose sign can differ from the
+  proposal's. Removed reasoning earns no credit on Anthropic-family and unknown routes (CP-ctx-084), and a debit a
+  reading contradicts earns none on any route, so such a queue recovered none. Where the figure is unknown, none is
+  stated. The closed-phase action line after a completed reset no longer says the queue recovered capacity.
+- **The overflow floor no longer counts restored call inputs as queue relief.** The floor sizes its need on the
+  projection plus the call inputs the change above left out of it; when a queue removed the reading's own row, the
+  queue's after-figure started from the projection without them, so those inputs read as relief and withholding
+  could be skipped. It now starts from the same estimate.
 
 ## [3.1.0-trial.3] - trial build, not released
 

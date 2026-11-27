@@ -290,8 +290,9 @@ for (const valuer of ["token-quote", "ordinary"] as const)
                 const observation = recoveryObservation(seen, counter()!)
                 assert.equal(observation.delta.raw!.total, raw, "premise: the same raw valuation as the probe")
                 assert.equal(observation.relief, expected, policy ? "healthy: the relief excludes only the reasoning" : "GPT relief is the raw total")
-                // CP-ctx-094 C-4: the overflow directive reports the relief this floor spent, not the raw total.
-                assert.equal(commit.queueApplied?.totalDelta, observation.relief, "the applied queue's reported figure is the relief spent")
+                // CP-ctx-094 C-4: the overflow directive reports the guard's credited relief, here also the relief spent.
+                assert.equal(commit.queueApplied?.totalDelta, observation.credited, "the applied queue's reported figure is the credited relief")
+                assert.equal(observation.credited, observation.relief, "premise: no contradicted debit, so credited and spent agree")
                 const total = saved.reduce((sum, value) => sum + value, 0)
                 assert.ok(expected + total >= need, "resulting occupancy at or below the target")
                 t.diagnostic(JSON.stringify({ route, valuer, relief: observation.relief, raw, reasoning, need, saved }))
@@ -399,7 +400,7 @@ for (const [route, model, policy] of [["Anthropic", CLAUDE, true], ["GPT control
             assert.ok(raw > 0, `premise: the raw content change is a removal (${raw})`)
             assert.ok(raw < reasoning, `premise: without the reasoning the summary outweighs what it replaced (${raw} < ${reasoning})`)
             const reported = commit.queueApplied!.totalDelta
-            assert.equal(reported, observation.relief, "the reported figure is the relief this floor spent")
+            assert.equal(reported, observation.credited, "the reported figure is the guard's credited relief")
             const state = run.h.state()
             state.overflowQueueAppliedThisStep = commit.queueApplied
             const text = buildOverflowDirectiveText(state, run.h.config, "refuse")

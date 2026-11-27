@@ -56,8 +56,6 @@ interface OfferedBatch {
     census?: FloorSelectionCensus
     plan?: AppliedCallPlan
     queueApplied?: NonNullable<SessionState["overflowQueueAppliedThisStep"]>
-    /** CP-ctx-094 C-4: the offer's route credits no removed reasoning (CP-ctx-084), for a normalized receipt's figure. */
-    omitsReasoningCredit?: boolean
     appliedCount?: number
     evidence?: PreApplyEvidenceCapture
     queuePostTokens?: number | null
@@ -345,16 +343,12 @@ export function floorBatchWithholdingOnly(
     const byID = new Map(view.records.map((entry) => [entry.id, entry]))
     return batch.batch.records.every((record) => withholdingKind(record)) && retire.every((id) => withholdingKind(byID.get(id)))
 }
-/** CP-ctx-094 C-4: what an accepted correction's queue recovered, or null when that is unknown. The correction's
- *  queue-only figure is its management total (priced with the revision's new withholding disabled), a raw content
- *  change. Credit is never more than that raw change: it can only omit removed reasoning (CP-ctx-084). So a raw change
- *  of zero or less is a credited one of zero or less on every route, and on a route that credits reasoning the raw
- *  change is the credited one. A positive raw change on a route that omits reasoning credit is unknown. (The repriced
- *  removal guard covers the whole revision, withholding included, so it cannot stand in for the queue's share.) */
-export function acceptedQueueRecovered(delta: AccountingDelta | null, omitsReasoningCredit: boolean): number | null {
-    const total = delta?.management?.total
-    if (typeof total !== "number" || !Number.isFinite(total)) return null
-    return total <= 0 || !omitsReasoningCredit ? total : null
+/** CP-ctx-094 C-4: what an accepted correction's queue recovered, or null when that is unknown: the queue-only change
+ *  (priced with the revision's new withholding disabled) as its own removal guard credits it (`revalue`'s
+ *  `acceptedQueueCredited`). Not its management total, a raw content change, and not the installation's guard, which
+ *  covers the whole revision, withholding included. */
+export function acceptedQueueRecovered(credited: number | undefined): number | null {
+    return typeof credited === "number" && Number.isFinite(credited) ? credited : null
 }
 /** Core authors record batches. A zero-result attempt may settle its owned state directly. */
 export function createIcmV2Floor(options: Accounting & {
@@ -611,13 +605,17 @@ export function createIcmV2Floor(options: Accounting & {
                     throw new Error("ICM floor valuation emitted no counts-only relief under the reasoning-credit policy")
                 return initial?.raw?.total ?? initial?.total ?? 0
             }
-            // CP-ctx-094 C-4: what the queue recovered, as this floor measures it to size the withholding: the projected
-            // request before minus after the queue, or the counts-only credited relief. The directive reports this, not
-            // the raw content change, which counts removed reasoning the projection does not credit (CP-ctx-084).
-            const measured = !tier0 ? null : unknown ? countsOnlyRelief() :
+            const relief = !tier0 ? 0 : unknown ? countsOnlyRelief() :
                 // CP-ctx-094 C-1: from the same undiscounted figure the need was sized on; the after-figure has no discount.
+                data.figure !== undefined && afterFigure !== undefined ? data.figure + covered - afterFigure : 0
+            // CP-ctx-094 C-4: what the directive reports the queue recovered, as ICM credits it. With a projection, the
+            // projected request before less after the queue, on one basis: the relief the floor spends. Counts-only,
+            // the removal guard's own credited relief for the same pricing (`credited`), which the floor's inherited
+            // counts-only spend is not on routes that credit reasoning: that spends the raw total. Never the raw content
+            // change, which counts removals the guard does not credit (removed reasoning on Anthropic-family and
+            // unknown routes, CP-ctx-084; any debit a reading contradicts). Unknown where neither figure exists.
+            const recovered = !tier0 ? null : unknown ? scopes.get(recovery.kind)!.credited ?? null :
                 data.figure !== undefined && afterFigure !== undefined ? data.figure + covered - afterFigure : null
-            const relief = measured ?? 0
             const selectionNeed = Math.max(0, need - relief)
             const selected = selectCandidates(replacements.map((r) => r.candidate), selectionNeed, config.contextAwareness.overflowProtection)
             // v1's cap predicate over THIS branch's actual selector input/output. Unmet
@@ -645,8 +643,7 @@ export function createIcmV2Floor(options: Accounting & {
                 freshRetire: (batch.retire ?? []).filter((id) => !basis?.view.records.find((r) => r.id === id)?.retired),
                 ...(tier0 ? { products: { graph: finished!.graph, regions: finished!.regions }, plan, degraded: attempt?.degraded,
                     evidence, appliedCount, queuePostTokens: valued!.effects.removalGuard?.count ?? projected.contextAwareness.lastTokenCount,
-                    omitsReasoningCredit: omitsReasoningCredit(resolveRemovalRoute(local, view.messages)),
-                    ...((appliedCount ?? 0) > 0 ? { queueApplied: { opCount: appliedCount!, totalDelta: measured,
+                    ...((appliedCount ?? 0) > 0 ? { queueApplied: { opCount: appliedCount!, totalDelta: recovered,
                         guardedRemoval: !!valued!.effects.removalGuard?.withheldCredit, completedReset: false } } : {}) } : {}) }
         }
         // No evidence awaits follow this validation before returning the proposal.
@@ -870,7 +867,7 @@ export function createIcmV2Floor(options: Accounting & {
                 // recovered (`acceptedQueueRecovered`), which can differ in sign from the proposal's. Never the whole
                 // revision's figure, which counts withholding too. Where it is unknown, the directive states no figure.
                 if (batch.queueApplied) batch.queueApplied = { ...batch.queueApplied, completedReset: completesReset,
-                    ...(actual ? { totalDelta: acceptedQueueRecovered(decodeAccountingDelta(actual.delta), batch.omitsReasoningCredit !== false) } : {}) }
+                    ...(actual ? { totalDelta: acceptedQueueRecovered(actual.effects.acceptedQueueCredited) } : {}) }
                 markPersistPending(live, "overflow-queue-apply")
             }
             live.overflowEventThisStep = true

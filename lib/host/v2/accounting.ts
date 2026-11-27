@@ -450,14 +450,17 @@ export function createIcmV2Accounting(options: {
             guard.degraded ||= priced.guard.degraded
             inputPrices.set(key, { ...cached, values: afterInputs })
             const delta = cut.revision === undefined ? { ...priced.delta, pre: Math.min(0, priced.delta.pre), post: priced.delta.total - Math.min(0, priced.delta.pre) } : priced.delta
-            return { delta, management: original.management && { ...original.management, total: (managementAfter === after ? priced : price(managementAfter)).delta.raw.total },
+            const managed = original.management ? (managementAfter === after ? priced : price(managementAfter)) : undefined
+            // CP-ctx-094 C-4, in memory only: the queue-only change as its own removal guard credits it.
+            const managementCredited = managed && (cut.revision === undefined ? Math.min(0, managed.guard.preDelta) : managed.guard.preDelta) + managed.guard.postDelta
+            return { delta, management: original.management && { ...original.management, total: managed!.delta.raw.total }, managementCredited,
                 scope: { ...cut, pre: delta.pre, post: delta.post, removal: priced.removal,
                 beforePost: priced.before.post, restoration: delta.restoration } }
         })
         check(current)
         return { delta: { ...values[0].delta, counter: counter.kind, body: body ?? undefined, management: values[0].management,
             inputTransitions: original.inputTransitions, scopes: values.map((value) => value.scope), ...(degraded.length ? { degraded } : {}) },
-            inputPrices, before, beforeBasis: pair[0], rendered: rendered[1], guard }
+            inputPrices, before, beforeBasis: pair[0], rendered: rendered[1], guard, managementCredited: values[0].managementCredited }
     }
     const reprice = async (slot: RecordsSession, prep: Preparation, shown: CountingView, counter: OverflowTokenCounter, current?: () => boolean) => {
         const reading = prep.facts.reading, facts = slot.accounting!
@@ -1064,7 +1067,9 @@ export function createIcmV2Accounting(options: {
                 primary ??= delta
                 if (cut) scopes.push({ ...cut, pre: delta.pre, post: delta.post, removal, beforePost: before.post, restoration: delta.restoration })
                 if (cut === pricingCuts[0]) {
-                    const observation = { view: afterView, restoration: restore, delta: { ...delta, counter: counter.kind }, relief: priced.relief }
+                    // CP-ctx-094 C-4: the guard's credited relief, on every route, as the B1 after-figure below admits it.
+                    const credited = (cut?.revision === undefined ? Math.min(0, guard.preDelta) : guard.preDelta) + guard.postDelta
+                    const observation = { view: afterView, restoration: restore, delta: { ...delta, counter: counter.kind }, relief: priced.relief, credited }
                     let figure: number | undefined
                     if (floor && frame?.counter?.kind === counter.kind && beforeView.anchorIndex >= 0 && afterView.anchorIndex < 0) {
                         // The change removes the reading's anchor. The kernel would count the after-view whole (anchor-
@@ -1078,8 +1083,9 @@ export function createIcmV2Accounting(options: {
                         // the floor offers withholding alone with the queue retained.
                         if (typeof frame.figure !== "number" || !Number.isFinite(frame.figure) || frame.degradation)
                             throw new FloorValuationDeferred("ICM floor after-figure has no counted before figure on the reading's basis; the queue is retained")
-                        const admittedPre = cut?.revision === undefined ? Math.min(0, guard.preDelta) : guard.preDelta
-                        figure = frame.figure - (admittedPre + guard.postDelta)
+                        // CP-ctx-094 C-1: the floor sizes on the restored estimate (the figure plus what C-1 left out of
+                        // it), so the after-figure starts there too; otherwise the add-back itself would read as relief.
+                        figure = frame.figure + (frame.projection?.anchorInputCovered ?? 0) - credited
                     } else if (floor && frame?.counter?.kind === counter.kind) {
                         const afterPartition = applicationPartition(afterView.messages, cut)
                         // Projection owns AFTER coverage; the writer's R72 closure above stays on its BEFORE cut.
@@ -1340,6 +1346,9 @@ export function createIcmV2Accounting(options: {
                     preAnchorDelta: raw.pre, postAnchorDelta: raw.post, credit: Math.max(0, deltas[0].management?.total ?? 0),
                     removalGuard: installed?.adjustment, perIntentBefore, perIntentSummaryAfter, perIntentSiblingDelta: new Map(),
                     acceptedStatsEpoch: state.stats.counterEpoch,
+                    // CP-ctx-094 C-4: what the accepted queue alone recovered, as its own guard credits it (the
+                    // installation's guard above covers the whole revision, withholding included).
+                    ...(typeof primary.managementCredited === "number" ? { acceptedQueueCredited: primary.managementCredited } : {}),
                     acceptedInstallation: installed,
                     acceptedProducts: { outputAuthority: rendered.afterState.outputAuthority, manage: rendered.afterState.manage,
                         accumulationAnchor: accumulationAnchor ?? undefined } } }

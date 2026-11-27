@@ -817,8 +817,10 @@ export function buildOverflowDirectiveText(
     const recoverAction = toolsLicensed
         ? "• Recover capacity if possible with extract-distill, compress, or prune; non-withholdable content may require starting a new session or avoiding more context."
         : stored
-          ? "• The applied queue had already recovered capacity and the management phase had closed; if recovering more would serve, enter management as your mode and configuration provide."
-          : "• The applied queue already recovered capacity; no management phase is open, so recovering more would need a new one — do so as your mode and configuration provide."
+          // CP-ctx-094 C-4: a completed reset closes the phase on its resulting occupancy, not on a gain, so these
+          // lines no longer say the queue recovered capacity; the queue line above says what it recovered.
+          ? "• The management phase had closed; if recovering capacity would serve, enter management as your mode and configuration provide."
+          : "• No management phase is open, so recovering capacity would need a new one — do so as your mode and configuration provide."
     const actionLines = hasWithheld
         ? `• To bring one back: a file read or search returns the same output when re-run; a state-changing command must not be re-run — read its saved output from session storage instead. A large output may not fit until you recover capacity — how much to recover is your judgment.
 • Or keep working without it.`

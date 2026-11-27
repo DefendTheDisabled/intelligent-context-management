@@ -88,6 +88,10 @@ export interface ApplicationCountingObservation {
      * Where the removal-credit policy holds it is the guard's own credited relief (`preDelta + postDelta`);
      * elsewhere the raw total. A zero or negative value keeps its sign. */
     readonly relief?: number
+    /** CP-ctx-094 C-4, in memory only: the removal guard's own credited relief for the same cut on every route
+     *  (`preDelta + postDelta`, no positive pre-reading debit against an unbound reading). It is what the overflow
+     *  directive reports a counts-only floor's queue recovered; a zero or negative value keeps its sign. */
+    readonly credited?: number
 }
 export type ValueIcmApplication = (
     input: RecordApplicationValuation,

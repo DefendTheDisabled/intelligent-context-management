@@ -1498,7 +1498,8 @@ Plan the renewed context, stage its operations, and review the combined result b
         const closed = buildOverflowDirectiveText(state, cfg, "refuse")!
         assert.ok(
             closed.includes(
-                "• The applied queue had already recovered capacity and the management phase had closed; if recovering more would serve, enter management as your mode and configuration provide.",
+                // CP-ctx-094 C-4: the closed-phase line no longer claims the queue recovered capacity.
+                "• The management phase had closed; if recovering capacity would serve, enter management as your mode and configuration provide.",
             ),
         )
         assert.ok(

@@ -1197,7 +1197,8 @@ export interface SessionState {
         opCount: number
         /** The capacity the applied queue recovered, as ICM credits it (positive = recovered; zero or negative = none,
          *  the queue grew the context or left it unchanged); `null` when unknown (CP-ctx-094 C-4). Not the raw content
-         *  change: removed reasoning earns no credit on Anthropic-family and unknown routes (CP-ctx-084). */
+         *  change: removed reasoning earns no credit on Anthropic-family and unknown routes (CP-ctx-084), and a debit a
+         *  reading contradicts earns none on any route. */
         totalDelta: number | null
         guardedRemoval?: boolean
         /**
@@ -2793,6 +2794,8 @@ export interface AppliedEffectsRecord extends StagedApplicationEffects {
             keys: SessionState["overflowWithheldRegionKeys"]; regions: SessionState["overflowWithheldRegions"] }
     }
     readonly acceptedStatsEpoch?: string
+    /** CP-ctx-094 C-4, in memory only: an accepted correction's queue-only change as its own removal guard credits it. */
+    readonly acceptedQueueCredited?: number
     readonly acceptedInstallation?: import("../host/v2/accounting-contract").AccountingInstallation
     readonly perIntentBefore?: ReadonlyMap<number, number>
     readonly removalAccounting?: import("../accounting/removal-guard").ScopedRemovalAccounting

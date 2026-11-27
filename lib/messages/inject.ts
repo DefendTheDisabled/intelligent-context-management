@@ -113,21 +113,22 @@ export const formatContextFigure = (state: SessionState, config: PluginConfig): 
 }
 
 /**
- * CP-ctx-094 C-2 — A STORED FIGURE COMPOSED WHILE A QUEUE IS STAGED SAYS SO (SAMS context-management:3117).
+ * CP-ctx-094 C-2 — WHILE A STAGED QUEUE STANDS, A STORED STATUS CARRIES NO BARE FIGURE (SAMS context-management:3117).
  *
- * Under stored delivery a preparation's status is first read at the NEXT model call (context-management:1964). When
- * a queue is staged at that preparation and the response it prepares runs execute-management, the agent first reads
- * that figure after its application, as though it described the context the application left; it describes the
- * request before it (3.0.2's field check: 36 of 260 comparable applications, median 169.9K high). The label states
- * the estimate's age, the fact the agent lacks: it was taken before the staged queue applies. That is true whether or
- * not the queue is ever applied, so no later event can falsify a row already stored, and it does not read as the
- * application having failed; the current figure stays one `icm-cmd context-status` or the next status line away.
- * Only the label changes: the figure, its formatter, cadence and carrier are unchanged. The test is the queue still
+ * Under stored delivery a preparation's status is first read at the NEXT model call (context-management:1964), after
+ * the response it prepared. When a queue is staged at that preparation and that response runs execute-management, the
+ * figure arrives after the execute result and reads as what the application left, though it describes the request
+ * before it (3.0.2's field check: 36 of 260 comparable applications, median 169.9K high). While a queue stands, the
+ * agent's staging results carry its current figure and the queue's planned total (`buildQueuedProjectionLines`), and
+ * the execute result its measured change; the next stored status after an application is current. So a composition
+ * stored while a staged queue stands omits a bare figure. A status carrying a threshold sentence keeps it, labelled
+ * with the estimate's age (`context before staged queue applies`): the band crossing is recorded once, at
+ * composition, and said nowhere else. Cadence, formatter and carrier are unchanged. The test is the queue still
  * standing when this composition stores its notice, after its own phase close (which can discard the queue); each
  * composition decides for itself (a floor's `:floor` suffix is composed after the floor's queue-first application,
- * and a queue the floor retained still stands). A request-only tail is composed for each request and keeps the
- * plain label; a draft composed for it that a retry stores is labelled where the request driver captures it
- * (`labelStagedQueueStatusLines`).
+ * and a queue the floor retained still stands). A request-only tail is composed for each request and is unchanged; a
+ * draft composed for it that a retry stores takes the same stored form where the request driver captures it
+ * (`stagedQueueStoredForm`).
  */
 export const CONTEXT_STATUS_LABEL = "ICM · [context: "
 export const STAGED_QUEUE_STATUS_LABEL = "ICM · [context before staged queue applies: "
@@ -135,9 +136,11 @@ export const labelStagedQueueStatus = (status: string): string =>
     status.startsWith(CONTEXT_STATUS_LABEL)
         ? STAGED_QUEUE_STATUS_LABEL + status.slice(CONTEXT_STATUS_LABEL.length)
         : status
-/** The same label on every status line of a composed notice text (one line per notice part). */
-export const labelStagedQueueStatusLines = (text: string): string =>
-    text.split("\n").map(labelStagedQueueStatus).join("\n")
+/** A composed notice text's stored form while a staged queue stands (one line per notice part): the bare figure
+ *  `bare` (`formatContextFigure`'s output) is dropped, a status line carrying a threshold sentence is labelled, and
+ *  every other line is unchanged. */
+export const stagedQueueStoredForm = (text: string, bare: string): string =>
+    text.split("\n").filter((line) => !bare || line !== bare).map(labelStagedQueueStatus).join("\n")
 
 // Build context status string. Uses displayPct (display ceiling: limit.input || contextLimit)
 // for model-facing text, but thresholdPct (usableCapacity) for threshold comparisons.
@@ -1367,8 +1370,10 @@ export const insertManagementContext = (
     // ride U1. Exactly one figure per carrier (§3.4), by construction rather than by assertion.
     const carrierTakesFigure = state.contextAwareness.managementPhaseActive
     let carrierFigure: string | null = null
-    // CP-ctx-094 C-2: the status this preparation built, labelled below if a queue still stands when it is stored.
+    // CP-ctx-094 C-2: the status this preparation built, and whether it is the bare figure (no threshold sentence);
+    // if a queue still stands when it is stored, a bare figure is omitted and any other status is labelled below.
     let statusText: string | null = null
+    let statusBare = false
     if (statusInjectThisStep) {
         // Only records that a notice was SHOWN are deferred until H2 returns stored/existing.
         // The ordinary path retains its original single call and latch timing byte for byte.
@@ -1383,6 +1388,7 @@ export const insertManagementContext = (
             managementThresholdHeld,
         )
         statusText = contextStatus || null
+        statusBare = !!contextStatus && contextStatus === formatContextFigure(statusState, config)
         if (storedDelivery) {
             for (const key of ["advisoryShown", "managementPhaseShown", "criticalShown"] as const) {
                 if (statusState.contextAwareness[key] !== ca[key]) {
@@ -1887,15 +1893,21 @@ export const insertManagementContext = (
     // list of selected notice types: reset disclosure and accounting qualifiers added by other
     // streams flow through exactly the same U1/U2 order without special cases.
     if (storedDelivery) {
-        // CP-ctx-094 C-2: a figure stored while a staged queue still stands (after this composition's own phase
-        // close, which can discard it) says it does not include that queue (`labelStagedQueueStatus`). A draft
-        // composed for request-only delivery that a retry then stores is labelled where it is captured
-        // (`host/v2/request-driver.ts`).
+        // CP-ctx-094 C-2: while a staged queue still stands (after this composition's own phase close, which can
+        // discard it), a bare figure is omitted and a status carrying a threshold sentence is labelled with its age
+        // (`labelStagedQueueStatus`). A draft composed for request-only delivery that a retry then stores takes the
+        // same form where it is captured (`host/v2/request-driver.ts`, `stagedQueueStoredForm`).
         if (statusText && state.stagedOps.length > 0) {
-            const labelled = labelStagedQueueStatus(statusText)
+            const replacement = statusBare ? null : labelStagedQueueStatus(statusText)
             for (const parts of [u1Parts, u2Parts]) {
                 const at = parts.indexOf(statusText)
-                if (at >= 0) parts[at] = labelled
+                if (at < 0) continue
+                if (replacement === null) parts.splice(at, 1)
+                else parts[at] = replacement
+            }
+            if (replacement === null) {
+                logger.debug("Context status omitted while a staged queue stands", { status: statusText, staged: state.stagedOps.length })
+                if (u1Parts.length === 0 && u2Parts.length === 0) return
             }
         }
         return composeStoredNotice(state, u1Parts, u2Parts, shown)
