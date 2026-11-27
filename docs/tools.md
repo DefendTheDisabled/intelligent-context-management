@@ -39,7 +39,10 @@ built.
   used.
 - **`execute-management`** prepares the staged queue and commits the result as one batch; preparation
   can exclude some staged operations from the batch. If preparation or commit is refused, no edits
-  apply, and a later failure to report the result does not undo an accepted batch. Its optional `continuity` argument carries
+  apply, and a later failure to report the result does not undo an accepted batch. It applies only in a
+  response of its own: in a response that also calls `compress`, `prune` or `extract-distill`, it applies
+  nothing and leaves the queue as those calls staged it, for an `execute-management` in a later response.
+  Its optional `continuity` argument carries
   corrections or understanding the retained context does not state; its optional
   `refreshInstructions` argument lets the agent consolidate instruction updates that arrived during
   the session.
