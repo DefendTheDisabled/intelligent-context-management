@@ -338,7 +338,7 @@ describe("CP-ctx-094 C-1 — the projection leaves the reading row's call input 
         } finally { await h.close() }
     })
 
-    for (const preReading of [true, false]) it(`B1 WITHHOLDING ONLY (no queue): ${preReading ? "a large output before the reading would meet the discounted need but spends the output the discount relied on; the later output is withheld too and the request fits" : "CONTROL, only an output after the reading to withhold: the request fits"}`, async () => {
+    for (const preReading of [true, false]) it(`B1 WITHHOLDING ONLY (no queue): ${preReading ? "a large output before the reading would meet the discounted need but spends the output the discount relied on; the later output is withheld too and the request fits" : "CONTROL, no planted large output before the reading (the seed's two small reads remain candidates): the request fits"}`, async () => {
         const h = await createA3Fixture({ carrier: "refuse", mode: "compact", model: GPT })
         try {
             h.window(250_000)
@@ -363,9 +363,11 @@ describe("CP-ctx-094 C-1 — the projection leaves the reading row's call input 
             assert.equal((await h.floor(before)).floor.accepted, "commit")
             const after = await h.prepare("msg_floor", 0)
             const sent = JSON.stringify(after.request.messages)
+            const anchoredCounter = h.services.accounting.getFrame(h.sid)!.counter.kind
             // The accepted bytes, counted whole by the same local counter (no reading).
             const whole = await h.prepare("msg_floor", 0, { reading: null, promote: false })
             assert.equal(JSON.stringify(whole.request.messages), sent, "the whole count sees the same message bytes")
+            assert.equal(h.services.accounting.getFrame(h.sid)!.counter.kind, anchoredCounter, "the same local counter")
             assert.ok(whole.projection.figure <= limit, `accepted request ${whole.projection.figure} against the input limit ${limit}`)
             const laterKept = after.request.messages.flatMap((m: any) => m.content)
                 .some((p: any) => p.type === "tool-result" && p.id === "call_later_read" && JSON.stringify(p.result).includes("line 799 records"))
