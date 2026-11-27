@@ -67,7 +67,17 @@ const canonical = (text: string, ids: ReadonlySet<string>, seen = new Map<string
         if (!seen.has(uuid)) seen.set(uuid, `\u0000${seen.size}\u0000`)
         return seen.get(uuid)!
     })
-const runIds = async (h: Fixture) => minted((await h.context.view(h.sid, { presented: false })).records)
+/** Review r5: one mapping per arm over its prepared request and then its committed records, so an ID in the request
+ * can only take the label of the record it names (a carrier message ID borrowing another record's UUID differs). */
+const bound = (request: string, records: string, ids: ReadonlySet<string>) => {
+    const seen = new Map<string, string>()
+    return { request: canonical(request, ids, seen), records: canonical(records, ids, seen) }
+}
+const arm = async (h: Fixture, request: unknown) => {
+    const view = await h.context.view(h.sid, { presented: false, bodies: true })
+    const ids = minted(view.records)
+    return { ids, ...bound(JSON.stringify(request), JSON.stringify(view.records), ids) }
+}
 /** The first difference between two serialized requests, with a short window, so a failure stays readable. */
 const firstDifference = (a: string, b: string) => {
     let at = 0
@@ -152,8 +162,8 @@ test("CP-096: execute's installation keeps the records proved; the next preparat
 
 test("CP-096 calibration: without the advance the same preparation derives in full, takes the same selection and sends the same bytes", async () => {
     const on = await applied()
-    let onRequest: string, onTaken: Taken[], onIds: Set<string>
-    try { onRequest = JSON.stringify(on.step.request); onTaken = on.seen.selected; onIds = await runIds(on.h) } finally { await on.h.close() }
+    let onArm: Awaited<ReturnType<typeof arm>>, onTaken: Taken[]
+    try { onArm = await arm(on.h, on.step.request); onTaken = on.seen.selected } finally { await on.h.close() }
     setOwnApplicationAdvanceForTests(false)
     let off: Awaited<ReturnType<typeof applied>>
     try { off = await applied() } finally { setOwnApplicationAdvanceForTests(true) }
@@ -163,9 +173,11 @@ test("CP-096 calibration: without the advance the same preparation derives in fu
         assert.ok(off.seen.history > 0)
         assert.ok(onTaken.length > 0, "the post-execute preparation's consumer took a selection")
         assert.deepEqual(onTaken, off.seen.selected, "the selection the consumer took, with and without the advance")
-        assert.ok(onIds.size > 0, "calibration: the run minted record IDs")
-        assert.equal(firstDifference(canonical(JSON.stringify(off.step.request), await runIds(off.h)), canonical(onRequest, onIds)), undefined,
-            "byte-identical prepared request (only each run's minted UUIDs relabelled)")
+        assert.ok(onArm.ids.size > 0, "calibration: the run minted record IDs")
+        const offArm = await arm(off.h, off.step.request)
+        assert.equal(firstDifference(offArm.request, onArm.request), undefined,
+            "byte-identical prepared request (only each run's minted UUIDs relabelled, bound to its records)")
+        assert.equal(offArm.records, onArm.records, "the same committed records, every field, under the same mapping")
     } finally { await off.h.close() }
 })
 
@@ -530,6 +542,12 @@ test("CP-096 instrument: the comparison relabels this run's minted IDs consisten
     for (const label of ["uuid0", "\u00000\u0000"])
         assert.notEqual(canonical(request(a, g(a)), set(a)), canonical(request(b, g(label)), set(b)), `a literal spelled ${JSON.stringify(label)} is not a relabelled ID`)
     assert.ok(!JSON.stringify({ text: "\u00000\u0000" }).includes("\u0000"), "calibration: JSON.stringify never emits a raw NUL")
+    // Review r5: a request ID must take the label of the record it names, not of any minted record.
+    const recs = (carrier: string, applied: string) => JSON.stringify([{ id: g(carrier) }, { id: `icm_applied_${applied}` }])
+    const req = (uuid: string) => JSON.stringify({ messages: [{ id: `ctx_${g(uuid)}` }] })
+    assert.deepEqual(bound(req(a), recs(a, b), set(a, b)), bound(req(c), recs(c, d), set(c, d)), "a carrier ID bound to its own record compares equal")
+    assert.notDeepEqual(bound(req(a), recs(a, b), set(a, b)), bound(req(d), recs(c, d), set(c, d)), "a carrier ID using an applied-call record's UUID differs")
+    assert.equal(canonical(req(a), set(a, b)), canonical(req(d), set(c, d)), "calibration: a request-only mapping cannot tell them apart")
 })
 
 test("CP-096: the operator's sweep is declined (its installer is not the explicit one), and the next preparation derives in full", async () => {
