@@ -99,9 +99,9 @@ tools (acf-opencode Core `07c901eb81` or later). `icm-cmd version` reports 3.1.0
   queue, the next preparation keeps ICM's selection of what to show current from the records the application wrote,
   instead of re-deriving it from the whole history, when the application only added records on rows no earlier record
   covers; otherwise (a replaced or retired record, a block removal, a shared row, an operator sweep, Core normalizing
-  the commit) it rebuilds as before. On the test session the post-execute step fell from about 156 ms to about 47 ms
-  (median), within acf-opencode's 50 ms wait in 12 of 20 preparations, so a request less often goes out without ICM's
-  step. The request it prepares is the same; nothing an agent reads changes.
+  the commit) it rebuilds as before. On a 3,000-pair test session with ten 60-row compressions, the post-execute step
+  fell from about 91 ms to about 22 ms (median), within acf-opencode's 50 ms wait in all 20 preparations instead of
+  none, so a request less often goes out without ICM's step. The request it prepares is the same; nothing an agent reads changes.
 
 ### For maintainers
 
