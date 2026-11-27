@@ -8,12 +8,16 @@ development session.
 
 ---
 
-## [Unreleased] - next model-visible cut: result accuracy (branch `agent/icm3-cut2-accuracy`)
+## [3.1.0-trial.4] - trial build, not released
 
-Three changes that make what an agent is told after a management call true to what happened. The direct
-agent-facing changes are in call results only; the system prompt, tool descriptions, schemas and notices are
-unchanged. Beside that, an extract-distill call whose targets all failed no longer sets `lastManagementTimestamp`
-(C7), and C3 adds a debug-log line.
+Cut 2, built for our own use: what an agent is told after a management call, and the figures it reads after an
+application, are made true to what happened, and the preparation after an execute is faster. It is 3.1.0-trial.3 with
+five changes (CP-ctx-087 C7 with CP-ctx-092, CP-ctx-093, CP-ctx-094, CP-ctx-095, CP-ctx-096). The direct agent-facing
+changes are in call results and in the overflow directive's queue figure; the system prompt, tool descriptions, schemas,
+configuration and the other notices are unchanged from 3.1.0-trial.3. It requires the Core build that labels errored
+tools (acf-opencode Core `07c901eb81` or later). `icm-cmd version` reports 3.1.0-trial.4.
+
+### Result accuracy (CP-ctx-087 C7, CP-ctx-092)
 
 - **Extract-distill fails as an error when no target stages**, as prune and compress do; the diagnostic text is
   unchanged, and the message keeps its `<icm-id>` under the Core build this release requires (errored-tool labels,
@@ -36,10 +40,19 @@ unchanged. Beside that, an extract-distill call whose targets all failed no long
   that ran after the queue commit now run before it, so "staged nothing" holds at every site. With debug logging
   on, the log records which step failed (`Compress refused - range resolution fault`, `site`) (CP-ctx-092).
 
-## [Unreleased] - next model-visible cut: figures after an application (branch `agent/icm3-cut2-status`)
+### Staging and execution in separate responses (CP-ctx-093)
 
-Changes to the context figures and text an agent reads right after a management application (CP-ctx-094).
-The system prompt, tool descriptions, schemas and configuration are unchanged.
+- **`execute-management` waits for a later response.** An `execute-management` call in a response that also calls
+  `compress`, `prune` or `extract-distill` now fails without applying anything, changing the queue or closing the
+  phase: `execute-management did not apply or change your queue: this response also requested staging. Check the
+  staging results and restage only missing operations you still want. Review the queue before calling
+  execute-management in a later response.` The staging calls run under their own rules, so what they staged stays
+  queued for an `execute-management` in a later response. Before, the execute could run before a sibling had staged,
+  applying a partial plan or closing the phase on an empty queue. Where ICM cannot read the response, or the
+  management state changes while it checks, the call likewise applies nothing and says so. A response that calls only
+  `execute-management` behaves as before, and overflow protection can still apply a queue on its own.
+
+### Figures after an application (CP-ctx-094)
 
 - **The projection no longer counts the latest measured step's tool-call inputs twice.** The provider's reading
   counts the calls a step generated as visible output; ICM also counted their inputs as new content. Status
@@ -68,6 +81,31 @@ The system prompt, tool descriptions, schemas and configuration are unchanged.
   queue's after-figure started from the projection without them, so those inputs read as relief and withholding
   could be skipped. It now starts from the same estimate.
 
+### Block references (CP-ctx-095) and hidden windows
+
+- **A malformed block carry marker is refused.** In a compress summary a line-final `(b07)`, `(b0)` or a number too
+  large to be a block ID is now refused before staging: ``Compress failed: `content.summary` contains a malformed block
+  carry marker: `(b07)`. To carry a block, use its exact ref in parentheses, for example `(b3)`. This call staged
+  nothing and did not change your queue.`` Before, `(b07)` carried `b7` and the others were refused later as unknown or
+  ignored. `(b7)` carries as before, and a mention that is not line-final still does not carry. Range endpoints keep
+  their tolerance of case and spaces; an out-of-range numeric endpoint now takes the invalid-endpoint refusal instead of
+  naming a rounded ID.
+- **No console windows on Windows.** ICM starts its child processes hidden, so none can open a window that takes the
+  keyboard focus.
+
+### Faster preparation after an execute (CP-ctx-096)
+
+- **The next request after an execute skips the full-history rebuild.** After ICM's own `execute-management` applies a
+  queue, the next preparation keeps ICM's selection of what to show current from the records the application wrote,
+  instead of re-deriving it from the whole history, when the application only added records on rows no earlier record
+  covers; otherwise (a replaced or retired record, a block removal, a shared row, an operator sweep, Core normalizing
+  the commit) it rebuilds as before. On the test session the post-execute step fell from about 156 ms to about 47 ms
+  (median), within acf-opencode's 50 ms wait in 12 of 20 preparations, so a request less often goes out without ICM's
+  step. The request it prepares is the same; nothing an agent reads changes.
+
+### For maintainers
+
+- The C0 contract is re-pinned to Core `c9bb925cd7` (CP-ctx-095's branch); the A1 fixture changes only its C0 source note.
 ## [3.1.0-trial.3] - trial build, not released
 
 The candidate for testing CP-ctx-090's display with its own prompts steering it, built for our own use. It rewords
@@ -140,9 +178,13 @@ or rule still wins. `icm-cmd version` reports 3.1.0-trial.2.
   calls are rewritten once, from the first such call on, when the reconciler's background plan lands: in a settled
   session, usually at its second request after the restart, sometimes later. What that costs in cache and kept
   reasoning varies by provider and route, and is not measured.
-- **Recovery is forward.** Packets before this one cannot read a result record this one writes, even a retired
-  one. To recover from a problem with the new form, set `tools.settings.appliedCallPlaceholders: false` on this
-  packet and stay on it. Run an older packet only for fresh sessions or sessions that never held such a record.
+- **Recovery is forward.** To recover from a problem with the new form, set
+  `tools.settings.appliedCallPlaceholders: false` under this packet or a later one that reads the pair; each
+  session's stored pairs show again at its next request, inside the restart's own rewrite. A packet before this one
+  cannot read the pair: in a session that still holds live pairs, every deliberate management commit is refused,
+  nothing applied and the queue kept, until a packet that reads the pair returns; requests, the display as recorded
+  and the overflow floor keep working. With feature-off landed first (one request per session under a packet that
+  reads the pair), an older packet works normally in that session. (Corrected in 3.1.0-trial.4; CP-ctx-090 D10.)
 
 ## [3.1.0-trial.1] - trial build, not released
 
