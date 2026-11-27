@@ -1,5 +1,6 @@
 import type { Context } from "@opencode-v2/plugin"
 import type { Session } from "@opencode/schema/session"
+import type { SessionMessage } from "@opencode/schema/session-message"
 import type { PluginConfig } from "../../config"
 import { hostToolPermissions } from "../../config"
 import type { Logger } from "../../logger"
@@ -213,8 +214,9 @@ export async function activateIcmV2Services(
                 message: "This OpenCode build cannot keep ICM receipts in chat, so they appear as toasts and dialogs. Update OpenCode to keep them in chat.",
             }), 7000)
         }
+        const { context: ownerContext } = assembly.owner
         const native = createIcmV2CommandServices({
-            context: assembly.owner.context,
+            context: ownerContext,
             getSlot: (id) => assembly!.owner.sessions.get(id),
             config,
             logger,
@@ -246,24 +248,29 @@ export async function activateIcmV2Services(
             ...services.toolBridge,
             refreshInstructions,
         }
+        const staging = {
+            prune: { effect: config.tools.prune.permission, tool: createPruneTool(toolContext) },
+            "extract-distill": { effect: config.tools.distill.permission, tool: createDistillTool(toolContext) },
+            compress: { effect: config.tools.compress.permission, tool: createCompressTool(toolContext) },
+        }
+        const readStagingSibling = async (id: string, messageID: string, callID: string | undefined) => {
+            if (!callID) return undefined
+            const rows = await ownerContext.bodies(id as Session.ID, [messageID as SessionMessage.ID], { presented: false })
+            const row = rows[0]
+            if (rows.length !== 1 || row?.type !== "assistant" || row.id !== messageID) return undefined
+            if (!row.content.some((part) => part.type === "tool" && part.executed !== true &&
+                part.name === "execute-management" && part.id === callID)) return undefined
+            // Core persists names before admitting the response's local calls. A sibling may
+            // still be streaming or may have failed; admission must not depend on that race.
+            return row.content.some((part) => part.type === "tool" && part.executed !== true && Object.hasOwn(staging, part.name))
+        }
         tools = await registerManagementTools(
             ctx,
             {
-                prune: {
-                    effect: config.tools.prune.permission,
-                    tool: createPruneTool(toolContext),
-                },
-                "extract-distill": {
-                    effect: config.tools.distill.permission,
-                    tool: createDistillTool(toolContext),
-                },
-                compress: {
-                    effect: config.tools.compress.permission,
-                    tool: createCompressTool(toolContext),
-                },
+                ...staging,
                 "execute-management": {
                     effect: hostToolPermissions(config.tools)["execute-management"] ?? "deny",
-                    tool: createExecuteTool(toolContext),
+                    tool: createExecuteTool(toolContext, readStagingSibling),
                 },
             },
             () => !activation.closed,
