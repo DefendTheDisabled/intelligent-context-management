@@ -7,6 +7,7 @@ import { test } from "node:test"
 import { loadA3V1, hostSource, A3_V1_PIN } from "./host-v2-a3-v1"
 import { createA3Fixture, initialInputs, v1Input, phaseTrace } from "./host-v2-a3-phaseb-fixture"
 import { v1PhaseOracle, v1OracleSkip } from "./v1-phase-oracle"
+import { afterCp091Notice } from "./cp091-prompt-fences"
 
 // REQUIRED, no skip or local fallback: the configured pinned oracle (tests/v1-phase-oracle.ts), proved untouched
 // by loadA3V1's own git diff - never the canonical path, which has moved past the pin.
@@ -19,6 +20,10 @@ function semantic(text: string) {
     return text.replace(/<context-topology>[\s\S]*?<\/context-topology>/g, "<context-topology>R70 quantities</context-topology>")
         .replace(/ICM · \[context:[^\n]*/g, "ICM · [context: R70 actual-byte figure]")
 }
+
+/** CP-ctx-091 C7's exact forward map on the pinned-v1 side (v1 never carries it); counts prove both directives mapped. */
+const cp091 = { checkpoint: 0, entry: 0 }
+const forward = (text: string) => { const r = afterCp091Notice(text); cp091.checkpoint += r.checkpoint; cp091.entry += r.entry; return r.text }
 
 function expectedState(oracle: Awaited<ReturnType<typeof loadA3V1>>) {
     const state = oracle.factory.createSessionState()
@@ -88,8 +93,8 @@ test("A3 real M2a differential: all modes/carriers, genuine usage growth/checkpo
                         await oracle.prepared(expected, id)
                         assert.deepEqual(phaseTrace(h.state()), phaseTrace(expected), `${mode}/${carrier}/${index}`)
                         assert.deepEqual(h.writes.map(({ key, text }) => ({ key, text: semantic(text) })),
-                            expectedWrites.map(({ key, text }) => ({ key, text: semantic(text) })), "real stored producer cadence/content")
-                        assert.deepEqual(actual.tail.map(semantic), v1.tail.map(semantic), "real allow producer semantic bytes")
+                            expectedWrites.map(({ key, text }) => ({ key, text: semantic(forward(text)) })), "real stored producer cadence/content (CP-ctx-091 C7 applied)")
+                        assert.deepEqual(actual.tail.map(semantic), v1.tail.map((text: string) => semantic(forward(text))), "real allow producer semantic bytes (CP-ctx-091 C7 applied)")
                         quantitative.push({ mode, carrier, row: id, actual: actual.projection.figure,
                             v1: v1.projection?.projected, actualTopology: actual.tail.some((text) => text.includes("context-topology")) })
                         const before = phaseTrace(h.state()), writes = [...h.writes]
@@ -114,6 +119,7 @@ test("A3 real M2a differential: all modes/carriers, genuine usage growth/checkpo
     assert.equal(compared, 54)
     assert.equal(attempts, 108)
     assert.equal(oracle.comparisons(), 54, "no missing/zero-comparison oracle rows")
+    assert.ok(cp091.checkpoint > 0 && cp091.entry > 0, `CP-ctx-091 C7 map exercised on both directives: ${JSON.stringify(cp091)}`)
     t.diagnostic(JSON.stringify({ pin: A3_V1_PIN, policyRows: compared, attempts, quantitative,
         allowance: "R70 status/topology numeric bytes excluded; exact phase/counter/lifetime/key and non-quantitative notice text compared" }))
 })

@@ -1866,19 +1866,24 @@ export async function returnedBConsumption(
             placeholder,
             "historical B must win over the legacy projection for applied-call evidence",
         )
-        // CP-ctx-088 C1: the applied compress call shows no summary and names its block in `applied_as`.
-        const shown = placeholder.value as any
-        // The preserved `content` object must be there, with its range and without a summary (code review S1).
+        // CP-ctx-090 C1/C2: the applied compress call shows `{}` beside a result note naming block b1 and the call's own
+        // topic and range, written as one pair. The expected note is CP-090 C2's template filled by hand from stage1's
+        // stored input above, not the product encoder; a CP-088 `applied_as` or CP-083 stub head would fail it.
+        const pair = plan.records.filter((entry) => entry.target.callID === "call_STAGE1")
         ledger.same(
             "B's historical application remains b1",
             {
-                applied_as: shown.applied_as,
-                last: Object.keys(shown).at(-1),
-                content: typeof shown.content === "object" && shown.content !== null,
-                hasSummary: "summary" in (shown.content ?? {}),
-                range: typeof shown.content?.startId === "string" && typeof shown.content?.endId === "string",
+                fields: pair.map((entry) => entry.field).sort(),
+                input: JSON.stringify(pair.find((entry) => entry.field === "tool.input")?.value),
+                note: pair.find((entry) => entry.field === "tool.output")?.value,
+                oneKind: new Set(pair.map((entry) => JSON.stringify((entry as any).meta))).size === 1,
             },
-            { applied_as: "b1", last: "applied_as", content: true, hasSummary: false, range: true },
+            {
+                fields: ["tool.input", "tool.output"],
+                input: "{}",
+                note: "ICM \u00b7 This call's summary became block b1, after which ICM pruned this call's arguments (topic \"old B\", range msg0002 to msg0003).",
+                oneKind: true,
+            },
         )
 
         const compare = async (host: Fake, label: string, lo?: number) => {
