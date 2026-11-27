@@ -229,7 +229,7 @@
                             "type": "string",
                             "enum": ["ask", "allow", "deny"],
                             "default": "allow",
-                            "description": "Whether ICM provides this tool. \"allow\" (default) registers it; \"deny\" does not. \"ask\" is accepted from older configs and behaves as \"allow\": ICM's tools never request permission before running."
+                            "description": "Whether ICM provides this tool. \"allow\" (default) registers it; \"deny\" does not. \"ask\" is accepted from older configs and behaves as \"allow\". ICM does not prompt on its own, but OpenCode's permission rules still apply to its tools."
                         },
                         "showDistillation": {
                             "type": "boolean",
@@ -247,7 +247,7 @@
                             "type": "string",
                             "enum": ["ask", "allow", "deny"],
                             "default": "allow",
-                            "description": "Whether ICM provides this tool. \"allow\" (default) registers it; \"deny\" does not. \"ask\" is accepted from older configs and behaves as \"allow\": ICM's tools never request permission before running."
+                            "description": "Whether ICM provides this tool. \"allow\" (default) registers it; \"deny\" does not. \"ask\" is accepted from older configs and behaves as \"allow\". ICM does not prompt on its own, but OpenCode's permission rules still apply to its tools."
                         },
                         "showCompression": {
                             "type": "boolean",
@@ -273,7 +273,7 @@
                             "type": "string",
                             "enum": ["ask", "allow", "deny"],
                             "default": "allow",
-                            "description": "Whether ICM provides this tool. \"allow\" (default) registers it; \"deny\" does not. \"ask\" is accepted from older configs and behaves as \"allow\": ICM's tools never request permission before running."
+                            "description": "Whether ICM provides this tool. \"allow\" (default) registers it; \"deny\" does not. \"ask\" is accepted from older configs and behaves as \"allow\". ICM does not prompt on its own, but OpenCode's permission rules still apply to its tools."
                         }
                     }
                 }
@@ -535,7 +535,7 @@
                 "positionHints": {
                     "type": "boolean",
                     "default": true,
-                    "description": "Annotate icm-cmd enumerate rows (and promote confirmations) with a context-depth position hint (pos ~N%): where the item sits, from the oldest message (0%) to the newest (100%). It locates content and never prohibits early-region management."
+                    "description": "No effect in ICM 3.x; accepted so older configs still load. icm-cmd enumerate always shows each row's position (pos ~N%: where the item sits, from the oldest message at 0% to the newest at 100%), and promote confirmations show none. Position locates content and never prohibits early-region management."
                 },
                 "topologyAtCheckpoint": {
                     "type": "boolean",
