@@ -328,5 +328,16 @@
     ],
     "pattern": "^CP-ctx-094 \\(CP-ctx-085 T-R1\\)",
     "expect": "killed"
+  },
+  {
+    "id": "CP094-C5-normalized-raw-partition",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "...(installed ? { creditedRelief: typeof primary.managementCredited === \"number\" ? primary.managementCredited : primary.credited } : {}),",
+    "to": "...(installed ? { creditedRelief: installed.adjustment.preDelta + installed.adjustment.postDelta } : {}),",
+    "tests": [
+      "tests/host-v2-floor.test.ts"
+    ],
+    "pattern": "^CP-ctx-094 C-5 \\(r11 review S2\\)",
+    "expect": "killed"
   }
 ]

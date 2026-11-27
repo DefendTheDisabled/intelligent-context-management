@@ -3004,7 +3004,9 @@ test(`A3 component residual recovery ${route}: actual queued relief cannot stran
 })
 
 async function publicExecuteNormalizationFixture(drift: boolean, mixed?: "kept" | "ordinary" | "old-goal", observe?: PublicCommitObserver,
-    options: { priorEpoch?: boolean; growthHeavy?: boolean; multi?: boolean; qualified?: boolean; body?: string; actualLabels?: boolean } = {}) {
+    options: { priorEpoch?: boolean; growthHeavy?: boolean; multi?: boolean; qualified?: boolean; body?: string; actualLabels?: boolean
+        /** CP-ctx-094 C-5: the execute reading's total, and whether the operator receipt is captured. */
+        meter?: number; receipt?: boolean } = {}) {
     // No unused empty "next" row: explicit valuation includes missing raw rows,
     // whereas shown() omits an empty row. This fixture supplies its own executor.
     const t = await setup({ noNext: true, body: options.body, actualLabels: options.actualLabels }), state = t.slot.policy!, goal = id("public_goal")
@@ -3176,7 +3178,7 @@ async function publicExecuteNormalizationFixture(drift: boolean, mixed?: "kept" 
     t.core.drive.append(raw(readingSeq, "public_reading", [{ type: "text", text: "answer" }], { model: t.f().model }))
     await t.core.drive.prepared({ sessionID: SESSION, assistantMessageID: id("public_reading"), attempt: 0,
         revision: t.f().revision, boundary: t.f().model, request: (await t.shown()).request })
-    t.core.drive.reading({ assistantMessageID: id("public_reading"), tokens: usage() })
+    t.core.drive.reading({ assistantMessageID: id("public_reading"), tokens: usage(options.meter) })
     const reading = (await t.core.domain.readings(SESSION, {})).find((row) => row.assistantMessageID === id("public_reading"))!
     assert.equal(reading.revision, t.f().revision)
     Object.assign(t.f(), { reading })
@@ -3224,6 +3226,7 @@ async function publicExecuteNormalizationFixture(drift: boolean, mixed?: "kept" 
         assert.equal(state.ordinaryCounterEpoch, executionEpoch)
     }
     let report: unknown, refusal: unknown
+    if (options.receipt) { t.c.manageNotification = "detailed"; t.c.manageNotificationType = "toast" }
     try { report = await createExecuteTool(context).execute({}, toolContext("public_execute", "call_public_execute")) }
     catch (error) { refusal = error }
     // No live reader, preRender or reconcile may hide what the LAST install left.
@@ -3829,6 +3832,28 @@ const publicPartition = (graph: SessionState["outputAuthority"]) => {
     return { selected: record.selectedSourceMessageIds, removable: record.removableMessageIds,
         retained: record.retainedMessageIds, omitted: record.omittedMessageIds }
 }
+
+for (const meter of [10_000, 80])
+test(`CP-ctx-094 C-5 (r11 review S2): a normalized explicit execute's receipt states the accepted correction's guarded credit, never its raw partition (${meter === 80 ? "contradicted 80-token reading" : "healthy reading"})`, async () => {
+    const restore = setHostToolBinding(V2_HOST_BINDING)
+    try {
+        const f = await publicExecuteNormalizationFixture(true, "ordinary", undefined, { meter, receipt: true })
+        assert.equal(f.refusal, undefined, String(f.refusal)); assert.match(String(f.report), /^Executed: 1 op/)
+        const accepted = f.revalues[0]?.value
+        assert.ok(accepted, "premise: Core normalized the commit and ICM revalued the accepted correction")
+        const rawChange = accepted.effects.totalDelta
+        assert.ok(rawChange > 0 && f.valued!.effects.totalDelta > rawChange, `premise: a positive accepted removal below the proposal: ${rawChange}`)
+        const installed = accepted.effects.removalGuard!
+        assert.equal(installed.preDelta + installed.postDelta, rawChange, "premise: the installed adjustment partitions the raw total")
+        // Independent of the producer: the removal guard over the accepted correction's recorded removal.
+        const scope = (accepted.delta as AccountingDelta).scopes![0]
+        const guard = guardRemovalApplication(readingCount(f.reading), scope.beforePost!, scope.removal!)
+        const credit = guard.preDelta + guard.postDelta
+        assert.equal(credit > 0, meter !== 80, `${meter}: a healthy credit vs a denied debit, same normalized membership and raw sign`)
+        const receipt = f.notices.at(-1)!
+        assert.ok(receipt.includes(meter === 80 ? " — no capacity recovered;" : ` — ~${formatTokenCount(credit)} recovered;`), receipt)
+    } finally { restore() }
+})
 
 for (const drift of [false, true])
 test(`PUBLIC explicit execute ${drift ? "normalized X + successful Y survives LAST live install" : "no-drift twin installs the actual public application"}`, async (ctx) => {
