@@ -199,6 +199,10 @@ export interface OverflowProjection {
     recoveryTarget: number
     effectiveBoundary: number
     components: ProjectionComponents
+    /** CP-ctx-094 C-1: the reading step's call input `projected` leaves out as inside the reading's output; present
+     * only when positive. It is valid only while nothing before the reading is removed, so a recovery that may
+     * remove such content sizes itself on `projected` plus this (`host/v2/floor.ts`). */
+    anchorInputCovered?: number
 }
 
 export interface OverflowProtectionResult {
@@ -914,7 +918,7 @@ export function projectOverflow(
     const baseTokens = getProjectionBase(state, offCharge)!
     const triggerThreshold = Math.max(0, effectiveBoundary - cfg.safetyMargin)
     const recoveryTarget = Math.max(0, triggerThreshold - cfg.operationalRoom)
-    const components = estimateCurrentProjection(
+    const { anchorInputCovered, ...components } = estimateCurrentProjection(
         state,
         messages,
         compressionOmittedMessageIds,
@@ -939,7 +943,8 @@ export function projectOverflow(
         components.providerToolOverhead +
         components.futureIcmInjection +
         components.messageIdTags
-    return { projected, triggerThreshold, recoveryTarget, effectiveBoundary, components }
+    return { projected, triggerThreshold, recoveryTarget, effectiveBoundary, components,
+        ...(anchorInputCovered > 0 ? { anchorInputCovered } : {}) }
 }
 
 export function enterOverflowPhase(state: SessionState, projectedAfter: number | null, logger: Logger): void {
@@ -1064,12 +1069,13 @@ function estimateCurrentProjection(
     anchorIndex?: number,
     prefixTexts: readonly string[] = [],
     anchorOutputInBase?: number,
-): ProjectionComponents {
+): ProjectionComponents & { anchorInputCovered: number } {
     const anchorIdx = anchorIndex ?? resolveOverflowAnchorIndex(state, messages)
     const {
         tokens: postReadingGrowth,
         imageMediaTokens,
         toolCount,
+        anchorInputCovered,
     } = estimatePostReadingGrowthForOverflow(
         state,
         messages,
@@ -1096,6 +1102,7 @@ function estimateCurrentProjection(
         // Tags keep their separate presentation allowance.
         futureIcmInjection: effectiveDelivery(state.requestContext) === "refuse" ? 0 : FUTURE_ICM_INJECTION_BUDGET,
         messageIdTags,
+        anchorInputCovered,
     }
 }
 
@@ -1126,7 +1133,7 @@ function estimatePostReadingGrowthForOverflow(
     prefixTexts: readonly string[] = [],
     /** CP-ctx-094 C-1: the anchor reading's visible output that covers its step's call inputs (`projectOverflow`). */
     anchorOutputInBase?: number,
-): { tokens: number; imageMediaTokens: number; toolCount: number } {
+): { tokens: number; imageMediaTokens: number; toolCount: number; anchorInputCovered: number } {
     // R88's no-reading v2 caller supplies current system/tool-definition text.
     // It belongs to this SAME joined batch, not a separately priced marginal or
     // extra message/tool envelope. Existing reading-relative callers supply none.
@@ -1140,6 +1147,7 @@ function estimatePostReadingGrowthForOverflow(
         state.requestContext?.servingModel ?? state.replayedRequestModel,
     )
     let uncoveredAnchorInput = 0
+    let anchorInputCovered = 0
     for (let i = Math.max(0, anchorIdx); i < messages.length; i++) {
         const msg = messages[i]
         if (isMessageOutsideModelView(state, msg, compressionOmittedMessageIds)) continue
@@ -1148,6 +1156,7 @@ function estimatePostReadingGrowthForOverflow(
         const coverage = includeAllParts ? null : anchorInputCoverage(msg, (texts) => tryCountBatch(counter, texts),
             anchorOutputInBase)
         uncoveredAnchorInput += coverage?.uncovered ?? 0
+        anchorInputCovered += coverage?.omitted ?? 0
         let countedThisMessage = false
         // CP-ctx-067 §B1: the reading anchor's R is already inside the base/carry.
         if (includeAllParts) {
@@ -1236,6 +1245,7 @@ function estimatePostReadingGrowthForOverflow(
             reasoningGrowth,
         imageMediaTokens,
         toolCount,
+        anchorInputCovered,
     }
 }
 
@@ -1260,18 +1270,22 @@ export function anchorInputCoverage(
     msg: WithParts,
     count: (texts: string[]) => { ok: true; value: number } | { ok: false },
     outputTokens: number | undefined,
-): { covered: boolean; uncovered: number } {
+): { covered: boolean; uncovered: number; omitted: number } {
+    // The bound first: without one nothing is extracted or counted (a net base, an input-only reading).
+    if (!(typeof outputTokens === "number" && outputTokens > 0)) return { covered: false, uncovered: 0, omitted: 0 }
     const measured = (msg.parts ?? []).filter((part: any) => anchorPartSide(msg, part) === "post")
     const inputs = measured.flatMap((part: any) => part.type === "tool" ? extractToolInputContent(part) : [])
-    if (!inputs.length || !(typeof outputTokens === "number" && outputTokens > 0)) return { covered: false, uncovered: 0 }
+    if (!inputs.length) return { covered: false, uncovered: 0, omitted: 0 }
     const texts = measured.flatMap((part: any) => part.type === "text" && typeof part.text === "string" && part.text ? [part.text] : [])
     const countedInputs = count(inputs)
     const countedTexts = texts.length ? count(texts) : { ok: true as const, value: 0 }
-    if (!countedInputs.ok || !countedTexts.ok) return { covered: false, uncovered: 0 }
+    if (!countedInputs.ok || !countedTexts.ok) return { covered: false, uncovered: 0, omitted: 0 }
     const room = outputTokens - countedTexts.value
     // No room left once the step's text is set against it: the output is no evidence for any input.
-    if (room <= 0) return { covered: false, uncovered: 0 }
-    return { covered: true, uncovered: Math.max(0, countedInputs.value - room) }
+    if (room <= 0) return { covered: false, uncovered: 0, omitted: 0 }
+    const uncovered = Math.max(0, countedInputs.value - room)
+    // `omitted`: what the projection leaves out, so a recovery that may remove earlier content can add it back.
+    return { covered: true, uncovered, omitted: countedInputs.value - uncovered }
 }
 
 /** CP-ctx-094 C-1: the reading's visible output that a base of `base` holds, at most (`anchorInputCoverage`). No

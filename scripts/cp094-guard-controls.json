@@ -24,8 +24,8 @@
   {
     "id": "CP094-C1-no-charge-back",
     "file": "lib/messages/overflow-protection.ts",
-    "from": "return { covered: true, uncovered: Math.max(0, countedInputs.value - room) }",
-    "to": "return { covered: true, uncovered: 0 }",
+    "from": "const uncovered = Math.max(0, countedInputs.value - room)",
+    "to": "const uncovered = 0",
     "tests": [
       "tests/host-v2-cp094-post-application-figures.test.ts"
     ],
@@ -145,7 +145,7 @@
   {
     "id": "CP094-C1-v2-net-base-covered",
     "file": "lib/host/v2/accounting.ts",
-    "from": "const outputHeld = !change && !held && !heldBase && !sinceReading && typeof transaction?.base === \"number\"",
+    "from": "const outputHeld = !change && !held && typeof transaction?.base === \"number\" && !commitSinceReading()",
     "to": "const outputHeld = typeof transaction?.base === \"number\"",
     "tests": [
       "tests/host-v2-cp094-post-application-figures.test.ts"
@@ -156,36 +156,67 @@
   {
     "id": "CP094-C1-v2-without-since-reading",
     "file": "lib/host/v2/accounting.ts",
-    "from": "const outputHeld = !change && !held && !heldBase && !sinceReading && typeof transaction?.base === \"number\"",
-    "to": "const outputHeld = !change && !held && !heldBase && typeof transaction?.base === \"number\"",
+    "from": "const outputHeld = !change && !held && typeof transaction?.base === \"number\" && !commitSinceReading()",
+    "to": "const outputHeld = !change && !held && typeof transaction?.base === \"number\"",
     "tests": [
       "tests/host-v2-cp094-post-application-figures.test.ts"
     ],
-    "pattern": "^B1 (NET BASE|TRIGGER)",
-    "expect": "survived",
-    "note": "Independent sufficient condition: on the exercised paths a commit since the reading always comes with a held count, so the others still decline."
+    "pattern": "^S1 COMMIT WITHOUT A HOLD",
+    "expect": "killed"
   },
   {
     "id": "CP094-C1-v2-without-held",
     "file": "lib/host/v2/accounting.ts",
-    "from": "const outputHeld = !change && !held && !heldBase && !sinceReading && typeof transaction?.base === \"number\"",
-    "to": "const outputHeld = !change && !sinceReading && typeof transaction?.base === \"number\"",
+    "from": "const outputHeld = !change && !held && typeof transaction?.base === \"number\" && !commitSinceReading()",
+    "to": "const outputHeld = !change && typeof transaction?.base === \"number\" && !commitSinceReading()",
     "tests": [
       "tests/host-v2-cp094-post-application-figures.test.ts"
     ],
-    "pattern": "^B1 (NET BASE|TRIGGER)",
-    "expect": "survived",
-    "note": "Independent sufficient condition: on the exercised paths a held count always comes with a commit since the reading."
+    "pattern": "^S1 HOLD WITHOUT A LATER COMMIT",
+    "expect": "killed"
   },
   {
     "id": "CP094-C1-v2-without-change",
     "file": "lib/host/v2/accounting.ts",
-    "from": "const outputHeld = !change && !held && !heldBase && !sinceReading && typeof transaction?.base === \"number\"",
-    "to": "const outputHeld = !held && !heldBase && !sinceReading && typeof transaction?.base === \"number\"",
+    "from": "const outputHeld = !change && !held && typeof transaction?.base === \"number\" && !commitSinceReading()",
+    "to": "const outputHeld = !held && typeof transaction?.base === \"number\" && !commitSinceReading()",
     "tests": [
       "tests/host-v2-cp094-post-application-figures.test.ts"
     ],
-    "pattern": "^B1 FLOOR",
+    "pattern": "^B1 FLOOR:",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C1-floor-sizes-discounted",
+    "file": "lib/host/v2/floor.ts",
+    "from": "const covered = positive(input.projected) ? data?.projection?.anchorInputCovered ?? 0 : 0",
+    "to": "const covered = 0",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^B1 WITHHOLDING ONLY",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C1-floor-relief-discounted",
+    "file": "lib/host/v2/floor.ts",
+    "from": "data.figure + covered - afterFigure",
+    "to": "data.figure - afterFigure",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^B1 FLOOR CONSISTENCY",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C1-coverage-reports-nothing",
+    "file": "lib/messages/overflow-protection.ts",
+    "from": "return { covered: true, uncovered, omitted: countedInputs.value - uncovered }",
+    "to": "return { covered: true, uncovered, omitted: 0 }",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^B1 (WITHHOLDING ONLY|FLOOR CONSISTENCY)",
     "expect": "killed"
   },
   {

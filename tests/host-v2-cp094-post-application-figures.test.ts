@@ -306,6 +306,150 @@ describe("CP-ctx-094 C-1 — the projection leaves the reading row's call input 
         } finally { await h.close() }
     })
 
+    it("B1 FLOOR CONSISTENCY: a queue that alone reaches the recovery target is applied with no withholding (need and relief are both undiscounted)", async () => {
+        const h = await createA3Fixture({ carrier: "refuse", mode: "compact", model: GPT })
+        try {
+            h.window(140_000)
+            h.state().contextAwareness.activated = true
+            h.append({ id: "msg_heavy", type: "assistant", agent: "build", model: GPT, content: [{ type: "text", text: BIG + "\n" + BIG }],
+                finish: "stop", time: { created: at(h), completed: at(h) + 1 } })
+            await h.prepare("msg_warm"); await h.complete("msg_warm", 30_100)
+            h.state().contextAwareness.managementPhaseActive = true
+            await h.prepare("msg_refs")
+            const target = h.state().messageRefs.byRawId.get("msg_heavy")
+            assert.ok(target)
+            const staged = await h.stage(NEW, target)
+            await h.complete("msg_stage", 30_400, [tool("call_stage", "staged", "compress", staged.args)])
+            await h.prepare("msg_reading2")
+            const counter = h.services.accounting.getFrame(h.sid)!.counter
+            const args = counter.count(JSON.stringify(WRITE)), heavy = counter.count(BIG + "\n" + BIG)
+            await h.complete("msg_reading2", undefined, [tool("call_write", "Wrote the file", "write", WRITE)],
+                { tokens: tokens(heavy - Math.floor(args / 2), args + 100) })
+            h.append({ id: "msg_user2", type: "user", text: "continue please" })
+            // Recovery target 20,000: the queue alone leaves about 18.5K.
+            h.window(36_000)
+            const first = await h.prepare("msg_floor", 0, { finish: false })
+            const covered = h.services.accounting.getFrame(h.sid)!.projection!.anchorInputCovered ?? 0
+            assert.ok(covered > args / 2, `premise: the initial projection covers the reading row's argument (${covered})`)
+            assert.equal((await h.floor(first)).floor.accepted, "commit")
+            await h.prepare("msg_floor", 0)
+            assert.equal(h.state().stagedOps.length, 0, "the queue applied first")
+            assert.equal(h.state().overflowWithheldOutputs.size, 0, "nothing withheld beyond the sufficient queue")
+        } finally { await h.close() }
+    })
+
+    for (const preReading of [true, false]) it(`B1 WITHHOLDING ONLY (no queue): ${preReading ? "a large output before the reading would meet the discounted need but spends the output the discount relied on; the later output is withheld too and the request fits" : "CONTROL, only an output after the reading to withhold: the request fits"}`, async () => {
+        const h = await createA3Fixture({ carrier: "refuse", mode: "compact", model: GPT })
+        try {
+            h.window(250_000)
+            const oldText = BIG.repeat(4)
+            const retained = { filePath: "a.ts", content: BIG.repeat(3) }
+            if (preReading) h.append({ id: "msg_old_read", type: "assistant", agent: "build", model: GPT, content: [tool("call_old_read", oldText)],
+                finish: "tool-calls", time: { created: at(h), completed: at(h) + 1 } })
+            await h.prepare("msg_measured")
+            const counter = h.services.accounting.getFrame(h.sid)!.counter
+            const oldPrice = counter.count(oldText), arg = counter.count(JSON.stringify(retained)), postPrice = counter.count(BIG)
+            // The reading's input side is below the earlier output's price: withholding it spends output.
+            const input = preReading ? oldPrice - 18_300 : 20_000
+            await h.complete("msg_measured", undefined, [tool("call_write", "Wrote file", "write", retained)], { tokens: tokens(input, arg + 100) })
+            h.append({ id: "msg_later_read", type: "assistant", agent: "build", model: GPT, content: [tool("call_later_read", BIG)],
+                finish: "tool-calls", time: { created: at(h), completed: at(h) + 1 } })
+            h.append({ id: "msg_user2", type: "user", text: "continue please" })
+            const limit = arg + postPrice - 900
+            h.window(limit)
+            const before = await h.prepare("msg_floor", 0, { finish: false })
+            assert.equal(before.projection.overTrigger, true, "premise: over the trigger")
+            assert.equal(h.state().stagedOps.length, 0, "premise: no queue")
+            assert.equal((await h.floor(before)).floor.accepted, "commit")
+            const after = await h.prepare("msg_floor", 0)
+            const sent = JSON.stringify(after.request.messages)
+            // The accepted bytes, counted whole by the same local counter (no reading).
+            const whole = await h.prepare("msg_floor", 0, { reading: null, promote: false })
+            assert.equal(JSON.stringify(whole.request.messages), sent, "the whole count sees the same message bytes")
+            assert.ok(whole.projection.figure <= limit, `accepted request ${whole.projection.figure} against the input limit ${limit}`)
+            const laterKept = after.request.messages.flatMap((m: any) => m.content)
+                .some((p: any) => p.type === "tool-result" && p.id === "call_later_read" && JSON.stringify(p.result).includes("line 799 records"))
+            assert.equal(laterKept, false, "the later output is withheld: the retained argument and it together exceed the limit")
+        } finally { await h.close() }
+    })
+
+    it("S1 COMMIT WITHOUT A HOLD (cold re-entry without the saved anchor): the commit since the reading alone declines coverage; the no-application arm keeps it", async () => {
+        const run = async (apply: boolean) => {
+            const h = await createA3Fixture({ carrier: "refuse", mode: "compact", model: GPT })
+            let snapshot: any
+            try {
+                h.window(140_000)
+                h.state().contextAwareness.activated = true
+                h.append({ id: "msg_heavy", type: "assistant", agent: "build", model: GPT, content: [{ type: "text", text: BIG + "\n" + BIG }],
+                    finish: "stop", time: { created: at(h), completed: at(h) + 1 } })
+                await h.prepare("msg_warm"); await h.complete("msg_warm", 30_100)
+                h.state().contextAwareness.managementPhaseActive = true
+                await h.prepare("msg_refs")
+                const target = h.state().messageRefs.byRawId.get("msg_heavy")
+                assert.ok(target)
+                const staged = await h.stage(NEW, target)
+                await h.complete("msg_stage", 30_400, [tool("call_stage", "staged", "compress", staged.args)])
+                await h.prepare("msg_reading2")
+                const counter = h.services.accounting.getFrame(h.sid)!.counter
+                const args = counter.count(JSON.stringify(WRITE)), heavy = counter.count(BIG + "\n" + BIG)
+                await h.complete("msg_reading2", undefined, [tool("call_write", "Wrote the file", "write", WRITE)],
+                    { tokens: tokens(heavy - Math.floor(args / 2), args + 100) })
+                h.append({ id: "msg_user2", type: "user", text: "continue please" })
+                await h.prepare("msg_execute")
+                if (apply) {
+                    const result = await executeAt(h, GPT)
+                    await h.complete("msg_execute", undefined, [tool("call_execute", result, "execute-management", {})], {})
+                }
+                snapshot = (await h.accountingWitness()).public.snapshot
+            } finally { await h.close() }
+            // Valid null metadata: the saved accumulation anchor only; rows, the reading and the commit are kept.
+            snapshot = { ...snapshot, state: { ...snapshot.state, blob: { ...snapshot.state.blob, accumulationAnchor: null } } }
+            const cold = await createA3Fixture({ carrier: "refuse", mode: "compact", model: GPT, snapshot })
+            try {
+                cold.window(15_000)
+                const next = await cold.prepare("msg_after")
+                const w: any = await cold.accountingWitness(), frame = cold.services.accounting.getFrame(cold.sid)!
+                assert.equal(w.policy.provenance, "measured", "premise: no HOLD was rebuilt")
+                assert.equal(w.accounting.commits.some((c: any) => c.revision > w.frame.reading.revision), apply, "premise: a commit since the reading only when applied")
+                const args = frame.counter.count(JSON.stringify(WRITE))
+                return { growth: frame.projection!.components.postReadingGrowth, args, overTrigger: next.projection.overTrigger }
+            } finally { await cold.close() }
+        }
+        const applied = await run(true), plain = await run(false)
+        assert.ok(applied.growth >= applied.args - 300, `applied: the argument keeps its charge (${applied.growth} vs ${applied.args})`)
+        assert.equal(applied.overTrigger, true, "applied: the retained argument and summary cross the 11,000 trigger")
+        assert.ok(plain.growth < plain.args / 2, `no application: the ordinary correction stands (${plain.growth})`)
+    })
+
+    it("S1 HOLD WITHOUT A LATER COMMIT (a reading covering the commit, stamped before the HOLD): the held count alone declines coverage", async () => {
+        const h = await createA3Fixture({ carrier: "refuse", mode: "compact", model: GPT })
+        try {
+            h.window(140_000)
+            h.state().contextAwareness.activated = true
+            await h.prepare("msg_warm"); await h.complete("msg_warm", 40_100)
+            h.state().contextAwareness.managementPhaseActive = true
+            const staged = await h.stage(SUMMARY)
+            await h.complete("msg_stage", 40_400, [tool("call_stage", "staged", "compress", staged.args)])
+            const result = String(await h.execute())
+            assert.match(result, /^Executed: 1 op, /)
+            await h.complete("msg_execute", undefined, [tool("call_execute", result, "execute-management", {})], {})
+            const baseline = h.state().contextAwareness.postManagementBaseline
+            assert.ok(baseline?.active)
+            await h.prepare("msg_earlier")
+            const args = h.services.accounting.getFrame(h.sid)!.counter.count(JSON.stringify(WRITE))
+            // A clock-order contrast: the reading's revision includes the commit, its timestamp precedes the HOLD.
+            const earlier = baseline!.anchorCreatedAt - 1
+            await h.complete("msg_earlier", undefined, [tool("call_write", "Wrote the file", "write", WRITE)],
+                { time: { created: earlier, completed: earlier + 1 }, tokens: tokens(40_400, args + 100) })
+            await h.prepare("msg_after")
+            const frame = h.services.accounting.getFrame(h.sid)!, w: any = await h.accountingWitness()
+            assert.equal(frame.reading?.assistantMessageID, "msg_earlier")
+            assert.equal(w.policy.provenance, "derived", "premise: the HOLD stands")
+            assert.ok(w.accounting.commits.every((c: any) => c.revision <= (frame.reading as any).revision), "premise: no commit since the reading")
+            assert.ok(frame.projection!.components.postReadingGrowth >= args, `the argument keeps its charge (${frame.projection!.components.postReadingGrowth} vs ${args})`)
+        } finally { await h.close() }
+    })
+
     it("UNIT: outputInBase bounds the output by the base; no output or no base holds none", () => {
         assert.equal(outputInBase(9_630, 23_906), 9_630)
         assert.equal(outputInBase(9_630, 5_007), 5_007)

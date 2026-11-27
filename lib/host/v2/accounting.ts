@@ -585,8 +585,6 @@ export function createIcmV2Accounting(options: {
         valuation.overflowBoundEffects = { ...valuation.overflowBoundEffects,
             growthCharge: charge(view.messages, transaction), suppressionCharge: 0 }
         const absorbed = prep.absorbed, baseline = state.contextAwareness.postManagementBaseline
-        // CP-ctx-094 C-1: whether the base below stands on an installation's HOLD rather than on the reading itself.
-        let heldBase = false
         // A held figure stands on the HOLD its last adopted installation armed.
         if (held && absorbed && baseline?.active && baseline.baselineCount === absorbed.adjustment.baselineCount)
             for (const term of absorbed.degraded ?? []) marks.add(term)
@@ -599,7 +597,6 @@ export function createIcmV2Accounting(options: {
             // HOLD already includes this post-reading body mass; this walker prices it once in P.
             if (transaction?.base !== null && transaction?.base !== undefined)
                 transaction.base = Math.max(0, absorbed.adjustment.count - absorbed.adjustment.postCount - credit.pre - (change?.delta.pre ?? 0))
-            heldBase = true
         }
         // New or inherited carriers before the anchor were not in D. Presence in
         // THIS view, not metadata masking, is their final membership authority.
@@ -645,13 +642,18 @@ export function createIcmV2Accounting(options: {
         }
         if (!change) for (const term of marks) recordDegradation(transaction, term)
         // CP-ctx-094 C-1: the reading's output covers its own step's call inputs only while the base is that reading,
-        // undebited: no accounting commit since it (a credited removal), no application being valued here (`change`)
-        // and no held (derived) count or HOLD standing in for it. After any of these the base is a net figure, and how much of the original
-        // output it still holds cannot be established from it (a removal can spend output; an added summary refills
-        // the total, not that output), so the inputs keep their earlier charge. No numeric base: no omission.
-        const sinceReading = [...slot.accounting!.commits.keys()].some((revision) =>
-            reading.revision === undefined || revision > reading.revision)
-        const outputHeld = !change && !held && !heldBase && !sinceReading && typeof transaction?.base === "number"
+        // undebited: no application being valued here (`change`), no held (derived) count standing in for it (a
+        // HOLD, or a held count whose commits a newer reading already covers), and no accounting commit since it (a
+        // credited removal, which a cold re-entry without a HOLD can also carry). Each guards different evidence.
+        // After any of these the base is a net figure, and how much of the original output it still holds cannot
+        // be established from it (a removal can spend output; an added summary refills the total, not that
+        // output), so the inputs keep their earlier charge. No numeric base: no omission.
+        const commitSinceReading = () => {
+            for (const revision of slot.accounting!.commits.keys())
+                if (reading.revision === undefined || revision > reading.revision) return true
+            return false
+        }
+        const outputHeld = !change && !held && typeof transaction?.base === "number" && !commitSinceReading()
             ? outputInBase(reading.tokens.output, transaction.base) : 0
         const projection = forecastView(valuation, view, counter, request, prep.fullViewRequired, view.anchorIndex, outputHeld)
         // CP-ctx-058 §5.4 on the reading path: a count failure in this walk is recorded on the valuation's own copy of

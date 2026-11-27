@@ -468,7 +468,13 @@ export function createIcmV2Floor(options: Accounting & {
         const excess = lateReasoningExcess(input, data, state(slot).prepared, live)
         if (excess > 0) logger.debug("ICM late floor adds the OpenAI reasoning excess", { sessionID: input.sessionID, excess,
             reasoningCarry: data?.projection?.components.reasoningCarry, figure: input.projected })
-        const need = input.mode === "prepare" && data?.projection ? Math.max(0, input.projected - data.projection.recoveryTarget) : floorNeed(input, config, window, reserved, excess)
+        // CP-ctx-094 C-1: recovery is sized without the projection's reading-step call-input discount. That discount
+        // holds only while nothing before the reading is removed, and a withholding (or a queue) this floor selects can
+        // remove exactly that, spending the output the discount relied on; an accepted floor's re-render runs no
+        // second floor. Sizing high here can withhold more than needed when the removals all follow the reading.
+        const covered = positive(input.projected) ? data?.projection?.anchorInputCovered ?? 0 : 0
+        const sizing = covered > 0 ? { ...input, projected: input.projected + covered } : input
+        const need = input.mode === "prepare" && data?.projection ? Math.max(0, sizing.projected - data.projection.recoveryTarget) : floorNeed(sizing, config, window, reserved, excess)
         if (need === null || need <= 0 || !data?.view) return {}
         const current = () => { const next = options.request(slot)
             return getSlot(input.sessionID) === slot && Math.max(slot.latestViewRevision ?? 0, slot.accounting?.expectedRevision ?? 0) === head &&
@@ -599,7 +605,8 @@ export function createIcmV2Floor(options: Accounting & {
                 return initial?.raw?.total ?? initial?.total ?? 0
             }
             const relief = !tier0 ? 0 : unknown ? countsOnlyRelief() :
-                data.figure !== undefined && afterFigure !== undefined ? data.figure - afterFigure : 0
+                // CP-ctx-094 C-1: from the same undiscounted figure the need was sized on; the after-figure has no discount.
+                data.figure !== undefined && afterFigure !== undefined ? data.figure + covered - afterFigure : 0
             const selectionNeed = Math.max(0, need - relief)
             const selected = selectCandidates(replacements.map((r) => r.candidate), selectionNeed, config.contextAwareness.overflowProtection)
             // v1's cap predicate over THIS branch's actual selector input/output. Unmet
