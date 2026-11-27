@@ -116,6 +116,8 @@ export async function createA3Fixture(options: {
     note?: (input: { sessionID: string; title: string; body: string }) => Promise<unknown>
     /** The ordinary counter registry (default: the legacy counter alone, no qualified route). */
     ordinaryCounters?: Awaited<ReturnType<typeof createOrdinaryCounterRegistry>>
+    /** CP-ctx-099: the context API features the fake Core advertises (default: the C0 pin's own). */
+    apiFeatures?: readonly string[]
 } = {}) {
     const model = options.model ?? facts().model
     const config = deepCloneConfig(defaultConfig), sid = options.sessionID ?? SESSION
@@ -169,6 +171,7 @@ export async function createA3Fixture(options: {
     /** Owner-hook throws since `from`, for the named hooks. */
     const failuresSince = (from: number, ...names: string[]) => hookFailures.slice(from).filter((entry) => names.includes(entry.hook))
     const context: ContextDomain = { ...core.domain,
+        ...(options.apiFeatures ? { api: { ...core.domain.api, features: options.apiFeatures } } : {}),
         view: async (...args) => { calls.view++; return (faults.view ?? core.domain.view)(...args) },
         bodies: async (...args) => { calls.bodies++; if (args[1] === undefined) calls.allBodies++; return core.domain.bodies(...args) },
         readings: async (...args) => { calls.readings++; return core.domain.readings(...args) },

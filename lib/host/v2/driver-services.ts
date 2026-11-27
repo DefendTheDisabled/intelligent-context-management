@@ -53,6 +53,7 @@ import { testFreezeActive } from "../../state/test-freeze"
 class RestoreConsumerMiss extends Error { constructor() { super("ICM lifecycle restore read an unloaded body; re-running on the full read") } }
 import { storedWithholdingRegion, type WithholdingPublicationFence } from "./withholding"
 import { applyPolicyHistory, enrollColdPolicy, restoreSavedCurrency } from "./lifecycle"
+import { CACHE_ANCHOR_FEATURE, createCacheAnchors, footprint, type AnchoredProjection } from "./cache-anchor"
 import { handoverBoundaryOf, readHandoverBoundary, scopeToHandover, scopeHandoverBodies } from "./handover"
 
 export { IcmV2RestoreSelectionRefusal } from "./cold-selection"
@@ -497,6 +498,16 @@ export function createIcmV2DriverServices(options: {
         const token = hookTokens.get(event)
         return token !== undefined && currentHook.get(event.sessionID) === token
     }
+    // CP-ctx-099: the cache anchor ICM declares in `project` while a queue is staged and after an accepted application
+    // of it. Observational: it reads the queue, the retained basis and the accepted commits, and changes nothing else.
+    const cacheAnchors = createCacheAnchors<object>()
+    const anchorFeature = () => context.api?.features?.includes(CACHE_ANCHOR_FEATURE) === true
+    const anchorSlot = (id: string) => { const slot = options.getSlot(id as Session.ID); return slot?.policy ? slot : undefined }
+    const armAnchor = (id: string, revision: number, change: Parameters<typeof footprint>[0], normalized: boolean) => {
+        if (!anchorFeature()) return
+        const slot = anchorSlot(id)
+        if (slot) cacheAnchors.applied(slot, revision, normalized ? undefined : footprint(change), logger.forSession(id))
+    }
     const applied: IcmV2Accounting["applied"] = (...args) => {
         kernel.applied(...args)
         const kept = advancedOwn.get(args[0]) === args[2]
@@ -506,6 +517,7 @@ export function createIcmV2DriverServices(options: {
     }
     const floor = createIcmV2Floor({ ...kernel, context, getSlot, config, logger, select, applied,
         publicationFence: withholding.publicationFence, reprojectionMs: options.floorReprojectionMs,
+        queueApplied: (id, revision, view, change) => armAnchor(id, revision, { view, ...change }, change.normalized),
         ownWithholding(id, revision, view, own, offer) {
             advancedOwn.delete(id)
             if (restoreSelection.advanceOwn(id as Session.ID, revision, view, own)) advancedOwn.set(id, revision)
@@ -599,6 +611,8 @@ export function createIcmV2DriverServices(options: {
         // D3 P2 (recheck SH2): the request-prepared boundary releases a render's retained read that no floor
         // used, so an idle session never keeps one. A later (late) floor then takes the ordinary recovery path.
         dropCandidate(input.sessionID, "released-at-prepared")
+        // CP-ctx-099 D13: the anchor this attempt's project answer carried went out.
+        if (anchorFeature()) try { const slot = anchorSlot(input.sessionID); if (slot) cacheAnchors.prepared(slot, input, logger.forSession(input.sessionID)) } catch {}
         // Recheck R4: the request is prepared, so its hook has ended; no render of it publishes after this.
         currentHook.delete(input.sessionID)
         // A7-05: bind the accounting cut to this request's preparation before the floor's receipt read,
@@ -634,7 +648,12 @@ export function createIcmV2DriverServices(options: {
                 ...(frame.degradation ? { overflowDegradation: frame.degradation } : {}),
             })
         }
-        return result
+        // CP-ctx-099 C2: added after the answer by any path, the counted-whole ones included; absent, the answer is
+        // byte-equal to today's. The service is synchronous and total.
+        if (!anchorFeature()) return result
+        const slot = anchorSlot(input.sessionID)
+        const row = slot && cacheAnchors.project(slot, input, slot.policy!.stagedOps, slot.queueBasis, logger.forSession(input.sessionID))
+        return row ? { ...result, cacheAnchor: { row } } satisfies AnchoredProjection : result
     }
     const accounting = { ...kernel, select, applied, preRender, prepared, project, floor: floor.floor }
     // CP-ctx-096: ICM's own deliberate application (the tool bridge: execute-management and the operator's sweep) holds
@@ -649,7 +668,14 @@ export function createIcmV2DriverServices(options: {
     }
     const toolBridge = recordsToolBridge(context, getSlot, config, logger, {
         select, valueApplication: kernel.valueApplication, revalue: kernel.revalue, applied: appliedOwn,
-        ownApplication: (id, transition) => { restoreSelection.advanceApplication(id, transition) },
+        ownApplication: (id, transition) => {
+            restoreSelection.advanceApplication(id, transition)
+            // CP-ctx-099 D13: execute-management arms the anchor; the operator's sweep selects its own targets and does not.
+            try {
+                if (!transition.operator) armAnchor(id, transition.revision, transition, transition.normalized)
+                else if (anchorFeature()) { const slot = anchorSlot(id); if (slot) cacheAnchors.notArmed(slot, transition.revision, "operator", logger.forSession(id)) }
+            } catch {}
+        },
         ownApplicationAbandoned: (id, revision) => { restoreSelection.releaseApplication(id, revision) },
         publicationFence: withholding.publicationFence,
         // Gap Phase 2 P5-b: an `execute` read's capture, qualified at that application's live installation.

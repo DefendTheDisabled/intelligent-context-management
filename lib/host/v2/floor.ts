@@ -366,6 +366,13 @@ export function createIcmV2Floor(options: Accounting & {
     ownWithholding?: (sessionID: string, revision: number, view: View,
         own: { readonly created: ReadonlySet<string>; readonly retired: ReadonlySet<string>; readonly records: readonly CoreRecord[] },
         offer: { readonly assistantMessageID: string; readonly attempt: number }) => void
+    /** CP-ctx-099: called by observe, beside `applied`, for an accepted batch that applied the staged queue
+     * (`batch.products`), with the receipt view and the record bodies Core accepted, so the cache anchor arms only when
+     * the commit changed nothing at or before it. Observational: it never throws into the floor. */
+    queueApplied?: (sessionID: string, revision: number, view: View, change: {
+        readonly records: readonly CoreRecord[]; readonly retire: readonly string[]
+        readonly supersede: readonly { readonly by: string; readonly ids: readonly string[] }[]
+        readonly closure: readonly string[]; readonly normalized: boolean }) => void
 }): IcmV2Floor {
     const { config, logger, getSlot } = options, clock = options.now ?? (() => performance.now())
     const state = options.state ?? ((slot: RecordsSession) => slot.floor ??= { offers: [] })
@@ -848,6 +855,11 @@ export function createIcmV2Floor(options: Accounting & {
                 options.ownWithholding(sessionID, commit.revision, view, { created: new Set(batch.batch.records.map((record) => record.id)),
                     retired: new Set(batch.batch.retire ?? []), records: batch.batch.records },
                     { assistantMessageID: offer.assistantMessageID, attempt: offer.attempt })
+            if (batch.products && options.queueApplied) try {
+                options.queueApplied(sessionID, commit.revision, view, { records: batch.batch.records, retire: batch.batch.retire ?? [],
+                    supersede: batch.batch.supersede ?? [], normalized: !!commit.normalized?.length,
+                    closure: view.records.filter((r) => r.retired?.reason === "closure" && r.retired.rev === commit.revision).map((r) => r.id) })
+            } catch {}
             options.applied(sessionID as any, batch.plan, commit.revision)
             options.adoptFloor(sessionID, installable ? actual?.effects.acceptedInstallation ?? batch.installation : undefined, actual?.delta ?? commit.delta, commit.revision)
             if (batch.products) {

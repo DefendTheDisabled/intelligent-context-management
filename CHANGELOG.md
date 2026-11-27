@@ -8,6 +8,28 @@ development session.
 
 ---
 
+## [Unreleased]
+
+This is daily trial build 3.2.0-trial.1; it is not published.
+
+### Cache anchor for the request after an application (CP-ctx-099)
+
+- **The problem.** After an application that edits history more than about 20 blocks before the newest message,
+  the next Claude request rewrote its cache from the end of the system prompt: 104 of 137 applications in the daily
+  field data of 2026-11-25 to 27.
+- **What ICM declares.** While a queue is staged, ICM names the last conversation row the application will leave
+  unchanged, in its `project` answer (`cacheAnchor`). It does so only on a host that advertises the context API
+  feature `cache-anchor`.
+- **What OpenCode does.** OpenCode keeps a cache breakpoint on that row, so the request after the application
+  reads the unchanged history from cache.
+- **The bound.** ICM bounds the application by the staged operations, by blocks overflow protection created that
+  the application will convert, and by live withheld output. It arms the anchor after an accepted
+  `execute-management` or overflow application only when the anchor went out on an earlier request and the commit
+  changed nothing before it. `/sweep` arms nothing.
+- **No change to what the model sees.**
+- **Routes.** Anthropic routes only: the ChatGPT-sign-in GPT route refuses explicit cache markers.
+- **Without the host feature** every `project` answer is unchanged.
+
 ## [3.1.0] — 2026-11-28
 
 The first public release of ICM 3.x. It carries the changes of 3.0.0 to 3.0.4, which were not published on

@@ -81,6 +81,18 @@ guarantee a cache hit.
   prefix that spans a change; an earlier cached prefix may still match, and if none does, the next
   request reprocesses the whole conversation. Applying a whole queue in one application avoids paying
   that cost repeatedly, as splitting it across closely spaced applications can.
+- **Cache anchor** (CP-ctx-099), on a host whose context API advertises the `cache-anchor` feature:
+  - **What ICM declares.** While a queue is staged, ICM's `project` answer names the last conversation row the
+    application will leave unchanged. It keeps naming that row until a request prepared after the application
+    has been processed.
+  - **What OpenCode does with it.** It moves one of its own automatic cache breakpoints, the one on the first
+    system part, onto that row. It does this only on the native Anthropic Messages path under its default cache
+    policy.
+  - **The result.** The request after the application can then read the conversation up to that row from cache,
+    instead of reprocessing it from the end of the system prompt. The anchor changes no request content.
+  - **When it does nothing.** Without the feature, on other routes, or when ICM cannot bound what the
+    application changes, ICM declares nothing and the request is as before.
+  - **GPT.** The ChatGPT-sign-in GPT route refuses explicit cache markers, so OpenCode never sends one there.
 
 **Subagents.** While enabled, ICM manages primary and subagent sessions by default.
 `contextAwareness.disabledAgents` is a subagent-only exclusion list: a listed subagent gets no ICM

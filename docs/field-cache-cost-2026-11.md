@@ -6,6 +6,12 @@ study. It shows what the near-full cache writes that followed ICM's applications
 that use, as a share of the whole estimated input cost. It does not show whether ICM costs more or less
 than compaction.
 
+> **Scope note (2026-11-27).** These figures were measured before CP-ctx-099's cache anchor existed.
+> - **What changes, where it applies.** On a host that advertises the `cache-anchor` feature, the request after an
+>   application can read the unchanged history up to the row ICM names from cache, on Anthropic routes
+>   ([acf-opencode](acf-opencode.md)).
+> - **What does not change.** The measurements below are unchanged; they describe the layout without it.
+
 ## Why an application can cost cache writes
 
 Prompt caching lets a request read, at a reduced price, a prefix of its input that an earlier request
