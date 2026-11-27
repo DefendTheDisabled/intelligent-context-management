@@ -59,11 +59,12 @@ const minted = (records: readonly { id: string }[]) => new Set(records.flatMap((
 /** Review r3 #2: relabel only UUIDs this run minted, by first appearance in one mapping per run, wherever they appear (a
  * record's ID, a carrier message ID Core derives from it, or content quoting one). A minted ID that changes identity
  * within a run still differs; every other byte compares exactly, including text shaped like a generated ID whose UUID
- * this run did not mint. */
+ * this run did not mint. Review r4: each label is delimited by NUL, which `JSON.stringify` always escapes, so no
+ * literal text in a serialized request or record can equal a label. */
 const canonical = (text: string, ids: ReadonlySet<string>, seen = new Map<string, string>()) =>
     text.replace(UUID, (uuid) => {
         if (!ids.has(uuid)) return uuid
-        if (!seen.has(uuid)) seen.set(uuid, `uuid${seen.size}`)
+        if (!seen.has(uuid)) seen.set(uuid, `\u0000${seen.size}\u0000`)
         return seen.get(uuid)!
     })
 const runIds = async (h: Fixture) => minted((await h.context.view(h.sid, { presented: false })).records)
@@ -525,6 +526,10 @@ test("CP-096 instrument: the comparison relabels this run's minted IDs consisten
     assert.notEqual(canonical(request(a, g(c)), set(a)), canonical(request(b, g(d)), set(b)), "text shaped exactly like a generated ID, not minted by the run, compares exactly")
     assert.equal(canonical(request(a, g(a)), set(a)), canonical(request(b, g(b)), set(b)), "content quoting the run's own minted ID relabels with it")
     assert.notEqual(canonical(request(a, g(a)), set(a, c)), canonical(request(b, g(d)), set(b, d)), "content quoting another minted record differs")
+    // Review r4: literal text spelled like a replacement label must not match a relabelled minted ID.
+    for (const label of ["uuid0", "\u00000\u0000"])
+        assert.notEqual(canonical(request(a, g(a)), set(a)), canonical(request(b, g(label)), set(b)), `a literal spelled ${JSON.stringify(label)} is not a relabelled ID`)
+    assert.ok(!JSON.stringify({ text: "\u00000\u0000" }).includes("\u0000"), "calibration: JSON.stringify never emits a raw NUL")
 })
 
 test("CP-096: the operator's sweep is declined (its installer is not the explicit one), and the next preparation derives in full", async () => {
