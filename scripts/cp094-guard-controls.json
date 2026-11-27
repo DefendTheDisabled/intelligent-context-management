@@ -1,0 +1,343 @@
+[
+  {
+    "id": "CP094-C1-walk-charges-anchor-input",
+    "file": "lib/messages/overflow-protection.ts",
+    "from": "presentedPartContribution(p, { input: !(side === \"post\" && coverage?.covered) })",
+    "to": "presentedPartContribution(p)",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^INVARIANT: the same request projects",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C1-walk-drops-every-input",
+    "file": "lib/messages/overflow-protection.ts",
+    "from": "presentedPartContribution(p, { input: !(side === \"post\" && coverage?.covered) })",
+    "to": "presentedPartContribution(p, { input: false })",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^(INVARIANT: the same request projects|CONFUSABLE CONTROLS)",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C1-no-charge-back",
+    "file": "lib/messages/overflow-protection.ts",
+    "from": "const uncovered = Math.max(0, countedInputs.value - room)",
+    "to": "const uncovered = 0",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^(INVARIANT: the same request projects|covered vs no bound vs zero vs partial)",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C1-extractor-ignores-option",
+    "file": "lib/token-utils.ts",
+    "from": "if (options.input !== false) contents.push(...extractToolInputContent(part))",
+    "to": "contents.push(...extractToolInputContent(part))",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^(INVARIANT: the same request projects|covered vs input-only)",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C1-v2-projection-without-output",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "prep.fullViewRequired, view.anchorIndex, outputHeld)",
+    "to": "prep.fullViewRequired, view.anchorIndex)",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^INVARIANT: the same request projects",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C1-v2-net-base-covered",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "const outputHeld = !change && !held && typeof transaction?.base === \"number\" && !commitSinceReading()",
+    "to": "const outputHeld = typeof transaction?.base === \"number\"",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^B1 (NET BASE|TRIGGER)",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C1-v2-without-since-reading",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "const outputHeld = !change && !held && typeof transaction?.base === \"number\" && !commitSinceReading()",
+    "to": "const outputHeld = !change && !held && typeof transaction?.base === \"number\"",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^S1 COMMIT WITHOUT A HOLD",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C1-v2-without-held",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "const outputHeld = !change && !held && typeof transaction?.base === \"number\" && !commitSinceReading()",
+    "to": "const outputHeld = !change && typeof transaction?.base === \"number\" && !commitSinceReading()",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^S1 HOLD WITHOUT A LATER COMMIT",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C1-v2-without-change",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "const outputHeld = !change && !held && typeof transaction?.base === \"number\" && !commitSinceReading()",
+    "to": "const outputHeld = !held && typeof transaction?.base === \"number\" && !commitSinceReading()",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^B1 FLOOR:",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C1-floor-sizes-discounted",
+    "file": "lib/host/v2/floor.ts",
+    "from": "const covered = positive(input.projected) ? data?.projection?.anchorInputCovered ?? 0 : 0",
+    "to": "const covered = 0",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^B1 WITHHOLDING ONLY",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C1-floor-relief-discounted",
+    "file": "lib/host/v2/floor.ts",
+    "from": "data.figure + covered - afterFigure : 0",
+    "to": "data.figure - afterFigure : 0",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^B1 FLOOR CONSISTENCY",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C1-coverage-reports-nothing",
+    "file": "lib/messages/overflow-protection.ts",
+    "from": "return { covered: true, uncovered, omitted: countedInputs.value - uncovered }",
+    "to": "return { covered: true, uncovered, omitted: 0 }",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^B1 (WITHHOLDING ONLY|FLOOR CONSISTENCY)",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C4-zero-reads-recovered",
+    "file": "lib/messages/overflow-protection.ts",
+    "from": ": queueApplied.totalDelta > 0 ?",
+    "to": ": queueApplied.totalDelta >= 0 ?",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^(allow|refuse): recovered, none",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C4-growth-as-count",
+    "file": "lib/messages/overflow-protection.ts",
+    "from": ": queueApplied.totalDelta > 0 ?",
+    "to": ": queueApplied.totalDelta !== 0 ?",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^(allow|refuse): recovered, none",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C4-unknown-as-zero",
+    "file": "lib/messages/overflow-protection.ts",
+    "from": ": queueApplied.totalDelta === null ? queueOps",
+    "to": ": false ? queueOps",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^(allow|refuse): recovered, none",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C4-floor-reports-raw",
+    "file": "lib/host/v2/floor.ts",
+    "from": "queueApplied: { opCount: appliedCount!, totalDelta: recovered,",
+    "to": "queueApplied: { opCount: appliedCount!, totalDelta: valued!.effects.totalDelta,",
+    "tests": [
+      "tests/host-v2-reasoning-credit.test.ts"
+    ],
+    "pattern": "^CP-ctx-094 C-4 Anthropic",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C4-counts-only-reports-spent",
+    "file": "lib/host/v2/floor.ts",
+    "from": "unknown ? scopes.get(recovery.kind)!.credited ?? null :",
+    "to": "unknown ? relief :",
+    "tests": [
+      "tests/host-v2-floor.test.ts"
+    ],
+    "pattern": "^CP-ctx-094 C-4 counts-only",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C4-normalized-reports-raw",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "{ acceptedQueueCredited: primary.managementCredited }",
+    "to": "{ acceptedQueueCredited: deltas[0].management?.total }",
+    "tests": [
+      "tests/host-v2-floor.test.ts"
+    ],
+    "pattern": "^CP-ctx-094 C-4 normalized",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C4-normalized-reports-proposal",
+    "file": "lib/host/v2/floor.ts",
+    "from": "...(actual ? { totalDelta: acceptedQueueRecovered(actual.effects.acceptedQueueCredited) } : {}) }",
+    "to": "}",
+    "tests": [
+      "tests/host-v2-floor.test.ts"
+    ],
+    "pattern": "^CP-ctx-094 C-4: a normalized floor commit",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C4-anchor-after-discounted",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "figure = frame.figure + (frame.projection?.anchorInputCovered ?? 0) - credited",
+    "to": "figure = frame.figure - credited",
+    "tests": [
+      "tests/host-v2-floor.test.ts"
+    ],
+    "pattern": "^CP-ctx-094 C-1/C-4 anchor removal",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C4-closed-line-claims",
+    "file": "lib/messages/overflow-protection.ts",
+    "from": "\"• The management phase had closed; if recovering capacity would serve, enter management as your mode and configuration provide.\"",
+    "to": "\"• The applied queue had already recovered capacity and the management phase had closed; if recovering more would serve, enter management as your mode and configuration provide.\"",
+    "tests": [
+      "tests/host-v2-floor.test.ts"
+    ],
+    "pattern": "^CP-ctx-094 C-4 closed phase",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-receipt-zero-reads-recovered",
+    "file": "lib/ui/notification.ts",
+    "from": "recovered > 0 ? `~${formatTokenCount(recovered)} recovered`",
+    "to": "recovered >= 0 ? `~${formatTokenCount(recovered)} recovered`",
+    "tests": [
+      "tests/host-v2-qat-notes.test.ts"
+    ],
+    "pattern": "^CP-ctx-094 \\(CP-ctx-085 T-R1\\)",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-receipt-growth-as-count",
+    "file": "lib/ui/notification.ts",
+    "from": "recovered > 0 ? `~${formatTokenCount(recovered)} recovered`",
+    "to": "recovered !== 0 ? `~${formatTokenCount(recovered)} recovered`",
+    "tests": [
+      "tests/host-v2-qat-notes.test.ts"
+    ],
+    "pattern": "^CP-ctx-094 \\(CP-ctx-085 T-R1\\)",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-receipt-unknown-as-none",
+    "file": "lib/ui/notification.ts",
+    "from": "const net = recovered === null ? null",
+    "to": "const net = false ? null",
+    "tests": [
+      "tests/host-v2-qat-notes.test.ts"
+    ],
+    "pattern": "^CP-ctx-094 \\(CP-ctx-085 T-R1\\)",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-receipt-net-phrase-v1-parity",
+    "file": "lib/ui/notification.ts",
+    "from": "recovered > 0 ? `~${formatTokenCount(recovered)} recovered`",
+    "to": "recovered > 0 ? `~${formatTokenCount(recovered, false)} net removed`",
+    "tests": [
+      "tests/host-v2-qat-notes.test.ts"
+    ],
+    "pattern": "^Q-AT stage and execute receipts",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-receipt-net-phrase-operator-report",
+    "file": "lib/ui/notification.ts",
+    "from": "recovered > 0 ? `~${formatTokenCount(recovered)} recovered`",
+    "to": "recovered > 0 ? `~${formatTokenCount(recovered, false)} net removed`",
+    "tests": [
+      "tests/tool-staging.test.ts"
+    ],
+    "pattern": "^applies the queued records, folds stats once, arms the execute-step baseline",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C5-credit-from-raw-partition",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "...(typeof observations[0]?.credited === \"number\" ? { creditedRelief: observations[0].credited } : {}),",
+    "to": "...(typeof observations[0]?.credited === \"number\" ? { creditedRelief: installed.adjustment.preDelta + installed.adjustment.postDelta } : {}),",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^CONTRADICTED",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C5-receipt-raw-total",
+    "file": "lib/tools/execute.ts",
+    "from": ": applied.creditedRelief !== undefined ? applied.creditedRelief",
+    "to": ": applied.creditedRelief !== undefined ? applied.totalDelta",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^CONTRADICTED",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C5-no-count-credits-raw",
+    "file": "lib/tools/execute.ts",
+    "from": ": state.contextAwareness.lastTokenCount !== null ? applied.totalDelta : undefined",
+    "to": ": applied.totalDelta",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^NO READING",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C5-unknown-falls-back-to-raw",
+    "file": "lib/ui/notification.ts",
+    "from": "const value = applied.creditedRelief\n",
+    "to": "const value = applied.creditedRelief ?? (applied as any).totalDelta\n",
+    "tests": [
+      "tests/host-v2-qat-notes.test.ts"
+    ],
+    "pattern": "^CP-ctx-094 \\(CP-ctx-085 T-R1\\)",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C5-normalized-raw-partition",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "...(installed ? { creditedRelief: typeof primary.managementCredited === \"number\" ? primary.managementCredited : primary.credited } : {}),",
+    "to": "...(installed ? { creditedRelief: installed.adjustment.preDelta + installed.adjustment.postDelta } : {}),",
+    "tests": [
+      "tests/host-v2-floor.test.ts"
+    ],
+    "pattern": "^CP-ctx-094 C-5 \\(r11 review S2\\)",
+    "expect": "killed"
+  }
+]

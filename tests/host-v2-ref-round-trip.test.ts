@@ -281,8 +281,10 @@ it("round trip: an ambiguous region-shaped fragment stays an output question on 
         assert.equal(classifyCompoundRefFragment("a6_311"), "region", "PREMISE: region-shaped")
         await assert.rejects(() => createPruneTool(h.toolContext).execute({ ids: [ambiguous] }, h.invocation("msg_rt_render", "call_rt_amb_p")),
             (error: any) => { assert.match(String(error?.message), new RegExp(`Failed: ${ambiguous}: no matching tool output\\.$`)); return true })
-        const distilled = String(await createDistillTool(h.toolContext).execute({ targets: [{ id: ambiguous, distillation: "x" }] },
-            h.invocation("msg_rt_render", "call_rt_amb_d")))
+        // CP-ctx-087 C7: extract-distill's all-target failure throws, as prune's does.
+        let distilled = ""
+        await assert.rejects(() => createDistillTool(h.toolContext).execute({ targets: [{ id: ambiguous, distillation: "x" }] },
+            h.invocation("msg_rt_render", "call_rt_amb_d")), (error: any) => { distilled = String(error?.message); return true })
         assert.match(distilled, new RegExp(`${ambiguous}: no matching tool output\\.`), distilled)
         assert.doesNotMatch(distilled, /async task return/, distilled)
         assert.equal(state.stagedOps.length, 0, "an ambiguous ref stages nothing")
@@ -332,8 +334,9 @@ it("round trip: identical stripped forms publish one ref for two outputs, and ev
             "PREMISE: enumerate publishes the same ref for both outputs")
         await assert.rejects(() => createPruneTool(h.toolContext).execute({ ids: [ref] }, h.invocation("msg_rt_render", "call_rt_twin_p")),
             (error: any) => { assert.match(String(error?.message), new RegExp(`failed for all targets:\\nFailed: ${ref}: no matching tool output\\.$`)); return true })
-        const distilled = String(await createDistillTool(h.toolContext).execute({ targets: [{ id: ref, distillation: "x" }] },
-            h.invocation("msg_rt_render", "call_rt_twin_d")))
+        let distilled = ""
+        await assert.rejects(() => createDistillTool(h.toolContext).execute({ targets: [{ id: ref, distillation: "x" }] },
+            h.invocation("msg_rt_render", "call_rt_twin_d")), (error: any) => { distilled = String(error?.message); return true })
         assert.match(distilled, new RegExp(`${ref}: no matching tool output\\.`), distilled)
         assert.equal(state.stagedOps.length, 0, "the surviving admission binding does not choose a winner")
         const startId = state.messageRefs.byRawId.get("msg_rt_twins")!
@@ -418,8 +421,9 @@ it("round trip: a captured minted ref is refused by `preserve` and the body tool
 
         await assert.rejects(() => createPruneTool(h.toolContext).execute({ ids: [captured] }, h.invocation("msg_rt_render", "call_rt_cap_p")),
             (error: any) => { assert.match(String(error?.message), new RegExp(`Failed: ${captured}: no matching tool output\\.$`)); return true })
-        const distilled = String(await createDistillTool(h.toolContext).execute({ targets: [{ id: captured, distillation: "x" }] },
-            h.invocation("msg_rt_render", "call_rt_cap_d")))
+        let distilled = ""
+        await assert.rejects(() => createDistillTool(h.toolContext).execute({ targets: [{ id: captured, distillation: "x" }] },
+            h.invocation("msg_rt_render", "call_rt_cap_d")), (error: any) => { distilled = String(error?.message); return true })
         assert.match(distilled, new RegExp(`${captured}: no matching tool output\\.`), distilled)
         assert.equal(state.stagedOps.length, 0, "the captured ref stages nothing on the body tools")
         const startId = state.messageRefs.byRawId.get("msg_rt_collide")!, endId = state.messageRefs.byRawId.get("msg_rt_filler")!

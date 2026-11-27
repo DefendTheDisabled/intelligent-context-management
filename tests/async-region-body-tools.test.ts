@@ -1648,10 +1648,15 @@ describe("CP-ctx-057 C3 — a contradicted stored record refuses body operations
             getState: () => s.state,
         }
         const tool = createDistillTool(ctx) as any
-        const message = (await tool.execute(
+        // CP-ctx-087 C7: the call's only target refused, it fails as an error.
+        let message = ""
+        await assert.rejects(tool.execute(
             { targets: [{ id: REGION_REF, distillation: "short core" }] },
             { sessionID: null as any, messageID: "" },
-        )) as string
+        ), (error: any) => {
+            message = String(error?.message)
+            return true
+        })
 
         assert.equal(message, DISTILL_INTEGRITY_FAILURE)
         assert.equal(reads, 1, "one storage read, reused — the check adds none of its own")

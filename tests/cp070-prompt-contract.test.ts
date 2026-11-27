@@ -30,7 +30,8 @@ import { MODE_CYCLIC } from "../lib/prompts/_codegen/mode-cyclic.generated.js"
 import { MODE_COMPACT } from "../lib/prompts/_codegen/mode-compact.generated.js"
 import { ASSESSMENT_CHECKPOINT_PROTOCOL } from "../lib/prompts/_codegen/assessment-checkpoint-protocol.generated.js"
 import { beforeCp073 } from "./cp073-prompt-fences.js"
-import { CP080_PROVENANCE } from "./cp080-prompt-fences.js"
+import { beforeCp091, CP091_PROVENANCE } from "./cp091-prompt-fences.js"
+import { CP090_R8_PROVENANCE } from "./cp090-r8-prompt-fences.js"
 import {
     CP070_C1_DELETED_SENTENCE,
     CP070_C2_ADDED_SENTENCE,
@@ -54,6 +55,8 @@ function atBase(rel: string): string {
 }
 /** A prompt source without its leading provenance comment: the payload the generator emits. */
 const payload = (source: string): string => source.replace(/^<!--[^\n]*-->\n/, "")
+/** CP-ctx-091 later edited all four mode/system sources; these contracts read them as CP-ctx-070 left them. */
+const asCp070Left = (text: string): string => beforeCp091(text)
 
 /** Non-overlapping occurrences of a non-empty needle. */
 function count(haystack: string, needle: string): number {
@@ -152,8 +155,8 @@ describe("CP-ctx-070 — the approved C1-C3 texts ship, and compact is untouched
     it("each edited source carries its latest provenance line, and its actual payload is the generated constant", () => {
         for (const rel of EDITED) {
             const source = read(rel)
-            assert.match(source.slice(0, source.indexOf("\n")),
-                rel.endsWith("system.md") ? CP080_PROVENANCE : PROVENANCE_070, `${rel}: line 1`)
+            const latest = rel === "lib/prompts/system.md" ? CP090_R8_PROVENANCE : CP091_PROVENANCE
+            assert.match(source.slice(0, source.indexOf("\n")), latest, `${rel}: line 1 (latest-only)`)
             assert.equal(count(source, "<!--"), 1, `${rel}: one comment only - latest-only provenance`)
         }
         for (const rel of [...EDITED, ...UNCHANGED]) {
@@ -163,7 +166,7 @@ describe("CP-ctx-070 — the approved C1-C3 texts ship, and compact is untouched
 
     it("each PROPOSED occurs once in its source; each CURRENT is gone, except C2's as its PROPOSED's tail", () => {
         for (const fence of CP070_FENCES) {
-            const text = payload(read(fence.file))
+            const text = asCp070Left(payload(read(fence.file)))
             assert.equal(count(text, fence.proposed), 1, `§${fence.section}: PROPOSED once`)
             if (fence.section === "3.2") {
                 assert.equal(count(text, fence.current), 1, "§3.2: CURRENT once")
@@ -180,7 +183,7 @@ describe("CP-ctx-070 — the approved C1-C3 texts ship, and compact is untouched
 
     it("CALIBRATION: a one-space and a one-word confusable of each PROPOSED do not match", () => {
         for (const fence of CP070_FENCES) {
-            const text = payload(read(fence.file))
+            const text = asCp070Left(payload(read(fence.file)))
             const oneSpace = fence.proposed.replace(" ", () => "  ")
             const oneWord = fence.proposed.replace(/[A-Za-z]{4,}/, (word) => `${word}s`)
             assert.notEqual(oneSpace, fence.proposed)
@@ -201,14 +204,14 @@ describe("CP-ctx-070 — the approved C1-C3 texts ship, and compact is untouched
                 `${rel}: only the approved texts differ from the base before the pinned CP073 layer`)
         }
         for (const rel of UNCHANGED) {
-            assert.equal(read(rel), atBase(rel), `${rel}: byte-identical to the base`)
+            assert.equal(asCp070Left(payload(read(rel))), payload(atBase(rel)), `${rel}: byte-identical to the base before CP-ctx-091`)
         }
     })
 
     it("every capability view: C1 gone in all modes, C2 only in optimize, C3's standard sentence in optimize and cyclic", () => {
         let views = 0
         for (const flags of capabilityViews()) {
-            const render = renderSystemPrompt(flags)
+            const render = asCp070Left(renderSystemPrompt(flags))
             const mode = modeOf(flags)
             const at = `${mode} ${JSON.stringify(flags)}`
             assert.equal(count(render, CP070_C1_DELETED_SENTENCE), 0, `${at}: C1`)

@@ -60,6 +60,12 @@ export const STALE_EPOCH_REFUSAL = "Queued management was staged under a differe
     "Run `icm-cmd queue-clear`, then stage again the operations you still want."
 
 const EXECUTE_MANAGEMENT_DESCRIPTION = loadPrompt("execute-management-tool-spec")
+const MIXED_RESPONSE_REFUSAL = "execute-management did not apply or change your queue: this response also requested staging. " +
+    "Check the staging results and restage only missing operations you still want. Review the queue before calling execute-management in a later response."
+const RESPONSE_UNVERIFIED = "execute-management could not verify the response and did not apply or change your queue. " +
+    "Check the phase and staging results before retrying execute-management in a later response."
+const STATE_CHANGED_DURING_READ = "The management state changed while execute-management checked this response. " +
+    "This call did not apply or change your queue. Review the current queue before retrying in a later response."
 
 interface ExplicitQueueCandidate {
     accepted?: Exclude<Awaited<ReturnType<NonNullable<ManageToolContext["commitPolicyGraph"]>>>, void>
@@ -83,7 +89,11 @@ interface ExplicitQueueCandidate {
     effects: AppliedEffectsRecord
 }
 
-export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof tool> {
+export function createExecuteTool(
+    ctx: ManageToolContext,
+    // Native v2 supplies the current response; kernel-only callers have no response observation.
+    readStagingSibling?: (sessionID: string, messageID: string, callID: string | undefined) => Promise<boolean | undefined>,
+): ReturnType<typeof tool> {
     // CP-ctx-080 I-1: the argument exists only on a host with the refresh seam.
     const refresh = ctx.refreshInstructions
     return tool({
@@ -112,6 +122,27 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
 
             if (!state.contextAwareness.managementPhaseActive) {
                 throw new Error(PHASE_GATE_REFUSAL)
+            }
+
+            if (readStagingSibling) {
+                toolCtx.abort.throwIfAborted()
+                const generation = state.planGeneration
+                let mixed: boolean | undefined
+                try {
+                    mixed = await readStagingSibling(sessionId, toolCtx.messageID, invocationCallId(toolCtx))
+                } catch {
+                    // Unknown is not permission to execute. Do not expose row data or the host error.
+                }
+                toolCtx.abort.throwIfAborted()
+                const current = ctx.getState(sessionId)
+                if (!current.contextAwareness.managementPhaseActive) throw new Error(PHASE_GATE_REFUSAL)
+                if (mixed === undefined) {
+                    logger.warn("ICM could not verify the execute-management response", { assistantMessageID: toolCtx.messageID })
+                    throw new Error(RESPONSE_UNVERIFIED)
+                }
+                if (mixed) throw new Error(MIXED_RESPONSE_REFUSAL)
+                // Closing a phase rests the plan (even if empty). Do not spend new authority after an await.
+                if (current !== state || current.planGeneration !== generation) throw new Error(STATE_CHANGED_DURING_READ)
             }
 
             if (state.stagedOps.length === 0) {
@@ -535,6 +566,16 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                         // that removed nothing and suppressing genuine readings until release.
                         // Gated identically in `projectPostInstallState`, because the persisted
                         // candidate and the live install must not disagree about the baseline.
+                        // CP-ctx-094 C-5: what the arming below credits the count with, for the operator's receipt. v2's
+                        // valuation states it with the adjustment it installs (`creditedRelief`), whose own pre/post pair
+                        // partitions the RAW total; the v1-shaped install's guard pair is its credit; with no guard, the raw
+                        // total comes off a count that exists (`postApplyTokenEstimate`); with no count nothing is credited.
+                        const credited = applied.opCount <= 0 ? undefined
+                            : applied.creditedRelief !== undefined ? applied.creditedRelief
+                            : applied.removalGuard ? applied.removalGuard.preDelta + applied.removalGuard.postDelta
+                            : state.contextAwareness.lastTokenCount !== null ? applied.totalDelta : undefined
+                        const { creditedRelief: _installed, ...rest } = applied
+                        const receipt: ApplyStagedQueueResult = credited === undefined ? rest : { ...rest, creditedRelief: credited }
                         const approx =
                             applied.opCount > 0
                                 ? armCumulativeBaseline(
@@ -556,7 +597,7 @@ export function createExecuteTool(ctx: ManageToolContext): ReturnType<typeof too
                             completeAppliedReset(state, now)
                         }
                         accepted?.installed?.()
-                        return { applied, approx, completedReset: completesReset }
+                        return { applied: receipt, approx, completedReset: completesReset }
                     },
                     abandon: ({ accepted }: ExplicitQueueCandidate) => accepted?.abandon?.(),
                 }

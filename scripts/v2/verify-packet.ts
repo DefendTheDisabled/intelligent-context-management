@@ -143,6 +143,7 @@ try {
             env,
             stdout: "pipe",
             stderr: "pipe",
+            windowsHide: true,
         })
         const stdout = new Response(child.stdout).text(),
             stderr = new Response(child.stderr).text()
@@ -181,6 +182,7 @@ try {
         cwd: scratch,
         env,
         windowsVerbatimArguments: process.platform === "win32",
+        windowsHide: true,
     })
     let stdout = "",
         stderr = ""
@@ -212,6 +214,7 @@ try {
         env,
         encoding: "utf8",
         windowsVerbatimArguments: process.platform === "win32",
+        windowsHide: true,
     })
     assert.equal(versionRun.status, 0, versionRun.stderr)
     const versionLines = versionRun.stdout
@@ -229,7 +232,7 @@ try {
     // workspace-only exports resolve nothing.
     const hostRepo = process.env.ICM_HOST_REPO
     assert.ok(hostRepo, "Set ICM_HOST_REPO to the OpenCode host repository; the packed-host check reads its plugin package at the C0 pin")
-    const show = (path: string) => execFileSync("git", ["-C", hostRepo, "show", `${pin}:${path}`], { encoding: "utf8" })
+    const show = (path: string) => execFileSync("git", ["-C", hostRepo, "show", `${pin}:${path}`], { encoding: "utf8", windowsHide: true })
     const hostPackage = JSON.parse(show("packages/plugin/package.json"))
     const workspaceOnly: string[] = JSON.parse(/workspaceOnly:\s*(\[[^\]]*\])/.exec(show("packages/plugin/script/pack.ts"))![1])
     const packedExports = Object.fromEntries(
@@ -273,7 +276,7 @@ try {
         return run(probeCode(arm))
     }
     async function run(script: string) {
-        const child = Bun.spawn([process.execPath, "-e", script], { cwd: scratch, env, stdout: "pipe", stderr: "pipe" })
+        const child = Bun.spawn([process.execPath, "-e", script], { cwd: scratch, env, stdout: "pipe", stderr: "pipe", windowsHide: true })
         const stdout = new Response(child.stdout).text(),
             stderr = new Response(child.stderr).text()
         const code = await child.exited

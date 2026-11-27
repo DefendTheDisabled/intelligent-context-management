@@ -378,7 +378,7 @@ The most-used settings and their defaults; [`icm.schema.json`](../icm.schema.jso
         "settings": {
             // Tools whose outputs extract-distill and prune must not touch until promoted
             "protectedTools": [],
-            // Present applied summary/distillation fields as placeholders (restart to change)
+            // Show applied compress calls as `{}` with a note naming their block, applied distillations as placeholders
             "appliedCallPlaceholders": true
         },
         // extract-distill. "allow" registers a tool, "deny" does not; "ask" behaves as "allow".

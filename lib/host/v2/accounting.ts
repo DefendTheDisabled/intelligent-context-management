@@ -16,7 +16,7 @@ import { resolveRemovalRoute } from "../../messages/reasoning-credit"
 import { armPostManagementBaseline, estimatePostAnchorGrowth, isAtOrBeforeAnchor } from "../../state/post-management-baseline"
 import { prepareApplicationBaseline } from "../../tools/guarded-queue-accounting"
 import { cloneStateForValuation, ProjectionValuationError } from "../../tools/projection-queue-valuation"
-import { projectOverflow, resolveStepOverflowCounter, resolveOverflowCounterIdentity, enterOverflowPhase, type OverflowProjection } from "../../messages/overflow-protection"
+import { projectOverflow, outputInBase, resolveStepOverflowCounter, resolveOverflowCounterIdentity, enterOverflowPhase, type OverflowProjection } from "../../messages/overflow-protection"
 import { buildOverflowProjectionTransaction, degradedBatchTokens, degradedTokens, recordDegradation, resolveTransactionCounter, tryCount, tryCountBatch } from "../../messages/overflow-currency"
 import { classifyAsyncCallbacks } from "../../messages/async-task-return"
 import { buildManagementActiveView, resolveManagementActiveOutputs } from "../../messages/target-classification"
@@ -450,14 +450,20 @@ export function createIcmV2Accounting(options: {
             guard.degraded ||= priced.guard.degraded
             inputPrices.set(key, { ...cached, values: afterInputs })
             const delta = cut.revision === undefined ? { ...priced.delta, pre: Math.min(0, priced.delta.pre), post: priced.delta.total - Math.min(0, priced.delta.pre) } : priced.delta
-            return { delta, management: original.management && { ...original.management, total: (managementAfter === after ? priced : price(managementAfter)).delta.raw.total },
+            const managed = original.management ? (managementAfter === after ? priced : price(managementAfter)) : undefined
+            // CP-ctx-094 C-4, in memory only: the queue-only change as its own removal guard credits it.
+            const managementCredited = managed && (cut.revision === undefined ? Math.min(0, managed.guard.preDelta) : managed.guard.preDelta) + managed.guard.postDelta
+            // CP-ctx-094 C-5, in memory only: the whole revision's change as its removal guard credits it.
+            const credited = (cut.revision === undefined ? Math.min(0, priced.guard.preDelta) : priced.guard.preDelta) + priced.guard.postDelta
+            return { delta, management: original.management && { ...original.management, total: managed!.delta.raw.total }, managementCredited, credited,
                 scope: { ...cut, pre: delta.pre, post: delta.post, removal: priced.removal,
                 beforePost: priced.before.post, restoration: delta.restoration } }
         })
         check(current)
         return { delta: { ...values[0].delta, counter: counter.kind, body: body ?? undefined, management: values[0].management,
             inputTransitions: original.inputTransitions, scopes: values.map((value) => value.scope), ...(degraded.length ? { degraded } : {}) },
-            inputPrices, before, beforeBasis: pair[0], rendered: rendered[1], guard }
+            inputPrices, before, beforeBasis: pair[0], rendered: rendered[1], guard, managementCredited: values[0].managementCredited,
+            credited: values[0].credited }
     }
     const reprice = async (slot: RecordsSession, prep: Preparation, shown: CountingView, counter: OverflowTokenCounter, current?: () => boolean) => {
         const reading = prep.facts.reading, facts = slot.accounting!
@@ -496,9 +502,12 @@ export function createIcmV2Accounting(options: {
         return wholeRequestCounter(state, ownModel(prep.facts))
     }
     const forecastView = (valuation: SessionState, view: CountingView, counter: OverflowTokenCounter, request: LLMRequest | undefined,
-        fullView: boolean | undefined, anchorIndex: number) => projectOverflow(valuation, { ...config, compactionAuto: false,
+        fullView: boolean | undefined, anchorIndex: number, anchorOutputInBase = 0) => projectOverflow(valuation, { ...config, compactionAuto: false,
             contextAwareness: { ...config.contextAwareness, overflowProtection: { ...config.contextAwareness.overflowProtection, enabled: true } } },
-            view.messages, new Set(), counter, { offCharge: 0, actualPresentation: true, anchorIndex,
+            // CP-ctx-094 C-1: always explicit here, never the counting view's copied row usage: the reading's visible
+            // output, passed by the kernel only for an undebited base, bounds the reading row's own call input the
+            // growth walk may leave out. 0 (a net base, no reading, the whole-view count) declines the omission.
+            view.messages, new Set(), counter, { offCharge: 0, actualPresentation: true, anchorIndex, anchorOutputInBase,
                 prefixTexts: fullView && request ? [
                     ...request.system.flatMap((part) => part.type === "text" ? [part.text] : []),
                     ...(request.tools.length ? [JSON.stringify(request.tools)] : []),
@@ -638,7 +647,21 @@ export function createIcmV2Accounting(options: {
             }
         }
         if (!change) for (const term of marks) recordDegradation(transaction, term)
-        const projection = forecastView(valuation, view, counter, request, prep.fullViewRequired, view.anchorIndex)
+        // CP-ctx-094 C-1: the reading's output covers its own step's call inputs only while the base is that reading,
+        // undebited: no application being valued here (`change`), no held (derived) count standing in for it (a
+        // HOLD, or a held count whose commits a newer reading already covers), and no accounting commit since it (a
+        // credited removal, which a cold re-entry without a HOLD can also carry). Each guards different evidence.
+        // After any of these the base is a net figure, and how much of the original output it still holds cannot
+        // be established from it (a removal can spend output; an added summary refills the total, not that
+        // output), so the inputs keep their earlier charge. No numeric base: no omission.
+        const commitSinceReading = () => {
+            for (const revision of slot.accounting!.commits.keys())
+                if (reading.revision === undefined || revision > reading.revision) return true
+            return false
+        }
+        const outputHeld = !change && !held && typeof transaction?.base === "number" && !commitSinceReading()
+            ? outputInBase(reading.tokens.output, transaction.base) : 0
+        const projection = forecastView(valuation, view, counter, request, prep.fullViewRequired, view.anchorIndex, outputHeld)
         // CP-ctx-058 §5.4 on the reading path: a count failure in this walk is recorded on the valuation's own copy of
         // the step's transaction (`cloneStateForValuation`), never on the live ledger, and reaches the estimate, the
         // frame and the debug line through this result, as a whole count's does (`completeView`).
@@ -1047,7 +1070,9 @@ export function createIcmV2Accounting(options: {
                 primary ??= delta
                 if (cut) scopes.push({ ...cut, pre: delta.pre, post: delta.post, removal, beforePost: before.post, restoration: delta.restoration })
                 if (cut === pricingCuts[0]) {
-                    const observation = { view: afterView, restoration: restore, delta: { ...delta, counter: counter.kind }, relief: priced.relief }
+                    // CP-ctx-094 C-4: the guard's credited relief, on every route, as the B1 after-figure below admits it.
+                    const credited = (cut?.revision === undefined ? Math.min(0, guard.preDelta) : guard.preDelta) + guard.postDelta
+                    const observation = { view: afterView, restoration: restore, delta: { ...delta, counter: counter.kind }, relief: priced.relief, credited }
                     let figure: number | undefined
                     if (floor && frame?.counter?.kind === counter.kind && beforeView.anchorIndex >= 0 && afterView.anchorIndex < 0) {
                         // The change removes the reading's anchor. The kernel would count the after-view whole (anchor-
@@ -1061,8 +1086,9 @@ export function createIcmV2Accounting(options: {
                         // the floor offers withholding alone with the queue retained.
                         if (typeof frame.figure !== "number" || !Number.isFinite(frame.figure) || frame.degradation)
                             throw new FloorValuationDeferred("ICM floor after-figure has no counted before figure on the reading's basis; the queue is retained")
-                        const admittedPre = cut?.revision === undefined ? Math.min(0, guard.preDelta) : guard.preDelta
-                        figure = frame.figure - (admittedPre + guard.postDelta)
+                        // CP-ctx-094 C-1: the floor sizes on the restored estimate (the figure plus what C-1 left out of
+                        // it), so the after-figure starts there too; otherwise the add-back itself would read as relief.
+                        figure = frame.figure + (frame.projection?.anchorInputCovered ?? 0) - credited
                     } else if (floor && frame?.counter?.kind === counter.kind) {
                         const afterPartition = applicationPartition(afterView.messages, cut)
                         // Projection owns AFTER coverage; the writer's R72 closure above stays on its BEFORE cut.
@@ -1094,6 +1120,10 @@ export function createIcmV2Accounting(options: {
         if (installed) {
             savedCount = installed.adjustment.count
             effects = { ...effects, removalGuard: installed.adjustment,
+                // CP-ctx-094 C-5: what the installed count credits, as the removal guard admitted it. The
+                // adjustment above partitions the RAW total (`restoration-pricing.ts` composeReadingDelta), so its
+                // pre/post sum is not this; a contradicted removal credits nothing however much it removed.
+                ...(typeof observations[0]?.credited === "number" ? { creditedRelief: observations[0].credited } : {}),
                 ...(input.finished.purpose === "withholding-recovery" ? { acceptedInstallation: installed } : {}) }
         }
         // N-5: every caller's projected state already ran v1's install, which credits the estimate and
@@ -1104,14 +1134,18 @@ export function createIcmV2Accounting(options: {
             totalManageTokens: Math.max(0, original.state.stats.totalManageTokens - original.effects.credit + credit) },
             // R-92: v1 saves the accepted binding with every write; an application commit carries it.
             readingBinding: readingBindingFor(policy(slot)) }
-        const beforeIDs = new Map(input.beforeInputs.flatMap((record) => record.kind === "replace" && record.field === "tool.input" ? [[`${record.target.messageID}\0${record.target.callID}`, record]] : []))
-        const afterIDs = new Map(input.afterInputs.flatMap((record) => record.kind === "replace" && record.field === "tool.input" ? [[`${record.target.messageID}\0${record.target.callID}`, record]] : []))
+        // CP-ctx-090 C8: input and result timelines; an input transition keeps its earlier key bytes.
+        type Applied = { readonly id: string; readonly field: "tool.input" | "tool.output"; readonly target: { readonly messageID: string; readonly callID: string } }
+        const keyed = (records: typeof input.beforeInputs) => new Map(records.flatMap((record): [string, Applied][] =>
+            record.kind === "replace" && (record.field === "tool.input" || record.field === "tool.output") && typeof (record.target as { callID?: unknown }).callID === "string"
+                ? [[`${record.target.messageID}\0${(record.target as { callID: string }).callID}\0${record.field}`, record as unknown as Applied]] : []))
+        const beforeIDs = keyed(input.beforeInputs), afterIDs = keyed(input.afterInputs)
         const transitions = [...new Set([...beforeIDs.keys(), ...afterIDs.keys()])].flatMap((key) => {
             const before = beforeIDs.get(key), after = afterIDs.get(key), record = before ?? after!
             const present = (messages: WithParts[]) => messages.some((message) => message.info.id === record.target.messageID &&
                 message.parts.some((part) => part.type === "tool" && part.callID === record.target.callID))
             if (!present(beforeView.messages) && !present(afterView.messages)) return []
-            return before?.id === after?.id ? [] : [transitionKey(record.target.messageID, record.target.callID!, before?.id ?? null, after?.id ?? null)]
+            return before?.id === after?.id ? [] : [transitionKey(record.target.messageID, record.target.callID, before?.id ?? null, after?.id ?? null, record.field)]
         })
         const delta = { ...deltas[0], inputTransitions: transitions, management: { total: management, epoch: state.stats.counterEpoch ?? null },
             currencies: deltas.slice(1).map((delta) => ({ ...delta, inputTransitions: transitions })) }
@@ -1125,7 +1159,8 @@ export function createIcmV2Accounting(options: {
         check(current)
         // Publish only with a successful return, after every count/state calculation.
         if (observe) for (const observation of observations) observe(observation)
-        return { delta, state, effects }
+        // CP-ctx-096: the after-render's block suppression, for the restore selection's advance at installation.
+        return { delta, state, effects, suppressed: new Set(rendered.afterState.renderSuppressedBlockIds) }
     }
     const valueApplication: ValueIcmApplication = (input, observe, current) => value(input, observe, false, [], current)
     const adoptInstallation = (sessionID: string, installed: AccountingInstallation | undefined, delta: unknown, revision: number, subject?: RecordsSession) => {
@@ -1319,6 +1354,12 @@ export function createIcmV2Accounting(options: {
                     preAnchorDelta: raw.pre, postAnchorDelta: raw.post, credit: Math.max(0, deltas[0].management?.total ?? 0),
                     removalGuard: installed?.adjustment, perIntentBefore, perIntentSummaryAfter, perIntentSiblingDelta: new Map(),
                     acceptedStatsEpoch: state.stats.counterEpoch,
+                    // CP-ctx-094 C-4: what the accepted queue alone recovered, as its own guard credits it (the
+                    // installation's guard above covers the whole revision, withholding included).
+                    ...(typeof primary.managementCredited === "number" ? { acceptedQueueCredited: primary.managementCredited } : {}),
+                    // CP-ctx-094 C-5: where a count was installed, the accepted queue's credited change (the
+                    // revision's, when it carries no separate management pricing).
+                    ...(installed ? { creditedRelief: typeof primary.managementCredited === "number" ? primary.managementCredited : primary.credited } : {}),
                     acceptedInstallation: installed,
                     acceptedProducts: { outputAuthority: rendered.afterState.outputAuthority, manage: rendered.afterState.manage,
                         accumulationAnchor: accumulationAnchor ?? undefined } } }

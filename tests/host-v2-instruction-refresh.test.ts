@@ -30,7 +30,9 @@ import { injectedModernRegistry } from "./cp058-injected-modern-registry.js"
 import { setContextCount } from "../lib/state/context-count.js"
 import { createDistillTool, createExecuteTool as kernelExecuteTool } from "./kernel-tool-context.js"
 import { callbackEnvelopePrefix, callbackEnvelopeSuffix } from "../lib/messages/async-task-return.js"
-import { beforeCp080, CP080_PARAGRAPH, CP080_PROVENANCE, R20_SHELL } from "./cp080-prompt-fences"
+import { beforeCp080, CP080_PARAGRAPH, R20_SHELL } from "./cp080-prompt-fences"
+import { beforeCp090 } from "./cp090-prompt-fences"
+import { CP090_R8_PROVENANCE } from "./cp090-r8-prompt-fences"
 import { execFileSync } from "node:child_process"
 import { readFileSync } from "node:fs"
 
@@ -427,13 +429,14 @@ describe("CP-ctx-080 I-4 and I11: the rendered prompt corpus", () => {
     it("the source fence: system.md is its M3b base with exactly these two edits, latest provenance; the inverse rejects confusables", () => {
         const payload = (value: string) => value.replaceAll("\r\n", "\n").replace(/^<!--[^\n]*-->\n/, "")
         const raw = readFileSync(new URL("../lib/prompts/system.md", import.meta.url), "utf8").replaceAll("\r\n", "\n")
-        assert.match(raw.split("\n")[0], CP080_PROVENANCE)
+        assert.match(raw.split("\n")[0], CP090_R8_PROVENANCE)
         const current = payload(raw)
         const base = payload(execFileSync("git", ["show", "d0292231:lib/prompts/system.md"],
             { encoding: "utf8", cwd: new URL("..", import.meta.url) }))
         const boundary = "Let signal value decide what deserves refinement."
         assert.equal(base.split(boundary).length - 1, 1)
-        assert.equal(current, base.replace(boundary, `${boundary}\n\n${CP080_PARAGRAPH}`).replace(R20_SHELL.current, R20_SHELL.proposed))
+        // CP-ctx-090's later clause edit is inverted first; the M3b layer is then exactly these two edits.
+        assert.equal(beforeCp090(current), base.replace(boundary, `${boundary}\n\n${CP080_PARAGRAPH}`).replace(R20_SHELL.current, R20_SHELL.proposed))
         assert.equal(beforeCp080(current), base)
         assert.equal(current.split(CP080_PARAGRAPH).length - 1, 1)
         const confusable = `\n\n${CP080_PARAGRAPH.replace("may not carry", "might not carry")}`

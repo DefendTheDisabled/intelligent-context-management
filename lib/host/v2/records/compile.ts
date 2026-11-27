@@ -22,6 +22,7 @@ import type { CoreAuthor, CoreCommit, CoreRecord, CoreResult, CoreView, RecordCo
 import { ICM_RECORD_META_VERSION, type IcmRecordMeta } from "./meta"
 import { CorePreInstallRefusal } from "./errors"
 import type { AppliedCallPlan } from "../applied-calls"
+import { finalizeAppliedCallPlan, ordinaryRecordCalls } from "../applied-call-display"
 import {
     prepareAppliedCallRestore,
     acceptedAppliedCallRestore,
@@ -107,6 +108,9 @@ export function compileRecordChange(
     const withholdingRetire = new Set(finished.withholding?.retire)
     for (const entry of basis.view.records)
         if (!entry.retired && !entry.masked && entry.record && !withholdingRetire.has(entry.id)) {
+            // CP-ctx-090 C5 rule 5: an ordinary record never supersedes an applied-call record. The applied-call plan
+            // retires those of a call this change writes (`ordinaryRecordCalls`), so nothing depends on them.
+            if ((entry.meta as { kind?: unknown } | undefined)?.kind === "applied-call") continue
             for (const key of bodyKeys(entry.record))
                 currentBodies.set(key, (currentBodies.get(key) ?? new Set()).add(entry.id))
             if (entry.kind === "omit" && entry.unit)
@@ -561,6 +565,10 @@ export function compileRecordChange(
         throw new Error(
             `ICM compiler region target does not classify: ${pendingRegions.keys().next().value}`,
         )
+    // CP-ctx-090 C5 rule 8: a no-op when the caller planned with `takenOver`; otherwise it keeps the commit valid.
+    if (appliedCalls)
+        appliedCalls = finalizeAppliedCallPlan(appliedCalls, basis.view,
+            ordinaryRecordCalls([...records, ...finished.withholding?.records ?? []]))
     if (appliedCalls) {
         records.push(...appliedCalls.records)
         supersede.push(

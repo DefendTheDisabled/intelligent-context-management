@@ -421,7 +421,9 @@ export function createIcmV2RequestDriver(options: {
         const queues = receipts.flatMap((receipt) => receipt.queueApplied ? [receipt.queueApplied] : [])
         state.overflowQueueAppliedThisStep = queues.length ? {
             opCount: queues.reduce((n, queue) => n + queue.opCount, 0),
-            totalDelta: queues.reduce((n, queue) => n + queue.totalDelta, 0),
+            // CP-ctx-094 C-4: a sum with an unknown term is unknown, never the known terms' total.
+            totalDelta: queues.some((queue) => queue.totalDelta === null) ? null
+                : queues.reduce((n, queue) => n + (queue.totalDelta ?? 0), 0),
             completedReset: queues.some((queue) => queue.completedReset),
             guardedRemoval: queues.some((queue) => queue.guardedRemoval),
         } : undefined

@@ -6,13 +6,33 @@ import type { CoreCommit, CoreRecord, CoreRecordView, CoreView, RecordCore } fro
 import { readHandoverBoundary, scopeToHandover } from "./handover"
 import { IcmV2Superseded } from "./superseded"
 
-type InputRecord = Extract<CoreRecord, { field: "tool.input" }>
+/** CP-ctx-090: an applied-call record replaces a call's input or (a compress T pair) its result. */
+type InputRecord = Extract<CoreRecord, { kind: "replace"; field: "tool.input" | "tool.output" }>
+type AppliedField = InputRecord["field"]
+const isAppliedReplace = (record: CoreRecord | undefined): record is InputRecord =>
+    record?.kind === "replace" && (record.field === "tool.input" || record.field === "tool.output")
 export interface AppliedCallRestoredInput {
     readonly messageID: SessionMessage.ID
     readonly seq: number
     readonly callID: string
-    readonly full: Readonly<Record<string, unknown>>
-    readonly previous: Readonly<Record<string, unknown>>
+    /** Absent on facts from before CP-ctx-090, which were inputs. */
+    readonly field?: AppliedField
+    readonly full: Readonly<Record<string, unknown>> | string
+    readonly previous: Readonly<Record<string, unknown>> | string
+}
+/** A stored tool item's result as ICM reads it (`evidence.ts`): its text items joined. */
+export function rawToolOutput(part: { readonly state: any }): string | undefined {
+    if (part.state?.status !== "completed") return undefined
+    return ((part.state.content ?? []) as { type: string; text?: string }[])
+        .filter((item) => item.type === "text")
+        .map((item) => item.text ?? "")
+        .join("\n\n")
+}
+/** The stored value an applied-call record of `field` replaces, or undefined when it is unavailable. */
+export function rawFieldValue(part: { readonly state: any }, field: AppliedField): unknown {
+    if (field === "tool.output") return rawToolOutput(part)
+    const input = part.state?.input
+    return input && typeof input === "object" && !Array.isArray(input) ? input : undefined
 }
 export interface AppliedCallRestore {
     readonly revision: number
@@ -69,8 +89,8 @@ async function inputsFor(
         const record = before.record
         if (
             after &&
-            record?.kind === "replace" &&
-            record.field === "tool.input" &&
+            isAppliedReplace(record) &&
+            record.field === after.field &&
             record.target.messageID === after.target.messageID &&
             record.target.callID === after.target.callID &&
             same(record.value, after.value)
@@ -91,7 +111,7 @@ async function inputsFor(
     const seqs = new Map(view.rows.map((row) => [row.id, row.seq]))
     return transitions.flatMap(({ revision, before, after }) => {
         const record = before.record
-        if (record?.kind !== "replace" || record.field !== "tool.input")
+        if (!isAppliedReplace(record))
             throw new Error(`ICM restoration input record unavailable: ${before.id}`)
         const target = { recordID: before.id, ...record.target }
         const row = byID.get(record.target.messageID)
@@ -107,8 +127,8 @@ async function inputsFor(
             if (row || !seqs.has(record.target.messageID)) observe?.(target, false)
             return []
         }
-        const full = part.state.input
-        if (!full || typeof full !== "object" || Array.isArray(full))
+        const full = rawFieldValue(part, record.field) as AppliedCallRestoredInput["full"] | undefined
+        if (full === undefined)
             throw new Error(`ICM restoration raw input malformed: ${before.id}`)
         const restoring = restoresInput(record.value, after?.value ?? full, full)
         observe?.(target, restoring)
@@ -122,6 +142,7 @@ async function inputsFor(
                     messageID: record.target.messageID,
                     seq,
                     callID: record.target.callID,
+                    ...(record.field === "tool.output" ? { field: record.field } : {}),
                     full: structuredClone(full),
                     previous: structuredClone(record.value),
                 } satisfies AppliedCallRestoredInput,
@@ -166,7 +187,8 @@ export async function prepareAppliedCallRestore(
         return {
             revision: 0,
             before,
-            ...(!retire.has(candidate.id) && next?.kind === "replace" && next.field === "tool.input"
+            ...(!retire.has(candidate.id) && isAppliedReplace(next) && isAppliedReplace(before.record) &&
+                next.field === before.record.field
                 ? { after: next }
                 : {}),
         }
@@ -177,8 +199,7 @@ export async function prepareAppliedCallRestore(
         const record = before.record
         if (
             !after &&
-            record?.kind === "replace" &&
-            record.field === "tool.input" &&
+            isAppliedReplace(record) &&
             full.rows.some((row) => row.id === record.target.messageID)
         )
             observe?.({ recordID: before.id, ...record.target }, true)
@@ -199,7 +220,8 @@ export function acceptedAppliedCallRestore(
 export interface AppliedCallHead {
     readonly recordID: string
     readonly createdRevision: number
-    readonly value: Readonly<Record<string, unknown>>
+    /** An input head's object, or (CP-ctx-090) a result head's text. */
+    readonly value: Readonly<Record<string, unknown>> | string
 }
 export interface AppliedCallHeadTransition {
     readonly revision: number
@@ -210,6 +232,10 @@ export interface AppliedCallHeadTransition {
     readonly authorKind: CoreView["commits"][number]["authorKind"] | null
     readonly hasDelta: boolean
     readonly deltaStale: boolean
+    /** CP-ctx-090 (code review R3-M2): what the field presents with no applied-call head just before and at this
+     * revision: the ordinary record effective then, or the raw value. Absent means the call's `full`. */
+    readonly beforeBare?: Readonly<Record<string, unknown>> | string
+    readonly afterBare?: Readonly<Record<string, unknown>> | string
 }
 export interface AppliedCallAccountingView {
     readonly revision: number
@@ -218,7 +244,12 @@ export interface AppliedCallAccountingView {
         readonly messageID: SessionMessage.ID
         readonly seq: number
         readonly callID: string
-        readonly full: Readonly<Record<string, unknown>>
+        /** CP-ctx-090: the field this timeline replaces; absent means the input. Each field has its own item. */
+        readonly field?: AppliedField
+        /** The field's value with no applied-call head now: the effective ordinary record, else raw. */
+        readonly full: Readonly<Record<string, unknown>> | string
+        /** The same at the reading cut (`afterRevision`); absent means `full`. */
+        readonly readingBare?: Readonly<Record<string, unknown>> | string
         readonly atReading: AppliedCallHead | null
         readonly current: AppliedCallHead | null
         readonly transitions: readonly AppliedCallHeadTransition[]
@@ -259,7 +290,12 @@ export async function readAppliedCallAccounting(
             .flatMap((entry) => entry.targets),
     )
     if (!changedRows.size) return { revision: view.revision, afterRevision, calls: [] }
-    if (view.records.some((entry) => applied(entry) && !entry.record)) {
+    // CP-ctx-090 (code review M04, R3-M2): an ordinary replacement of the same call and field is what that field
+    // presents while no applied-call head is live. Which one depends on the revision, so every such record is read
+    // (retired and superseded ones too) and the field's no-head value is resolved at each cut below.
+    const ordinary = (entry: CoreRecordView) => !applied(entry) && entry.kind === "replace" &&
+        entry.targets.some((id) => changedRows.has(id))
+    if (view.records.some((entry) => (applied(entry) || ordinary(entry)) && !entry.record)) {
         view = await core.view(facts.sessionID, { presented: false, bodies: true })
         view = scopeToHandover(view, await readHandoverBoundary(core, facts.sessionID, view))
     }
@@ -269,9 +305,9 @@ export async function readAppliedCallAccounting(
     for (const entry of view.records.filter(applied)) {
         if (!entry.targets.some((id) => changedRows.has(id))) continue
         const record = entry.record
-        if (record?.kind !== "replace" || record.field !== "tool.input")
+        if (!isAppliedReplace(record))
             throw new Error(`ICM accounting input record unavailable: ${entry.id}`)
-        const key = `${record.target.messageID}\0${record.target.callID}`
+        const key = `${record.target.messageID}\0${record.target.callID}\0${record.field}`
         const group = groups.get(key) ?? []
         group.push(entry)
         groups.set(key, group)
@@ -281,6 +317,12 @@ export async function readAppliedCallAccounting(
     const byID = new Map(rows.map((row) => [row.id, row])),
         seqs = new Map(view.rows.map((row) => [row.id, row.seq]))
     const commits = new Map(view.commits.map((commit) => [commit.revision, commit]))
+    const successors = new Map<string, CoreRecordView[]>()
+    for (const entry of view.records)
+        if (ordinary(entry) && isAppliedReplace(entry.record)) {
+            const key = `${entry.record.target.messageID}\0${entry.record.target.callID}\0${entry.record.field}`
+            successors.set(key, [...(successors.get(key) ?? []), entry])
+        }
     const head = (entries: readonly CoreRecordView[], at: number): AppliedCallHead | null => {
         const live = entries.filter(
             (entry) => entry.createdSeq <= at && (!entry.retired || entry.retired.rev > at),
@@ -301,16 +343,28 @@ export async function readAppliedCallAccounting(
     const calls: AppliedCallAccountingView["calls"][number][] = []
     for (const entries of groups.values()) {
         const target = (entries[0].record as InputRecord).target,
+            field = (entries[0].record as InputRecord).field,
             row = byID.get(target.messageID)
         const part =
             row?.type === "assistant"
                 ? row.content.find((item) => item.type === "tool" && item.id === target.callID)
                 : undefined
         if (part?.type !== "tool") continue // A removed call is not presented or charged.
-        const full = part.state.input,
+        const raw = rawFieldValue(part, field) as Readonly<Record<string, unknown>> | string | undefined,
             seq = seqs.get(target.messageID)
-        if (!full || typeof full !== "object" || Array.isArray(full) || seq === undefined)
+        if (raw === undefined || seq === undefined)
             throw new Error("ICM accounting raw input or row sequence unavailable")
+        const ordinaryEntries = successors.get(`${target.messageID}\0${target.callID}\0${field}`) ?? []
+        /** The field with no applied-call head at revision `at`: the ordinary record effective then, else raw. Core can
+         * hold overlapping ordinary siblings after a revert or fork and presents the later one (`present.ts`, records
+         * applied in order), so this takes the last live, unsuperseded one rather than asserting there is one (R4-S1). */
+        const bare = (at: number) => {
+            const live = ordinaryEntries.filter((entry) => entry.createdSeq <= at && (!entry.retired || entry.retired.rev > at))
+            const masked = new Set(live.flatMap((entry) => entry.supersedes))
+            const effective = live.filter((entry) => !masked.has(entry.id)).at(-1)
+            return structuredClone((effective?.record as InputRecord | undefined)?.value ?? raw) as Readonly<Record<string, unknown>> | string
+        }
+        const full = bare(view.revision)
         const revisions = [
             ...new Set(
                 entries.flatMap((entry) => [
@@ -334,6 +388,7 @@ export async function readAppliedCallAccounting(
                     authorKind: commit?.authorKind ?? null,
                     hasDelta: commit?.delta !== undefined,
                     deltaStale: commit?.deltaStale ?? false,
+                    ...(ordinaryEntries.length ? { beforeBare: bare(revision - 1), afterBare: bare(revision) } : {}),
                 },
             ]
         })
@@ -341,7 +396,9 @@ export async function readAppliedCallAccounting(
         calls.push({
             ...target,
             seq,
-            full: structuredClone(full),
+            ...(field === "tool.output" ? { field } : {}),
+            full,
+            ...(ordinaryEntries.length ? { readingBare: bare(afterRevision) } : {}),
             atReading: head(entries, afterRevision),
             current: head(entries, view.revision),
             transitions,

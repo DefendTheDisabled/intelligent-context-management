@@ -427,12 +427,23 @@ async function management() {
         { data: { name: "extract-distill", state: { input: { targets: [{ distillation: distillation + "X" }] } } } }, "cp077.raw-distillation")
     const originalC = inputItem(applied, "compress", "cp077.raw-summary")
     gate("cp077.raw-authored-inputs-retained", originalC.data.state.input.content.summary === summary && originalD.data.state.input.targets[0].distillation === distillation)
+    // CP-ctx-088 code review S1: the marker must name this call's own product block, and the preserved
+    // `content` object must carry the stored range. A missing `content` or another block fails.
+    const productC = activeProducts(applied).find((r) => meta(r)?.kind === "exact-compress" &&
+        (meta(r)?.authored?.callId ?? r.body?.record?.meta?.authored?.callId) === originalC.call_id)
+    const blockC = productC && meta(productC)?.blockId
+    const rawC = originalC.data.state.input
     let placeholderLoads = 0
     for (let index = 0; index < 2; index++) {
         const dc = calls(h.body, "extract-distill").find((call: any) => call.id === originalD.call_id)
         const cc = calls(h.body, "compress").find((call: any) => call.id === originalC.call_id)
+        // CP-ctx-088 C1: the applied compress call shows no `content.summary` and names its block in `applied_as`;
+        // extract-distill keeps CP-083's in-field stub.
+        const shownC = cc && argsOf(cc)
         const okay = dc && cc && argsOf(dc).targets[0].distillation === "[this text is a placeholder stub; the distillation was applied to this target]" &&
-            /^\[this text is a placeholder stub; this call's summary was applied as block b\d+\]$/.test(argsOf(cc).content.summary)
+            typeof shownC.content === "object" && shownC.content !== null && !("summary" in shownC.content) &&
+            shownC.content.startId === rawC.content.startId && shownC.content.endId === rawC.content.endId &&
+            Number.isSafeInteger(blockC) && shownC.applied_as === `b${blockC}` && Object.keys(shownC).at(-1) === "applied_as"
         observations.push({ type: "cp077-input-hiding", n: h.entry.n, visible: Boolean(okay) })
         if (okay) { placeholderLoads++; break }
         h = (await command(h, "icm-cmd context-status")).held

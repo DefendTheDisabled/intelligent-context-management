@@ -637,8 +637,20 @@ export function createIcmV2DriverServices(options: {
         return result
     }
     const accounting = { ...kernel, select, applied, preRender, prepared, project, floor: floor.floor }
+    // CP-ctx-096: ICM's own deliberate application (the tool bridge: execute-management and the operator's sweep) holds
+    // the restore selection's warm proof aside instead of only dropping it, and its live installation advances it
+    // (`ownApplication`) when the accepted commit provably changed nothing the selection derives beyond the installed
+    // state. Every other application (the floor's tier zero) still drops the proof, as `applied` above does.
+    const appliedOwn: IcmV2Accounting["applied"] = (...args) => {
+        kernel.applied(...args)
+        advancedOwn.delete(args[0])
+        restoreSelection.holdForApplication(args[0], args[2])
+        options.applied(...args)
+    }
     const toolBridge = recordsToolBridge(context, getSlot, config, logger, {
-        select, valueApplication: kernel.valueApplication, revalue: kernel.revalue, applied,
+        select, valueApplication: kernel.valueApplication, revalue: kernel.revalue, applied: appliedOwn,
+        ownApplication: (id, transition) => { restoreSelection.advanceApplication(id, transition) },
+        ownApplicationAbandoned: (id, revision) => { restoreSelection.releaseApplication(id, revision) },
         publicationFence: withholding.publicationFence,
         // Gap Phase 2 P5-b: an `execute` read's capture, qualified at that application's live installation.
         ...(options.changes && options.changesRevision ? { recovery: {
@@ -932,9 +944,11 @@ export function createIcmV2DriverServices(options: {
             // on the next request. Any other record, or a retired record not provably an input
             // replacement, leaves the selection to re-derive as before. "Applied-call" metadata is
             // the selection's own discriminator: the record-graph reader routes exactly those records
-            // out of the graph (records/read.ts), whereas a journal-prune tool.input stays in it.
+            // out of the graph (records/read.ts), whereas a journal-prune tool.input stays in it. CP-ctx-090: a
+            // compress pair's result replacement is the same kind of record, and ICM never retires an applied-call
+            // record another owner's record supersedes, so such a commit's closure reaches only applied-call records.
             const input = (record: { kind?: string; field?: string; meta?: unknown } | undefined) =>
-                record?.kind === "replace" && record.field === "tool.input" &&
+                record?.kind === "replace" && (record.field === "tool.input" || record.field === "tool.output") &&
                 (record.meta as { kind?: unknown } | undefined)?.kind === "applied-call"
             const byID = new Map(view.records.map((entry) => [entry.id, entry.record]))
             if (batch.records.every(input) && (batch.retire ?? []).every((id) => input(byID.get(id))) &&

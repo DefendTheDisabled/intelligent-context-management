@@ -562,16 +562,19 @@ describe("extract-distill tool staging", () => {
         const capture = { prompts: [] as string[] }
         const tool = createDistillTool(context(state, makeClient(messages, capture), config)) as any
 
-        const invalid = await tool.execute(
-            { targets: [{ id: "missing-ref", distillation: "short" }] },
-            // `messageID` is required since staging began resolving its own §2.14 authored
-        // position (`resolveAuthoredKey(messages, toolCtx.messageID, …)`). Empty is the
-        // faithful value here: no message resolves, so the scan returns null and the intent
-        // carries no authored key — legitimate under Strain-1, which makes the key optional
-        // at the intent and required only at bind.
-        { sessionID: null as any, messageID: "" },
+        // CP-ctx-087 C7: a call whose every target fails throws, as prune's does.
+        await assert.rejects(
+            () => tool.execute(
+                { targets: [{ id: "missing-ref", distillation: "short" }] },
+                // `messageID` is required since staging began resolving its own §2.14 authored
+                // position (`resolveAuthoredKey(messages, toolCtx.messageID, …)`). Empty is the
+                // faithful value here: no message resolves, so the scan returns null and the intent
+                // carries no authored key — legitimate under Strain-1, which makes the key optional
+                // at the intent and required only at bind.
+                { sessionID: null as any, messageID: "" },
+            ),
+            /Extract-distill failed for all targets:/,
         )
-        assert.match(invalid, /Extract-distill failed for all targets:/)
         assert.equal(state.stagedOps.length, 0)
 
         await assert.rejects(
@@ -584,9 +587,10 @@ describe("extract-distill tool staging", () => {
             /Missing targets/,
         )
 
-        const { result } = await runDistill(state, messages, config, "msg0001-task01")
-
-        assert.match(result, /Extract-distill failed for all targets:/)
+        await assert.rejects(
+            () => runDistill(state, messages, config, "msg0001-task01"),
+            /Extract-distill failed for all targets:/,
+        )
         assert.equal(state.stagedOps.length, 0)
         assert.deepEqual(state.outputAuthority.outputs.revisions, {}, "no replacement authority")
         assert.deepEqual(state.outputAuthority.records, [], "no compression authority")
@@ -1055,9 +1059,10 @@ describe("execute-management tool", () => {
         // (`24` committed, `24 + 90 = 114` removed). The totals it feeds are identical, which is
         // what `~370`/`~382` above establish.
         assert.match(capture.prompts[0], /compress 1 \(~114→~24\)/)
-        // CP-ctx-085: the figure is the queue's signed net change, not "recovered" room.
-        assert.match(capture.prompts[0], / ~370 net removed; session total ~382 tokens managed\./)
-        assert.doesNotMatch(capture.prompts[0], /recovered/)
+        // CP-ctx-094: the figure is what the application recovered as ICM credits it; with no removal guard, the
+        // raw total its count was credited with.
+        assert.match(capture.prompts[0], / ~370 tokens recovered; session total ~382 tokens managed\./)
+        assert.doesNotMatch(capture.prompts[0], /net (removed|added)|no net change/)
     })
 
     // User request 2026-10-09: the operator's execute report states the approximate size of the
@@ -1417,16 +1422,19 @@ describe("CP-042 observable retry state", () => {
         const allTool = createDistillTool(
             context(allFailed, makeClient(messages, allCapture), makeConfig()),
         ) as any
-        const allResult = await allTool.execute(
-            { targets: [{ id: "msg9999-badref", distillation: "x" }] },
-            // `messageID` is required since staging began resolving its own §2.14 authored
-        // position (`resolveAuthoredKey(messages, toolCtx.messageID, …)`). Empty is the
-        // faithful value here: no message resolves, so the scan returns null and the intent
-        // carries no authored key — legitimate under Strain-1, which makes the key optional
-        // at the intent and required only at bind.
-        { sessionID: null as any, messageID: "" },
+        // CP-ctx-087 C7: the all-target failure throws; the retry flag is set by the catch.
+        await assert.rejects(
+            () => allTool.execute(
+                { targets: [{ id: "msg9999-badref", distillation: "x" }] },
+                // `messageID` is required since staging began resolving its own §2.14 authored
+                // position (`resolveAuthoredKey(messages, toolCtx.messageID, …)`). Empty is the
+                // faithful value here: no message resolves, so the scan returns null and the intent
+                // carries no authored key — legitimate under Strain-1, which makes the key optional
+                // at the intent and required only at bind.
+                { sessionID: null as any, messageID: "" },
+            ),
+            /failed for all targets/,
         )
-        assert.match(allResult, /failed for all targets/)
         assert.equal(allFailed.turnHasUnresolvedManagementRetry, true)
         assert.equal(allFailed.managementActivityGeneration, 0)
 

@@ -20,7 +20,6 @@ import { createCertifiedSiblingValuer } from "../lib/messages/certified-closure-
 import { resolveQueueCurrencyIdentity } from "../lib/messages/overflow-protection"
 import { activeOrdinaryCounter, countBody } from "../lib/state/ordinary-accounting"
 import { saveSessionState } from "./v1-sidecar-save"
-import { appliedSummaryPlaceholder } from "../lib/messages/active-representation"
 
 /**
  * The overflow arms' applier was v1's tier zero (`applyQueueOnOverflowPreflight`), removed from
@@ -223,8 +222,9 @@ describe("CP077 E1 — reverse-direction projection", () => {
 
     it("T-22 bound counter changes choose the smaller input and each resulting projection covers the request", async (t) => {
         const f = fixture(); highCapacity(f)
-        // CP-ctx-083: longer than the 78-character stub, yet fewer tokens than it under a tokenizer.
-        const authored = "a".repeat(96)
+        // CP-ctx-088: leaving out this summary shortens the input, so byte length falls, but o200k
+        // counts more tokens for `"applied_as":"b1"` than the removed dashes and key cost.
+        const authored = "-".repeat(40)
         await compress(f, authored); await execute(f)
         const identities = [
             { providerId: "cp077-unknown", modelId: "cp077-unknown-model", apiModelId: "cp077-unknown-model" },
@@ -256,18 +256,21 @@ describe("CP077 E1 — reverse-direction projection", () => {
                 assert.equal(counter.kind, "bytelen", "P is the declared unknown-route incumbent, not ordinary E")
                 assert.notEqual(counter.kind, selectedBodyCounter(f.state).profileId)
             }
-            const full = JSON.stringify(findTool(f.raw, "compress-call").state.input)
-            const hypothetical = structuredClone(findTool(f.raw, "compress-call").state.input)
-            hypothetical.content.summary = appliedSummaryPlaceholder(1)
+            const stored = findTool(f.raw, "compress-call").state.input
+            const full = JSON.stringify(stored)
+            // CP-ctx-088 C1: what the call shows when it qualifies.
+            const { summary: _summary, ...content } = stored.content
+            const hypothetical = { ...stored, content, applied_as: "b1" }
+            assert.ok(JSON.stringify(hypothetical).length < full.length, "FIXTURE GUARD: serialized-shorter")
             const falls = counter.count(JSON.stringify(hypothetical)) < counter.count(full)
             assert.equal(falls, i !== 1, "both counter identities discriminate the borderline call")
             const view = render(f, f.raw)
-            assert.equal(findTool(view, "compress-call").state.input.content.summary,
-                falls ? hypothetical.content.summary : authored)
+            assert.equal(JSON.stringify(findTool(view, "compress-call").state.input),
+                JSON.stringify(falls ? hypothetical : stored))
             const speculative = resolveRemovedMassRepresentation(f.state, f.config, f.raw, ["compress-author"], [])!
             assert.ok(speculative)
-            assert.equal(findTool(speculative.removedCopy, "compress-call").state.input.content.summary,
-                findTool(view, "compress-call").state.input.content.summary, "subset valuation uses the same P-dependent input form")
+            assert.equal(JSON.stringify(findTool(speculative.removedCopy, "compress-call").state.input),
+                JSON.stringify(findTool(view, "compress-call").state.input), "subset valuation uses the same P-dependent input form")
             const diagnostic = analyzeTokens(f.state, f.raw, { overflowCounter: counter })
             const fullDiagnostic = analyzeTokens(f.state, f.raw, { overflowCounter: counter, appliedCallPlaceholders: false })
             assert.equal(diagnostic.categoriesUnavailable, null)

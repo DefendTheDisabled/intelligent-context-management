@@ -9,7 +9,7 @@ import { syncBuiltinESMExports } from "node:module"
 import ts from "typescript"
 import server from "../server"
 import { createFake } from "../.c0/packages/core/test/acf/context/fake"
-import { SESSION, facts, decodeRow } from "../.c0/packages/core/test/acf/context/suite"
+import { SESSION, facts, decodeRow, tokens } from "../.c0/packages/core/test/acf/context/suite"
 import { defaultConfig, deepCloneConfig, getConfig } from "../lib/config"
 import { formatContextFigure } from "../lib/messages/inject"
 import { getDisplayCeiling, getEffectiveInputBoundary } from "../lib/shared-utils"
@@ -26,6 +26,7 @@ import { createIcmIpcServer } from "../lib/ipc-server"
 import { readerShell, shellCredential } from "./ipc-test-credential"
 import { createIcmV2State } from "../lib/host/v2/state"
 import { commitIcmV2State } from "../lib/host/v2/state-commit"
+import { exitManagementPhase } from "../lib/state/phase-lifecycle"
 import { __resetLogSweepForTests, handleLogSweep } from "../lib/commands/log-sweep"
 import { execFileSync } from "node:child_process"
 import { pathToFileURL } from "node:url"
@@ -1247,6 +1248,234 @@ test("CP-ctx-080 I12 control: with the seam there is no report and the registere
     } finally {
         await h.dispose()
     }
+})
+
+const CP093_MIXED = /did not apply or change your queue: this response also requested staging\. Check the staging results and restage only missing operations you still want\. Review the queue before calling execute-management in a later response\.$/
+const CP093_UNVERIFIED = /could not verify the response and did not apply or change your queue\. Check the phase/
+const cp093Running = (id: string, name = "execute-management", input: object = {}) => ({
+    type: "tool", id, name, state: { status: "running", input, metadata: {} }, time: { created: 300, ran: 300 },
+})
+const cp093Done = (id: string, name: string, text: string, input: object = {}) => ({
+    ...cp093Running(id, name, input), state: { status: "completed", input, content: [{ type: "text", text }] },
+    time: { created: 300, ran: 300, completed: 301 },
+})
+
+/** Core's C0 fake supplies real row/body and commit semantics. We control dispatch and updates to the
+ * row (not Core's scheduler) and call the actual activation's registered native definitions. */
+async function cp093Scene() {
+    const refreshes: unknown[] = []
+    const h = await harness({ refresh: async (input) => { refreshes.push(input); return { status: "unchanged" } } })
+    h.config.contextAwareness.mode = "compact"
+    h.config.contextAwareness.stepProtection = 0
+    h.config.stepProtection.enabled = false
+    const bodyReads: unknown[] = []
+    const readBody = h.core.domain.bodies
+    const gates: { read?: typeof readBody } = {}
+    h.ctx.context.bodies = (...args: Parameters<typeof readBody>) => {
+        bodyReads.push(args)
+        return (gates.read ?? readBody)(...args)
+    }
+    const model = facts().model
+    const contents = (id: string, content: unknown[], settled = false) => decodeRow({
+        id, type: "assistant", agent: "build", model, content,
+        time: { created: 300, ...(settled ? { completed: 301 } : {}) },
+        ...(settled ? { finish: "tool-calls", tokens: tokens(10_000) } : {}),
+    })
+    const append = (id: string, content: unknown[], settled = false) => {
+        const row = contents(id, content, settled)
+        h.core.drive.append({ seq: h.core.drive.snapshot().clock + 1, message: row })
+        return (next: unknown[], done = false) => Object.assign(row, contents(id, next, done))
+    }
+    const preRender = () => ({ ...facts(h.core.drive.snapshot().revision),
+        notices: { requestOnly: "refuse", source: "user" } as const })
+    const prepare = async (id: string) => {
+        const f = { ...preRender(), reading: (await h.core.domain.readings(SESSION, {})).at(-1) }
+        await h.core.drive.preRender(f)
+        const prepared = { assistantMessageID: id as never, attempt: 0,
+            revision: h.core.drive.snapshot().revision, request: { system: [], messages: [], tools: [] } as never }
+        assert.ok(await h.core.drive.project({ ...f, ...prepared, sources: new Map() }))
+        await h.core.drive.prepared({ ...prepared, sessionID: SESSION, boundary: model })
+    }
+    const invoke = (name: string, messageID: string, id: string, args: object = {}, signal = new AbortController().signal) =>
+        h.definitions.get(name).execute(args, { sessionID: SESSION, agent: "build", messageID, id, signal, progress: async () => {} })
+    try {
+        const result = await h.start()
+        assert.equal(await h.core.drive.enroll(preRender()), true)
+        await prepare("msg_cp093_basis")
+        append("msg_cp093_basis", [cp093Done("call_EVIDENCE1", "read", "older evidence ".repeat(400)),
+            cp093Done("call_RESERVE1", "read", "secondary evidence ".repeat(400))], true)
+        h.core.drive.reading({ assistantMessageID: "msg_cp093_basis" as never, tokens: tokens(10_000) })
+        await prepare("msg_cp093_mixed")
+        const state = result.services!.getState(SESSION)
+        assert.ok(state.ordinaryCounterEpoch, "fixture must establish a genuine accepted reading")
+        // The activation fixture skips context rendering and the separate init-management command.
+        state.resolvedMode = "compact"
+        state.contextAwareness.activated = true
+        state.contextAwareness.managementPhaseActive = true
+        await result.services!.toolBridge.readPolicyView(SESSION)
+        const ref = state.messageRefs.byRawId.get("msg_cp093_basis")
+        assert.ok(ref, "the read result is addressable")
+        bodyReads.length = 0
+        return { h, state, gates, readBody, bodyReads, refreshes, append, invoke, prepare,
+            prune: { ids: [`${ref}-EVIDEN`] }, otherPrune: { ids: [`${ref}-RESERV`] } }
+    } catch (error) {
+        await h.dispose()
+        throw error
+    }
+}
+
+test("CP-ctx-093: execute refuses before a streaming sibling starts; the stage then succeeds and a later response applies it", { timeout: 30_000 }, async () => {
+    const f = await cp093Scene()
+    const mixed = "msg_cp093_mixed", apply = cp093Running("call_apply")
+    const stage = cp093Running("call_stage", "prune", f.prune)
+    const update = f.append(mixed, [apply, { ...stage, state: { status: "streaming", input: JSON.stringify(f.prune) }, time: { created: 300 } }])
+    const release = Promise.withResolvers<void>()
+    const staging = release.promise.then(() => { update([apply, stage]); return f.invoke("prune", mixed, stage.id, f.prune) })
+    void staging.catch(() => {}) // keep cleanup safe if the execute assertion fails first
+    try {
+        const before = f.h.core.drive.snapshot().revision
+        const verdict = await f.invoke("execute-management", mixed, apply.id, { refreshInstructions: true }).then(
+            (result: { content: string }) => result.content, (error: unknown) => error)
+        assert.ok(verdict instanceof Error, `execute unexpectedly succeeded: ${verdict}`)
+        assert.match(verdict.message, CP093_MIXED)
+        assert.deepEqual(f.bodyReads, [[SESSION, [mixed], { presented: false }]], "exactly one bounded stored-row read")
+        assert.equal(f.state.contextAwareness.managementPhaseActive, true)
+        assert.equal(f.state.stagedOps.length, 0, "the sibling has not entered its handler")
+        assert.equal(f.h.core.drive.snapshot().revision, before, "no apply or receipt writes")
+        assert.deepEqual(f.refreshes, [], "the guard precedes opt-in refresh")
+
+        release.resolve()
+        const outcome = await staging
+        assert.match(outcome.content, /^Queued prune/)
+        assert.equal(f.state.stagedOps.length, 1)
+        update([{ ...apply,
+            state: { status: "error", input: {}, error: { type: "tool.execution", message: "mixed response" } },
+            time: { ...apply.time, completed: 301 } }, cp093Done(stage.id, stage.name, outcome.content, f.prune)], true)
+        const next = "msg_cp093_next"
+        await f.prepare(next)
+        const laterApply = cp093Running("call_apply_next")
+        f.append(next, [laterApply])
+        const result = await f.invoke("execute-management", next, laterApply.id)
+        assert.match(result.content, /^Executed: 1 op/)
+        assert.equal(f.state.stagedOps.length, 0)
+        const records = (await f.h.core.domain.view(SESSION, { presented: false, bodies: true })).records
+        assert.ok(records.some(({ record }) => record?.kind === "replace" && record.field === "tool.output" && record.target.callID === "call_EVIDENCE1"),
+            "the successful sibling's real operation, not a substitute, applied in the later response")
+    } finally {
+        release.resolve()
+        await staging.catch(() => {})
+        await f.h.dispose()
+    }
+})
+
+test("CP-ctx-093: local staging membership, not success or start order, guards a nonempty queue", async () => {
+    const f = await cp093Scene()
+    try {
+        const earlier = "msg_cp093_stageonly", stage = cp093Running("call_prior", "prune", f.prune)
+        const finish = f.append(earlier, [stage])
+        const queued = await f.invoke("prune", earlier, stage.id, f.prune)
+        assert.match(queued.content, /^Queued prune/, "staging alone is still admitted")
+        finish([cp093Done(stage.id, stage.name, queued.content, f.prune)], true)
+
+        const stageFirst = "msg_cp093_stagefirst", second = cp093Running("call_second", "prune", f.otherPrune)
+        const execSecond = cp093Running("call_apply_after_stage")
+        const update = f.append(stageFirst, [second, execSecond])
+        const staged = await f.invoke("prune", stageFirst, second.id, f.otherPrune)
+        assert.match(staged.content, /^Queued prune/)
+        update([cp093Done(second.id, second.name, staged.content, f.otherPrune), execSecond])
+        const plan = f.state.stagedOps.slice(), generation = f.state.planGeneration
+        assert.equal(plan.length, 2, "both a prior stage and a same-response stage are queued")
+        await assert.rejects(f.invoke("execute-management", stageFirst, execSecond.id), CP093_MIXED)
+        assert.deepEqual(f.state.stagedOps, plan)
+        update([cp093Done(second.id, second.name, staged.content, f.otherPrune), { ...execSecond,
+            state: { status: "error", input: {}, error: { type: "tool.execution", message: "mixed response" } } }], true)
+        for (const [i, sibling] of [
+            cp093Done("call_done", "compress", "queued"),
+            cp093Running("call_running", "extract-distill"),
+            { ...cp093Running("call_invalid", "prune", { ids: [] }),
+                state: { status: "error", input: { ids: [] }, error: { type: "tool.execution", message: "Missing ids" } } },
+        ].entries()) {
+            const id = `msg_cp093_nonempty_${i}`, before = f.h.core.drive.snapshot().revision
+            const apply = cp093Running(`call_apply_${i}`)
+            f.append(id, [sibling, apply])
+            await assert.rejects(f.invoke("execute-management", id, apply.id), CP093_MIXED)
+            assert.deepEqual(f.state.stagedOps, plan)
+            assert.equal(f.state.planGeneration, generation, "refusal did not touch the reviewed plan")
+            assert.equal(f.h.core.drive.snapshot().revision, before, "refusal did not enter the durable application path")
+        }
+        const invalid = "msg_cp093_bad_stage", bad = cp093Running("call_bad_stage", "prune", { ids: [] })
+        const apply = cp093Running("call_apply_bad_stage")
+        f.append(invalid, [apply, bad])
+        await assert.rejects(f.invoke("execute-management", invalid, apply.id), CP093_MIXED)
+        await assert.rejects(f.invoke("prune", invalid, bad.id, { ids: [] }), /Missing ids/)
+        assert.deepEqual(f.state.stagedOps, plan, "the sibling's own failure did not spoil already staged work")
+    } finally { await f.h.dispose() }
+})
+
+test("CP-ctx-093: an unrelated local tool or hosted same-name part cannot block an empty execute and refresh", async () => {
+    const f = await cp093Scene()
+    try {
+        f.append("msg_cp093_prior", [cp093Done("call_prior", "compress", "queued in another response")], true)
+        const id = "msg_cp093_clear", apply = cp093Running("call_apply")
+        f.append(id, [apply, cp093Running("call_peer", "compress-extra"),
+            { ...cp093Done("call_hosted", "prune", "hosted"), executed: true }, { type: "text", text: "extract-distill" }])
+        const result = await f.invoke("execute-management", id, apply.id, { refreshInstructions: true })
+        assert.match(result.content, /^Queue is empty — management phase closed\./)
+        assert.match(result.content, /nothing refreshed\.$/)
+        assert.equal(f.state.contextAwareness.managementPhaseActive, false)
+        assert.deepEqual(f.refreshes, [{ sessionID: SESSION }])
+        assert.deepEqual(f.bodyReads, [[SESSION, [id], { presented: false }]])
+        await assert.rejects(f.invoke("execute-management", id, apply.id), /No management phase is open/)
+        assert.equal(f.bodyReads.length, 1, "out of phase needs no response read")
+    } finally { await f.h.dispose() }
+})
+
+test("CP-ctx-093: missing invoking evidence and host read failure refuse without applying, closing or refreshing", async () => {
+    const f = await cp093Scene()
+    try {
+        const cases = ["msg_cp093_absent", "msg_cp093_wrong_call", "msg_cp093_throw"]
+        const warnings: unknown[] = []
+        const warn = f.h.logger.warn
+        f.h.logger.warn = (message: string, details: unknown) => { warn(message, details); warnings.push(details) }
+        f.append(cases[1], [cp093Running("call_wrong")])
+        const before = f.state.planGeneration
+        for (const id of cases) {
+            if (id === cases[2]) f.gates.read = async () => { throw new Error("private host diagnostic") }
+            await assert.rejects(f.invoke("execute-management", id, "call_apply", { refreshInstructions: true }), CP093_UNVERIFIED)
+            assert.equal(f.state.planGeneration, before)
+            assert.equal(f.state.contextAwareness.managementPhaseActive, true)
+        }
+        assert.deepEqual(f.refreshes, [])
+        assert.deepEqual(warnings, cases.map((assistantMessageID) => ({ assistantMessageID })), "no raw host error or response body in warnings")
+    } finally { await f.h.dispose() }
+})
+
+test("CP-ctx-093: an ended or replaced phase, or cancellation, wins across the read", async () => {
+    const f = await cp093Scene()
+    try {
+        const id = "msg_cp093_late", apply = cp093Running("call_apply")
+        f.append(id, [apply])
+        await assert.rejects(f.invoke("execute-management", id, apply.id, {}, AbortSignal.abort(new Error("already cancelled"))), /already cancelled/)
+        assert.deepEqual(f.bodyReads, [], "a cancelled invocation does not start the response read")
+        for (const disposition of ["closed", "reopened", "abort"] as const) {
+            f.state.contextAwareness.managementPhaseActive = true
+            const controller = new AbortController()
+            f.gates.read = async (...args) => {
+                const read = await f.readBody(...args)
+                if (disposition === "abort") controller.abort(new Error("cancelled by the caller"))
+                else {
+                    exitManagementPhase(f.state)
+                    if (disposition === "reopened") f.state.contextAwareness.managementPhaseActive = true
+                }
+                return read
+            }
+            const refusal = disposition === "closed" ? /No management phase is open/ : disposition === "reopened" ?
+                /The management state changed while execute-management checked this response\. This call did not apply or change your queue/ : /cancelled by the caller/
+            await assert.rejects(f.invoke("execute-management", id, apply.id, { refreshInstructions: true }, controller.signal), refusal)
+            assert.equal(f.state.contextAwareness.managementPhaseActive, disposition !== "closed")
+        }
+        assert.deepEqual(f.refreshes, [])
+    } finally { await f.h.dispose() }
 })
 
 test("CP-ctx-080 I12: no absent-seam report for a missing, incompatible, failed or disabled activation", async () => {

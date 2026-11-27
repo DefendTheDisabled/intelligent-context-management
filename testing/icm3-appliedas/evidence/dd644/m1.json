@@ -1,0 +1,791 @@
+{
+ "gate": "m1",
+ "label": "dd644-m1",
+ "core": "4b0419e20180f708193f01b77ee6dd73eb69427b",
+ "packets": {
+  "candidate": {
+   "dir": "C:\\ai-work\\testing\\_test-runs\\icm3-appliedas\\packet-dd644c6c",
+   "commit": "dd644c6c740433ddee93aa36ffdf27cfd0a18e94"
+  },
+  "cp083": {
+   "dir": "C:\\ai-work\\testing\\_test-runs\\icm3-appliedas\\packet-41ff6da0",
+   "commit": "41ff6da0c7b50071f42420aefb98c9d77501abb2"
+  },
+  "candidateNoCounter": {
+   "dir": "C:\\ai-work\\testing\\_test-runs\\icm3-appliedas\\packet-dd644c6c-nodeepseek",
+   "commit": "dd644c6c740433ddee93aa36ffdf27cfd0a18e94",
+   "base": "C:\\ai-work\\testing\\_test-runs\\icm3-appliedas\\packet-dd644c6c"
+  },
+  "cp083NoCounter": {
+   "dir": "C:\\ai-work\\testing\\_test-runs\\icm3-appliedas\\packet-41ff6da0-nodeepseek",
+   "commit": "41ff6da0c7b50071f42420aefb98c9d77501abb2",
+   "base": "C:\\ai-work\\testing\\_test-runs\\icm3-appliedas\\packet-41ff6da0"
+  }
+ },
+ "started": "2026-11-20T14:46:21.673Z",
+ "data": {
+  "generations": [
+   {
+    "gen": "A1-cp083-outage",
+    "packet": "cp083NoCounter",
+    "rows": [
+     {
+      "gen": "A1-cp083-outage",
+      "k": 1,
+      "session": "m1a",
+      "accepted": true,
+      "forms": {
+       "q": "cp083",
+       "n": "raw",
+       "e": "raw",
+       "d": "cp083"
+      },
+      "heads": "q:cp083:token:legacy-claude2 d:distill-cp083:token:legacy-claude2"
+     },
+     {
+      "gen": "A1-cp083-outage",
+      "k": 1,
+      "session": "m1ctl",
+      "accepted": true,
+      "forms": {
+       "q": "cp083",
+       "n": "raw",
+       "e": "raw",
+       "d": "cp083"
+      },
+      "heads": "q:cp083:token:claudeUtokV5Opus d:distill-cp083:token:claudeUtokV5Opus"
+     },
+     {
+      "gen": "A1-cp083-outage",
+      "k": 2,
+      "session": "m1a",
+      "accepted": true,
+      "forms": {
+       "q": "cp083",
+       "n": "raw",
+       "e": "raw",
+       "d": "cp083"
+      },
+      "heads": "q:cp083:token:legacy-claude2 d:distill-cp083:token:legacy-claude2"
+     },
+     {
+      "gen": "A1-cp083-outage",
+      "k": 2,
+      "session": "m1ctl",
+      "accepted": true,
+      "forms": {
+       "q": "cp083",
+       "n": "raw",
+       "e": "raw",
+       "d": "cp083"
+      },
+      "heads": "q:cp083:token:claudeUtokV5Opus d:distill-cp083:token:claudeUtokV5Opus"
+     }
+    ]
+   },
+   {
+    "gen": "A2-candidate-outage",
+    "packet": "candidateNoCounter",
+    "rows": [
+     {
+      "gen": "A2-candidate-outage",
+      "k": 1,
+      "session": "m1a",
+      "accepted": true,
+      "forms": {
+       "q": "cp083",
+       "n": "raw",
+       "e": "raw",
+       "d": "cp083"
+      },
+      "heads": "q:cp083:token:legacy-claude2 d:distill-cp083:token:legacy-claude2"
+     },
+     {
+      "gen": "A2-candidate-outage",
+      "k": 1,
+      "session": "m1ctl",
+      "accepted": true,
+      "forms": {
+       "q": "cp083",
+       "n": "raw",
+       "e": "raw",
+       "d": "cp083"
+      },
+      "heads": "q:cp083:token:claudeUtokV5Opus d:distill-cp083:token:claudeUtokV5Opus"
+     },
+     {
+      "gen": "A2-candidate-outage",
+      "k": 2,
+      "session": "m1a",
+      "accepted": true,
+      "forms": {
+       "q": "c1",
+       "n": "raw",
+       "e": "c1",
+       "d": "cp083"
+      },
+      "heads": "q:cp083:token:legacy-claude2 d:distill-cp083:token:legacy-claude2 q:c1:token:legacy-claude2 e:c1:token:legacy-claude2"
+     },
+     {
+      "gen": "A2-candidate-outage",
+      "k": 2,
+      "session": "m1ctl",
+      "accepted": true,
+      "forms": {
+       "q": "c1",
+       "n": "raw",
+       "e": "c1",
+       "d": "cp083"
+      },
+      "heads": "q:cp083:token:claudeUtokV5Opus d:distill-cp083:token:claudeUtokV5Opus q:c1:token:claudeUtokV5Opus e:c1:token:claudeUtokV5Opus"
+     },
+     {
+      "gen": "A2-candidate-outage",
+      "k": 3,
+      "session": "m1a",
+      "accepted": true,
+      "forms": {
+       "q": "c1",
+       "n": "raw",
+       "e": "c1",
+       "d": "cp083"
+      },
+      "heads": "q:cp083:token:legacy-claude2 d:distill-cp083:token:legacy-claude2 q:c1:token:legacy-claude2 e:c1:token:legacy-claude2"
+     },
+     {
+      "gen": "A2-candidate-outage",
+      "k": 3,
+      "session": "m1ctl",
+      "accepted": true,
+      "forms": {
+       "q": "c1",
+       "n": "raw",
+       "e": "c1",
+       "d": "cp083"
+      },
+      "heads": "q:cp083:token:claudeUtokV5Opus d:distill-cp083:token:claudeUtokV5Opus q:c1:token:claudeUtokV5Opus e:c1:token:claudeUtokV5Opus"
+     }
+    ]
+   },
+   {
+    "gen": "A3-candidate-recovered",
+    "packet": "candidate",
+    "rows": [
+     {
+      "gen": "A3-candidate-recovered",
+      "k": 1,
+      "session": "m1a",
+      "accepted": true,
+      "forms": {
+       "q": "raw",
+       "n": "raw",
+       "e": "raw",
+       "d": "raw"
+      },
+      "heads": ""
+     },
+     {
+      "gen": "A3-candidate-recovered",
+      "k": 1,
+      "session": "m1ctl",
+      "accepted": true,
+      "forms": {
+       "q": "c1",
+       "n": "raw",
+       "e": "c1",
+       "d": "cp083"
+      },
+      "heads": "q:cp083:token:claudeUtokV5Opus d:distill-cp083:token:claudeUtokV5Opus q:c1:token:claudeUtokV5Opus e:c1:token:claudeUtokV5Opus"
+     },
+     {
+      "gen": "A3-candidate-recovered",
+      "k": 2,
+      "session": "m1a",
+      "accepted": true,
+      "forms": {
+       "q": "c1",
+       "n": "raw",
+       "e": "c1",
+       "d": "cp083"
+      },
+      "heads": "q:c1:token:deepseekV4ProCompact e:c1:token:deepseekV4ProCompact d:distill-cp083:token:deepseekV4ProCompact"
+     },
+     {
+      "gen": "A3-candidate-recovered",
+      "k": 2,
+      "session": "m1ctl",
+      "accepted": true,
+      "forms": {
+       "q": "c1",
+       "n": "raw",
+       "e": "c1",
+       "d": "cp083"
+      },
+      "heads": "q:cp083:token:claudeUtokV5Opus d:distill-cp083:token:claudeUtokV5Opus q:c1:token:claudeUtokV5Opus e:c1:token:claudeUtokV5Opus"
+     },
+     {
+      "gen": "A3-candidate-recovered",
+      "k": 3,
+      "session": "m1a",
+      "accepted": true,
+      "forms": {
+       "q": "c1",
+       "n": "raw",
+       "e": "c1",
+       "d": "cp083"
+      },
+      "heads": "q:c1:token:deepseekV4ProCompact e:c1:token:deepseekV4ProCompact d:distill-cp083:token:deepseekV4ProCompact"
+     },
+     {
+      "gen": "A3-candidate-recovered",
+      "k": 3,
+      "session": "m1ctl",
+      "accepted": true,
+      "forms": {
+       "q": "c1",
+       "n": "raw",
+       "e": "c1",
+       "d": "cp083"
+      },
+      "heads": "q:cp083:token:claudeUtokV5Opus d:distill-cp083:token:claudeUtokV5Opus q:c1:token:claudeUtokV5Opus e:c1:token:claudeUtokV5Opus"
+     },
+     {
+      "gen": "A3-candidate-recovered",
+      "k": 4,
+      "session": "m1a",
+      "accepted": true,
+      "forms": {
+       "q": "c1",
+       "n": "raw",
+       "e": "c1",
+       "d": "cp083"
+      },
+      "heads": "q:c1:token:deepseekV4ProCompact e:c1:token:deepseekV4ProCompact d:distill-cp083:token:deepseekV4ProCompact"
+     },
+     {
+      "gen": "A3-candidate-recovered",
+      "k": 4,
+      "session": "m1ctl",
+      "accepted": true,
+      "forms": {
+       "q": "c1",
+       "n": "raw",
+       "e": "c1",
+       "d": "cp083"
+      },
+      "heads": "q:cp083:token:claudeUtokV5Opus d:distill-cp083:token:claudeUtokV5Opus q:c1:token:claudeUtokV5Opus e:c1:token:claudeUtokV5Opus"
+     }
+    ]
+   },
+   {
+    "gen": "B1-candidate-outage",
+    "packet": "candidateNoCounter",
+    "rows": [
+     {
+      "gen": "B1-candidate-outage",
+      "k": 1,
+      "session": "m1b",
+      "accepted": true,
+      "forms": {
+       "q": "c1",
+       "n": "raw",
+       "e": "c1",
+       "d": "cp083"
+      },
+      "heads": "q:c1:token:legacy-claude2 e:c1:token:legacy-claude2 d:distill-cp083:token:legacy-claude2"
+     },
+     {
+      "gen": "B1-candidate-outage",
+      "k": 2,
+      "session": "m1b",
+      "accepted": true,
+      "forms": {
+       "q": "c1",
+       "n": "raw",
+       "e": "c1",
+       "d": "cp083"
+      },
+      "heads": "q:c1:token:legacy-claude2 e:c1:token:legacy-claude2 d:distill-cp083:token:legacy-claude2"
+     }
+    ]
+   },
+   {
+    "gen": "B2-cp083-outage",
+    "packet": "cp083NoCounter",
+    "rows": [
+     {
+      "gen": "B2-cp083-outage",
+      "k": 1,
+      "session": "m1b",
+      "accepted": true,
+      "forms": {
+       "q": "c1",
+       "n": "raw",
+       "e": "c1",
+       "d": "cp083"
+      },
+      "heads": "q:c1:token:legacy-claude2 e:c1:token:legacy-claude2 d:distill-cp083:token:legacy-claude2"
+     },
+     {
+      "gen": "B2-cp083-outage",
+      "k": 2,
+      "session": "m1b",
+      "accepted": true,
+      "forms": {
+       "q": "c1",
+       "n": "raw",
+       "e": "raw",
+       "d": "cp083"
+      },
+      "heads": "q:c1:token:legacy-claude2 d:distill-cp083:token:legacy-claude2"
+     },
+     {
+      "gen": "B2-cp083-outage",
+      "k": 3,
+      "session": "m1b",
+      "accepted": true,
+      "forms": {
+       "q": "cp083",
+       "n": "raw",
+       "e": "raw",
+       "d": "cp083"
+      },
+      "heads": "q:c1:token:legacy-claude2 d:distill-cp083:token:legacy-claude2 q:cp083:token:legacy-claude2"
+     }
+    ]
+   },
+   {
+    "gen": "B3-cp083-recovered",
+    "packet": "cp083",
+    "rows": [
+     {
+      "gen": "B3-cp083-recovered",
+      "k": 1,
+      "session": "m1b",
+      "accepted": true,
+      "forms": {
+       "q": "raw",
+       "n": "raw",
+       "e": "raw",
+       "d": "raw"
+      },
+      "heads": ""
+     },
+     {
+      "gen": "B3-cp083-recovered",
+      "k": 2,
+      "session": "m1b",
+      "accepted": true,
+      "forms": {
+       "q": "cp083",
+       "n": "raw",
+       "e": "raw",
+       "d": "cp083"
+      },
+      "heads": "q:cp083:token:deepseekV4ProCompact d:distill-cp083:token:deepseekV4ProCompact"
+     },
+     {
+      "gen": "B3-cp083-recovered",
+      "k": 3,
+      "session": "m1b",
+      "accepted": true,
+      "forms": {
+       "q": "cp083",
+       "n": "raw",
+       "e": "raw",
+       "d": "cp083"
+      },
+      "heads": "q:cp083:token:deepseekV4ProCompact d:distill-cp083:token:deepseekV4ProCompact"
+     },
+     {
+      "gen": "B3-cp083-recovered",
+      "k": 4,
+      "session": "m1b",
+      "accepted": true,
+      "forms": {
+       "q": "cp083",
+       "n": "raw",
+       "e": "raw",
+       "d": "cp083"
+      },
+      "heads": "q:cp083:token:deepseekV4ProCompact d:distill-cp083:token:deepseekV4ProCompact"
+     }
+    ]
+   }
+  ],
+  "precondition": {
+   "qHeadA1": {
+    "call": "q",
+    "form": "cp083",
+    "basis": "token",
+    "counter": "legacy-claude2",
+    "masked": false,
+    "id": "7f16655c"
+   },
+   "ctlHeadA1": {
+    "call": "q",
+    "form": "cp083",
+    "basis": "token",
+    "counter": "claudeUtokV5Opus",
+    "masked": false,
+    "id": "44cedc83"
+   }
+  },
+  "m1Native": "not reproducible natively by a packet fault: the asset outage selected another counter kind (token basis); M1 needs a loaded counter failing at count time",
+  "directionA": {
+   "duringOutage": [
+    {
+     "k": 1,
+     "q": "cp083",
+     "e": "raw",
+     "heads": [
+      "q:cp083:token",
+      "d:distill-cp083:token"
+     ]
+    },
+    {
+     "k": 2,
+     "q": "c1",
+     "e": "c1",
+     "heads": [
+      "q:cp083:token",
+      "d:distill-cp083:token",
+      "q:c1:token",
+      "e:c1:token"
+     ]
+    },
+    {
+     "k": 3,
+     "q": "c1",
+     "e": "c1",
+     "heads": [
+      "q:cp083:token",
+      "d:distill-cp083:token",
+      "q:c1:token",
+      "e:c1:token"
+     ]
+    }
+   ],
+   "afterRecovery": [
+    {
+     "k": 1,
+     "q": "raw",
+     "e": "raw",
+     "heads": []
+    },
+    {
+     "k": 2,
+     "q": "c1",
+     "e": "c1",
+     "heads": [
+      "q:c1:token",
+      "e:c1:token",
+      "d:distill-cp083:token"
+     ]
+    },
+    {
+     "k": 3,
+     "q": "c1",
+     "e": "c1",
+     "heads": [
+      "q:c1:token",
+      "e:c1:token",
+      "d:distill-cp083:token"
+     ]
+    },
+    {
+     "k": 4,
+     "q": "c1",
+     "e": "c1",
+     "heads": [
+      "q:c1:token",
+      "e:c1:token",
+      "d:distill-cp083:token"
+     ]
+    }
+   ]
+  },
+  "directionB": {
+   "built": [
+    {
+     "k": 1,
+     "q": "c1",
+     "e": "c1",
+     "heads": [
+      "q:c1:token",
+      "e:c1:token",
+      "d:distill-cp083:token"
+     ]
+    },
+    {
+     "k": 2,
+     "q": "c1",
+     "e": "c1",
+     "heads": [
+      "q:c1:token",
+      "e:c1:token",
+      "d:distill-cp083:token"
+     ]
+    }
+   ],
+   "duringOutage": [
+    {
+     "k": 1,
+     "q": "c1",
+     "e": "c1",
+     "heads": [
+      "q:c1:token",
+      "e:c1:token",
+      "d:distill-cp083:token"
+     ]
+    },
+    {
+     "k": 2,
+     "q": "c1",
+     "e": "raw",
+     "heads": [
+      "q:c1:token",
+      "d:distill-cp083:token"
+     ]
+    },
+    {
+     "k": 3,
+     "q": "cp083",
+     "e": "raw",
+     "heads": [
+      "q:c1:token",
+      "d:distill-cp083:token",
+      "q:cp083:token"
+     ]
+    }
+   ],
+   "afterRecovery": [
+    {
+     "k": 1,
+     "q": "raw",
+     "e": "raw",
+     "heads": []
+    },
+    {
+     "k": 2,
+     "q": "cp083",
+     "e": "raw",
+     "heads": [
+      "q:cp083:token",
+      "d:distill-cp083:token"
+     ]
+    },
+    {
+     "k": 3,
+     "q": "cp083",
+     "e": "raw",
+     "heads": [
+      "q:cp083:token",
+      "d:distill-cp083:token"
+     ]
+    },
+    {
+     "k": 4,
+     "q": "cp083",
+     "e": "raw",
+     "heads": [
+      "q:cp083:token",
+      "d:distill-cp083:token"
+     ]
+    }
+   ]
+  },
+  "logs": {
+   "degradation": [
+    "2026-11-20T14:46:40.590Z INFO  server: Assessment checkpoint notice injected | epoch=1 stepCounter=1",
+    "2026-11-20T14:46:41.336Z DEBUG server: Topology fixed tier withheld | cause=first reading was measured under a different counter currentStep=5",
+    "2026-11-20T14:46:41.387Z DEBUG server: Topology fixed tier withheld | cause=first reading was measured under a different counter currentStep=6",
+    "2026-11-20T14:46:41.425Z DEBUG server: Topology fixed tier withheld | cause=first reading was measured under a different counter currentStep=7",
+    "2026-11-20T14:46:41.461Z DEBUG server: Topology fixed tier withheld | cause=first reading was measured under a different counter currentStep=8",
+    "2026-11-20T14:46:42.008Z DEBUG server: Topology fixed tier withheld | cause=first reading was measured under a different counter currentStep=9",
+    "2026-11-20T14:46:42.047Z DEBUG server: Topology fixed tier withheld | cause=first reading was measured under a different counter currentStep=10",
+    "2026-11-20T14:46:42.135Z DEBUG server: Topology fixed tier withheld | cause=first reading was measured under a different counter currentStep=11",
+    "2026-11-20T14:46:26.765Z INFO  server: Assessment checkpoint notice injected | epoch=1 stepCounter=1",
+    "2026-11-20T14:46:24.943Z INFO  server: Assessment checkpoint notice injected | epoch=1 stepCounter=1",
+    "2026-11-20T14:46:25.719Z DEBUG server: Topology fixed tier withheld | cause=first reading was measured under a different counter currentStep=5",
+    "2026-11-20T14:46:25.774Z DEBUG server: Topology fixed tier withheld | cause=first reading was measured under a different counter currentStep=6"
+   ]
+  }
+ },
+ "providerState": {
+  "serial": 66,
+  "rejections": 0,
+  "unexpected": 0
+ },
+ "remainingProcesses": [],
+ "generations": [
+  {
+   "generation": "A1-cp083-outage",
+   "packet": "cp083NoCounter",
+   "packetCommit": "41ff6da0c7b50071f42420aefb98c9d77501abb2",
+   "placeholders": true,
+   "pid": 30040,
+   "origin": "http://127.0.0.1:57897",
+   "at": "2026-11-20T14:46:23.861Z"
+  },
+  {
+   "generation": "A2-candidate-outage",
+   "packet": "candidateNoCounter",
+   "packetCommit": "dd644c6c740433ddee93aa36ffdf27cfd0a18e94",
+   "placeholders": true,
+   "pid": 39312,
+   "origin": "http://127.0.0.1:57910",
+   "at": "2026-11-20T14:46:32.660Z"
+  },
+  {
+   "generation": "A3-candidate-recovered",
+   "packet": "candidate",
+   "packetCommit": "dd644c6c740433ddee93aa36ffdf27cfd0a18e94",
+   "placeholders": true,
+   "pid": 32100,
+   "origin": "http://127.0.0.1:57914",
+   "at": "2026-11-20T14:46:36.167Z"
+  },
+  {
+   "generation": "B1-candidate-outage",
+   "packet": "candidateNoCounter",
+   "packetCommit": "dd644c6c740433ddee93aa36ffdf27cfd0a18e94",
+   "placeholders": true,
+   "pid": 44492,
+   "origin": "http://127.0.0.1:57924",
+   "at": "2026-11-20T14:46:39.614Z"
+  },
+  {
+   "generation": "B2-cp083-outage",
+   "packet": "cp083NoCounter",
+   "packetCommit": "41ff6da0c7b50071f42420aefb98c9d77501abb2",
+   "placeholders": true,
+   "pid": 21900,
+   "origin": "http://127.0.0.1:57930",
+   "at": "2026-11-20T14:46:44.043Z"
+  },
+  {
+   "generation": "B3-cp083-recovered",
+   "packet": "cp083",
+   "packetCommit": "41ff6da0c7b50071f42420aefb98c9d77501abb2",
+   "placeholders": true,
+   "pid": 38564,
+   "origin": "http://127.0.0.1:57939",
+   "at": "2026-11-20T14:46:46.997Z"
+  }
+ ],
+ "checks": [
+  {
+   "id": "m1.outage.precondition-reported",
+   "ok": true,
+   "detail": {
+    "reproducible": false,
+    "qHeadA1": {
+     "call": "q",
+     "form": "cp083",
+     "basis": "token",
+     "counter": "legacy-claude2",
+     "masked": false,
+     "id": "7f16655c"
+    },
+    "ctlHeadA1": {
+     "call": "q",
+     "form": "cp083",
+     "basis": "token",
+     "counter": "claudeUtokV5Opus",
+     "masked": false,
+     "id": "44cedc83"
+    }
+   }
+  },
+  {
+   "id": "m1.A.counter-change-converges",
+   "ok": true,
+   "detail": [
+    {
+     "q": "raw",
+     "n": "raw",
+     "e": "raw",
+     "d": "raw"
+    },
+    {
+     "q": "c1",
+     "n": "raw",
+     "e": "c1",
+     "d": "cp083"
+    },
+    {
+     "q": "c1",
+     "n": "raw",
+     "e": "c1",
+     "d": "cp083"
+    },
+    {
+     "q": "c1",
+     "n": "raw",
+     "e": "c1",
+     "d": "cp083"
+    }
+   ]
+  },
+  {
+   "id": "m1.control.token-session-converges",
+   "ok": true,
+   "detail": {
+    "a2": {
+     "q": "c1",
+     "n": "raw",
+     "e": "c1",
+     "d": "cp083"
+    },
+    "a3": {
+     "q": "c1",
+     "n": "raw",
+     "e": "c1",
+     "d": "cp083"
+    }
+   }
+  },
+  {
+   "id": "m1.B.counter-change-converges",
+   "ok": true,
+   "detail": [
+    {
+     "k": 1,
+     "q": "raw",
+     "e": "raw",
+     "heads": []
+    },
+    {
+     "k": 2,
+     "q": "cp083",
+     "e": "raw",
+     "heads": [
+      "q:cp083:token",
+      "d:distill-cp083:token"
+     ]
+    },
+    {
+     "k": 3,
+     "q": "cp083",
+     "e": "raw",
+     "heads": [
+      "q:cp083:token",
+      "d:distill-cp083:token"
+     ]
+    },
+    {
+     "k": 4,
+     "q": "cp083",
+     "e": "raw",
+     "heads": [
+      "q:cp083:token",
+      "d:distill-cp083:token"
+     ]
+    }
+   ]
+  }
+ ],
+ "finished": "2026-11-20T14:46:50.225Z",
+ "verdict": "PASS"
+}

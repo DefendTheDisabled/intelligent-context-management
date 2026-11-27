@@ -1,6 +1,4 @@
-import { formatMessageRef, parseMessageRef } from "./ref-grammar"
-
-const BLOCK_REF_REGEX = /^b([1-9]\d*)$/
+import { formatMessageRef, parseBlockRef, parseMessageRef } from "./ref-grammar"
 
 export type ParsedBoundaryId =
     | { kind: "message"; ref: string; index: number }
@@ -13,14 +11,9 @@ export function formatBlockRef(blockId: number): string {
     return `b${blockId}`
 }
 
-export function parseBlockRef(ref: string): number | null {
-    const match = ref.trim().toLowerCase().match(BLOCK_REF_REGEX)
-    if (!match) return null
-    const id = Number.parseInt(match[1], 10)
-    return Number.isInteger(id) ? id : null
-}
-
 export function parseBoundaryId(id: string): ParsedBoundaryId | null {
+    // Compress endpoints keep their existing whitespace and case tolerance. Bare block refs
+    // and line-final carry markers go straight to the strict parser.
     const normalized = id.trim().toLowerCase()
     const messageIndex = parseMessageRef(normalized)
     if (messageIndex !== null) {

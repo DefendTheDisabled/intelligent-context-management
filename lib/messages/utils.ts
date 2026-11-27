@@ -878,34 +878,7 @@ export function isMessageRef(ref: string): boolean {
     return isCanonicalMessageRef(ref)
 }
 
-/**
- * CP-033 §4.1 — a canonical compressed-block ref: lower-case `b`, a positive integer, no
- * leading zero.
- *
- * `B3`, `b03`, `b0` and `b3x` are REJECTED rather than normalized, and that is deliberate.
- * The agent already reads exactly one block form — `(bN)` in compress summaries — so the form
- * it types as an argument should be that same one form. Accepting variants would mint a second
- * spelling for one object, which is what the addressing model rejected `aN` for (CP-040).
- *
- * `bN` cannot collide with `msgNNNN` or a compound ref, so this adds no parser-order
- * constraint to the promote dispatch.
- */
-export function isBlockRef(ref: string): boolean {
-    return /^b[1-9]\d*$/.test(ref)
-}
-
-/**
- * Parse a canonical block ref to its numeric ID, or null.
- *
- * The safe-integer guard is not redundant with `isBlockRef`: `b99999999999999999999` passes
- * the shape test and yields 1e20, which cannot address a record and would fail as a Map key
- * far from here, if at all. Same disposition `assignLegacyBlockIds` takes on an unusable ID.
- */
-export function parseBlockRef(ref: string): number | null {
-    if (!isBlockRef(ref)) return null
-    const id = Number(ref.slice(1))
-    return Number.isSafeInteger(id) ? id : null
-}
+export { isBlockRef, parseBlockRef } from "../ref-grammar"
 
 /**
  * Strip hallucinated ICM tags from assistant message text and tool outputs.

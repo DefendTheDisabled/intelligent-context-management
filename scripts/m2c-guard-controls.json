@@ -2,8 +2,8 @@
     {
         "id": "F1-feature-off-restore",
         "file": "lib/host/v2/applied-calls.ts",
-        "from": "!enabled(options.config) ||",
-        "to": "false ||",
+        "from": "if (!enabled(options.config)) take(entry)",
+        "to": "if (!enabled(options.config)) void entry",
         "tests": ["tests/host-v2-applied-calls.test.ts"],
         "pattern": "^T-077 feature off restores before the first load",
         "expect": "killed"
@@ -11,8 +11,8 @@
     {
         "id": "F1-counter-restore",
         "file": "lib/host/v2/applied-calls.ts",
-        "from": "(entry.meta as IcmRecordMeta).counter !== counter.kind",
-        "to": "false",
+        "from": "else if ((entry.meta as IcmRecordMeta).counter !== counter?.kind)",
+        "to": "else if (false)",
         "tests": ["tests/host-v2-applied-calls.test.ts"],
         "pattern": "^T-077 counter A to B restores synchronously",
         "expect": "killed"
@@ -20,7 +20,7 @@
     {
         "id": "F1-history-refusal-safe-restore",
         "file": "lib/host/v2/applied-calls.ts",
-        "from": "retire: full.records\n                                            .filter(isApplied)\n                                            .map((entry) => entry.id),",
+        "from": "retire: full.records\n                                            .filter((entry) => isApplied(entry) && !pinned.has(entry.id))\n                                            .map((entry) => entry.id),",
         "to": "retire: [],",
         "tests": ["tests/host-v2-applied-calls.test.ts"],
         "pattern": "^T-077 metadata-mandatory restoration precedes optional evidence refusal",
@@ -410,8 +410,8 @@
     {
         "id": "F3-nonqualifying-calls-never-wait",
         "file": "lib/host/v2/applied-calls.ts",
-        "from": "if (!record) continue",
-        "to": "if (!record) { if (unsettled) waiting++; continue }",
+        "from": "if (!records) continue",
+        "to": "if (!records) { if (unsettled) waiting++; continue }",
         "tests": ["tests/host-v2-applied-calls.test.ts"],
         "pattern": "^T-077 waiting counts desired writes only, not every indexed unsettled call",
         "expect": "killed"

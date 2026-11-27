@@ -40,8 +40,23 @@ import {
     prepareAppliedCallRestore,
     acceptedAppliedCallRestore,
     restoresInput,
+    rawToolOutput,
     type AppliedCallRestore,
 } from "./applied-call-restorations"
+import {
+    admittedCompressBlocks,
+    displayFields,
+    heldCalls,
+    isHeld,
+    isManagementMeta,
+    ordinaryRecordCalls,
+    presentAppliedCompress,
+    takesOver,
+    type AppliedField,
+    type CallKey,
+    type Holdings,
+} from "./applied-call-display"
+import { compileRecordChange } from "./records/compile"
 export type { AppliedCallRestore, AppliedCallRestoredInput } from "./applied-call-restorations"
 export { readAppliedCallAccounting } from "./applied-call-restorations"
 export type {
@@ -50,10 +65,22 @@ export type {
     AppliedCallHeadTransition,
 } from "./applied-call-restorations"
 
-type InputRecord = Extract<CoreRecord, { field: "tool.input" }>
+/** CP-ctx-090: an applied-call record replaces a call's input or (for a compress T pair) its result. */
+type InputRecord = Extract<CoreRecord, { kind: "replace"; field: "tool.input" | "tool.output" }>
 type RestoreSlot = RecordsSession | (() => RecordsSession | undefined)
 const equal = (a: unknown, b: unknown) => stableCanonicalJson(a) === stableCanonicalJson(b)
+/** The call a record belongs to. Pair integrity is decided per call (CP-ctx-090 C5). */
 const recordKey = (record: InputRecord) => `${record.target.messageID}\0${record.target.callID}`
+/** A call's field: the per-field head a record supersedes. */
+const fieldKey = (record: InputRecord) => `${recordKey(record)}\0${record.field}`
+const isAppliedReplace = (record: CoreRecord | undefined): record is InputRecord =>
+    record?.kind === "replace" && (record.field === "tool.input" || record.field === "tool.output")
+/** The whole batch's records grouped by call; a call is kept or dropped as a unit. */
+const keepCalls = (records: readonly InputRecord[], keep: (records: readonly InputRecord[]) => boolean) => {
+    const byCall = new Map<string, InputRecord[]>()
+    for (const record of records) byCall.set(recordKey(record), [...(byCall.get(recordKey(record)) ?? []), record])
+    return records.filter((record) => keep(byCall.get(recordKey(record))!))
+}
 /** The read a plan was made from: its revision, and how many (handover-scoped) commits it held, where it counted them. */
 type PlanBasis = { readonly base: number; readonly commits?: number }
 /** Evidence that every change since `basis.base` was a commit that changed no record, so a plan valid there is the
@@ -90,14 +117,16 @@ const withBodies = (view: CoreView, known?: ReadonlyMap<string, CoreRecord>): Co
         : view
 const isApplied = (entry: CoreRecordView): boolean =>
     !entry.retired && (entry.meta as any)?.kind === "applied-call"
-/** A call's whole input history, head and masked predecessors: retiring only a head would resurrect one. */
-const inputHistory = (present: readonly CoreRecordView[], key: string) =>
+/** A call's whole applied-call history, both fields, heads and masked predecessors: retiring only a head
+ * would resurrect one, and retiring one field would split the pair. Records another owner's record
+ * supersedes are left (CP-ctx-090 C5 rule 5): Core's closure would retire that record with them. */
+const inputHistory = (present: readonly CoreRecordView[], key: string, pinned: ReadonlySet<string> = new Set()) =>
     present
         .filter(
             (item) =>
-                item.record?.kind === "replace" &&
-                item.record.field === "tool.input" &&
-                recordKey(item.record) === key,
+                isAppliedReplace(item.record) &&
+                recordKey(item.record) === key &&
+                !pinned.has(item.id),
         )
         .map((item) => item.id)
 const isCharacter = (record: InputRecord) => (record.meta as IcmRecordMeta).basis === "character"
@@ -123,6 +152,11 @@ interface Evidence {
     readonly view: CoreView
     readonly mapped: MappedRows
     readonly index: AppliedCallIndex
+    /** CP-ctx-090 C4: deliberately applied blocks, from the unfiltered (handover-scoped) view; derived from
+     * `view` when absent, which is right only when `view` is unfiltered. */
+    readonly admitted?: ReadonlySet<number>
+    /** CP-ctx-090 C5 rule 5: calls another owner holds, from the same unfiltered view (or `view`). */
+    readonly holdings?: Holdings
 }
 
 /** Only metadata and the staging/product rows by ID, never an all-history bodies read. */
@@ -133,6 +167,9 @@ async function readEvidence(
     calls?: ReadonlySet<string>,
 ): Promise<Evidence> {
     view = scopeToHandover(view, await readHandoverBoundary(core, sessionID, view))
+    // Admission and occupancy read every record, never the call-filtered subset below: a later
+    // application or another owner's record is evidence about a call without naming it.
+    const admitted = admittedCompressBlocks(view), holdings = heldCalls(view)
     const ids = new Set<SessionMessage.ID>()
     const bySeq = new Map(view.rows.map((row) => [row.seq, row.id as SessionMessage.ID]))
     if (calls)
@@ -143,8 +180,7 @@ async function readEvidence(
                 return (
                     (meta.authored &&
                         calls.has(`${bySeq.get(meta.authored.seq)}\0${meta.authored.callId}`)) ||
-                    (entry.record?.kind === "replace" &&
-                        entry.record.field === "tool.input" &&
+                    (isApplied(entry) && isAppliedReplace(entry.record) &&
                         calls.has(recordKey(entry.record)))
                 )
             }),
@@ -159,12 +195,7 @@ async function readEvidence(
             if (entry.record?.kind === "replace" && entry.record.field === "text")
                 ids.add(entry.record.target.messageID)
         }
-        if (
-            isApplied(entry) &&
-            entry.record?.kind === "replace" &&
-            entry.record.field === "tool.input"
-        )
-            ids.add(entry.record.target.messageID)
+        if (isApplied(entry) && isAppliedReplace(entry.record)) ids.add(entry.record.target.messageID)
     }
     const rows = ids.size ? await core.bodies(sessionID, [...ids], { presented: false }) : []
     const mapped = mapRows(sessionID, rows as unknown as StoredRow[], view.rows)
@@ -173,19 +204,39 @@ async function readEvidence(
             "text" in row && typeof row.text === "string" ? [[row.id, row.text]] : [],
         ),
     )
-    return { view, mapped, index: readAppliedCallEvidence(view, mapped, sourceText) }
+    return { view, mapped, index: readAppliedCallEvidence(view, mapped, sourceText), admitted, holdings }
 }
 
-function qualify(
+/**
+ * The records a qualifying call should carry: a compress call's `{}` input and note result
+ * (CP-ctx-090), or an extract-distill call's CP-ctx-083 input (the shared presenter).
+ */
+export function qualify(
     message: WithParts,
     part: ToolPart,
     index: AppliedCallIndex,
     counter: OverflowTokenCounter,
     suppressed: ReadonlySet<number>,
-): InputRecord | undefined {
+    admitted: ReadonlySet<number>,
+): InputRecord[] | undefined {
     const key = appliedCallKey(message.info.id, part.id, part.callID)
+    const target = { messageID: message.info.id as SessionMessage.ID, callID: part.callID }
+    const meta = (basis: "token" | "character"): IcmRecordMeta => ({
+        v: ICM_RECORD_META_VERSION,
+        kind: "applied-call",
+        counter: counter.kind,
+        basis,
+    })
+    if (part.tool === "compress") {
+        const shown = presentAppliedCompress(part, index.get(key), counter, suppressed, admitted)
+        if (!shown) return
+        return [
+            { id: `icm_applied_${randomUUID()}`, kind: "replace", field: "tool.input", target, value: shown.input, meta: meta(shown.basis) },
+            { id: `icm_applied_${randomUUID()}`, kind: "replace", field: "tool.output", target, value: shown.output, meta: meta(shown.basis) },
+        ]
+    }
     let basis: "token" | "character" = "token"
-    // No callKey: v1's helper stays the one qualifier, without its cross-render memo.
+    // No callKey: v1's helper stays the one extract-distill qualifier, without its cross-render memo.
     const next = withAppliedCallPlaceholders(
         part,
         index.get(key),
@@ -197,23 +248,16 @@ function qualify(
         },
         suppressed,
     )
-    if (!next) return
-    return {
-        id: `icm_applied_${randomUUID()}`,
-        kind: "replace",
-        field: "tool.input",
-        target: { messageID: message.info.id as SessionMessage.ID, callID: part.callID },
-        value: next.state.input,
-        meta: {
-            v: ICM_RECORD_META_VERSION,
-            kind: "applied-call",
-            counter: counter.kind,
-            basis,
-        } satisfies IcmRecordMeta,
-    }
+    if (!next || part.tool !== "extract-distill") return
+    return [{ id: `icm_applied_${randomUUID()}`, kind: "replace", field: "tool.input", target, value: next.state.input, meta: meta(basis) }]
 }
 
-/** The one set-diff, used by an application and by background reconciliation. */
+/**
+ * The one set-diff, used by an application and by background reconciliation. CP-ctx-090 C5: each call is
+ * classified once, before any filter, and its writes derive from the class: complete (every desired
+ * field), restore (no desired form: retire its whole history), or held by another owner (nothing new;
+ * at an application that takes the call over, its whole history is retired in the same commit).
+ */
 export function planAppliedCalls(
     evidence: Evidence,
     config: PluginConfig,
@@ -221,12 +265,34 @@ export function planAppliedCalls(
     author: CoreAuthor,
     suppressed: ReadonlySet<number> = new Set(),
     excluded: ReadonlySet<string> = new Set(),
+    takenOver: ReadonlyMap<CallKey, ReadonlySet<AppliedField>> = new Map(),
 ): AppliedCallPlan {
+    evidence = {
+        ...evidence,
+        admitted: evidence.admitted ?? admittedCompressBlocks(evidence.view),
+        holdings: evidence.holdings ?? heldCalls(evidence.view),
+    }
+    const holdings = evidence.holdings!, admitted = evidence.admitted!
     const present = evidence.view.records.filter(isApplied)
-    const desired = new Map<string, InputRecord>(),
+    for (const entry of present)
+        if (!isAppliedReplace(entry.record))
+            throw new Error("ICM applied-call record is not an input or result replacement")
+    // C5 rule 5: each call's display fields, from its tool and its existing applied-call records.
+    const tools = new Map<string, string>(), history = new Map<string, Set<AppliedField>>()
+    for (const message of evidence.mapped.messages)
+        for (const part of message.parts) if (part.type === "tool") tools.set(`${message.info.id}\0${part.callID}`, part.tool)
+    for (const entry of present) {
+        const record = entry.record as InputRecord, key = recordKey(record)
+        history.set(key, new Set([...(history.get(key) ?? []), record.field]))
+    }
+    const display = (key: string) => displayFields(tools.get(key), history.get(key))
+    const heldBy = (key: string, messageID: string, callID: string) =>
+        takesOver(takenOver, key, display(key)) || isHeld(holdings, messageID, callID, display(key))
+    const desired = new Map<string, InputRecord[]>(),
         deferred: InputRecord[] = []
     const later = new Set<string>(),
-        unsettledKeys = new Set<string>()
+        unsettledKeys = new Set<string>(),
+        held = new Set<string>()
     let waiting = 0
     if (enabled(config))
         for (const message of evidence.mapped.messages) {
@@ -234,11 +300,15 @@ export function planAppliedCalls(
                 if (part.type !== "tool") continue
                 if (!evidence.index.has(appliedCallKey(message.info.id, part.id, part.callID)))
                     continue
-                const record = qualify(message, part, evidence.index, counter, suppressed)
+                const key = `${message.info.id}\0${part.callID}`
+                if (heldBy(key, message.info.id, part.callID)) {
+                    held.add(key)
+                    continue
+                }
+                const records = qualify(message, part, evidence.index, counter, suppressed, admitted)
                 const unsettled =
                     message.info.role === "assistant" && message.info.time.completed === undefined
-                if (!record) continue
-                const key = recordKey(record)
+                if (!records) continue
                 if (
                     unsettled ||
                     (author.kind === "tool-call" && author.messageID === message.info.id)
@@ -246,7 +316,7 @@ export function planAppliedCalls(
                     later.add(key)
                     if (unsettled) unsettledKeys.add(key)
                 }
-                desired.set(key, record)
+                desired.set(key, records)
             }
         }
     const records: InputRecord[] = [],
@@ -264,27 +334,66 @@ export function planAppliedCalls(
             if (previous) supersede.push({ by: record.id, ids: [previous] })
         }
     }
+    const byCall = new Map<string, CoreRecordView[]>()
     for (const entry of present) {
-        if (entry.record?.kind !== "replace" || entry.record.field !== "tool.input")
-            throw new Error("ICM applied-call record is not an input replacement")
-        const key = recordKey(entry.record),
-            wanted = desired.get(key)
-        if (excluded.has(entry.id)) {
-            desired.delete(key)
+        const key = recordKey(entry.record as InputRecord)
+        byCall.set(key, [...(byCall.get(key) ?? []), entry])
+    }
+    for (const [key, entries] of byCall) {
+        const wanted = desired.get(key)
+        desired.delete(key)
+        // Ownership decides before the recount (code review R3-S1): a call another owner holds is restored even
+        // while a fallback decision on one of its records is pending, since no recount can make it qualify.
+        if (takesOver(takenOver, key, display(key))) {
+            // An ordinary record in this application takes the call: no applied-call record may stay live.
+            retire.push(...inputHistory(present, key, holdings.pinned))
             continue
         }
-        if (entry.masked) continue
+        // A record another owner's record depends on: leave the call's history as it is.
+        if (entries.some((entry) => holdings.pinned.has(entry.id))) continue
+        const first = entries[0].record as InputRecord
+        if (held.has(key) || isHeld(holdings, first.target.messageID, first.target.callID, display(key))) {
+            // Another owner already holds part of this call's display (an earlier packet let an ordinary
+            // result record sit beside an input-only hide): restore the call's whole history, keep their edit.
+            retire.push(...inputHistory(present, key, holdings.pinned))
+            continue
+        }
+        // A fallback decision pending on any of the call's records leaves the rest of the call to the recount.
+        if (entries.some((entry) => excluded.has(entry.id))) continue
+        const heads = new Map(entries.filter((entry) => !entry.masked)
+            .map((entry) => [(entry.record as InputRecord).field, entry] as const))
         if (!wanted) {
-            // Retire the whole input history, not just its head: no masked fallback returns.
+            // Retire the whole history, both fields, not just a head: no masked fallback returns.
             retire.push(...inputHistory(present, key))
-        } else {
-            if (!equal(wanted.value, entry.record.value) || !equal(wanted.meta, entry.meta)) {
-                add(wanted, entry.id)
+            continue
+        }
+        const wantedFields = new Map(wanted.map((record) => [record.field, record] as const))
+        if ([...heads.keys()].some((field) => !wantedFields.has(field))) {
+            // A head on a field the desired form no longer replaces: start the call over from raw.
+            retire.push(...inputHistory(present, key))
+            for (const record of wanted) add(record)
+            continue
+        }
+        for (const want of wanted) {
+            const head = heads.get(want.field)
+            if (!head) {
+                add(want)
+                continue
             }
-            desired.delete(key)
+            const value = (head.record as InputRecord).value
+            // CP-ctx-088 Revision 8 (code review R2-S1): a failed count of the same operands is no evidence
+            // against a token proof already held for the same value and counter. Keep that head instead of
+            // superseding it with a character copy, which a flapping counter would repeat at every recovery.
+            // Only this basis downgrade is exempt; a new value, counter or other metadata still supersedes.
+            const keepsTokenProof =
+                (head.meta as IcmRecordMeta)?.basis === "token" &&
+                (want.meta as IcmRecordMeta).basis === "character" &&
+                equal(want.value, value) &&
+                equal({ ...(want.meta as IcmRecordMeta), basis: "token" }, head.meta)
+            if (!keepsTokenProof && (!equal(want.value, value) || !equal(want.meta, head.meta))) add(want, head.id)
         }
     }
-    for (const record of desired.values()) add(record)
+    for (const wanted of desired.values()) for (const record of wanted) add(record)
     return {
         records,
         retire: [...new Set(retire)],
@@ -303,6 +412,9 @@ export function planApplicationAppliedCalls(
     counter: OverflowTokenCounter,
     author: CoreAuthor,
     suppressed: ReadonlySet<number> = new Set(),
+    /** CP-ctx-090 C5 rule 8 and D4: what this application's ordinary records write (`applicationOwnership`);
+     * computed here when the caller has not. */
+    ownership: ApplicationOwnership = applicationOwnership(basis, finished, author),
 ): AppliedCallPlan {
     const graph = structuredClone(basis.history.graph),
         regions = structuredClone(basis.history.regions)
@@ -340,7 +452,8 @@ export function planApplicationAppliedCalls(
     // R-79: an old population projection is not a new historical product. In particular,
     // legacy-projected B cannot replace the exact B that proves its authoring call applied.
     const historical = new Set(graph.records.map(blockID))
-    graph.records.push(...finished.graph.records.filter((item) => !historical.has(blockID(item))))
+    const created = finished.graph.records.filter((item) => !historical.has(blockID(item)))
+    graph.records.push(...created)
     for (const [key, stream] of Object.entries(finished.graph.outputs.revisions)) {
         const old = graph.outputs.revisions[key]
         graph.outputs.revisions[key] = {
@@ -353,17 +466,50 @@ export function planApplicationAppliedCalls(
             regions[key as keyof typeof regions] ?? [],
             stream,
         )
+    // CP-ctx-090 D4: an application authored by `execute-management` or the operator that creates a
+    // management record is deliberate, so its own blocks and every earlier one are admitted. A floor
+    // (`preparation`) application, and an execute whose queue all dropped, admit none.
+    const admitted = admittedCompressBlocks(basis.view, {
+        blocks: created.map((item) => Number(blockID(item))),
+        deliberate: (author.kind === "tool-call" || author.kind === "operator") && ownership.creates,
+    })
     return planAppliedCalls(
         {
             view: basis.view,
             mapped: basis.mapped,
             index: deriveAppliedCallIndex(graph, regions, () => true),
+            admitted,
+            holdings: heldCalls(basis.view),
         },
         config,
         counter,
         author,
         suppressed,
+        undefined,
+        ownership.takenOver,
     )
+}
+
+/** What an application's own ordinary records do, read once from its compiled change. */
+export interface ApplicationOwnership {
+    /** CP-ctx-090 C5 rule 8: the calls they write (prune, extract-distill, compress-induced siblings,
+     * `dropItem`, withholding recovery the floor planned), with the fields written. */
+    readonly takenOver: ReadonlyMap<CallKey, ReadonlySet<AppliedField>>
+    /** D4: whether the change creates a management record (`isManagementMeta`: not applied-call upkeep or a withholding,
+     * so an execute whose queue all dropped, even beside a withholding rebind, does not). */
+    readonly creates: boolean
+}
+/**
+ * Compile the change without applied-call records and read what it writes, so the applied-call plan,
+ * its valuation and the commit see the same finalized plan.
+ */
+export function applicationOwnership(basis: PolicyBasis, finished: FinishedGraph, author: CoreAuthor): ApplicationOwnership {
+    const records = compileRecordChange(basis, finished, author).records
+    return { takenOver: ordinaryRecordCalls(records), creates: records.some((record) => isManagementMeta(record.meta)) }
+}
+/** The calls an application's ordinary records write (`applicationOwnership`'s `takenOver`). */
+export function takenOverCalls(basis: PolicyBasis, finished: FinishedGraph, author: CoreAuthor): ReadonlyMap<CallKey, ReadonlySet<AppliedField>> {
+    return applicationOwnership(basis, finished, author).takenOver
 }
 
 interface Work {
@@ -485,12 +631,11 @@ export function createAppliedCallReconciler(options: {
         )
         if (restoringOnly) {
             const keys = new Set(inputs.map((input) => `${input.messageID}\0${input.callID}`))
-            const records = batch.records.filter(
-                (record) =>
-                    record.kind === "replace" &&
-                    record.field === "tool.input" &&
-                    (keys.has(recordKey(record)) || upkeep.has(record.id)),
-            )
+            // CP-ctx-090 C5 rule 3: a call's records pass together or not at all; a partial pass would split its pair.
+            const passes = (record: CoreRecord) =>
+                isAppliedReplace(record) && (keys.has(recordKey(record)) || upkeep.has(record.id))
+            const records = keepCalls(batch.records.filter(isAppliedReplace), (call) => call.every(passes))
+                .filter(passes)
             const kept = new Set(records.map((record) => record.id))
             batch = {
                 ...batch,
@@ -561,30 +706,47 @@ export function createAppliedCallReconciler(options: {
         )
         const byID = new Map(rows.map((row) => [row.id, row]))
         const start = now()
-        for (const [n, record] of records.entries()) {
-            if (n && now() - start >= 10) {
-                decided.set(record.id, "untried")
+        // CP-ctx-090 C5 rule 4: one decision per call, on the pair as written (a legacy head may replace the
+        // input alone), applied to every record of that call.
+        const calls = new Map<string, InputRecord[]>()
+        for (const record of records) calls.set(recordKey(record), [...(calls.get(recordKey(record)) ?? []), record])
+        let n = 0
+        for (const group of calls.values()) {
+            const decide = (decision: "token" | "restore" | "failed" | "missing" | "untried") => {
+                for (const record of group) decided.set(record.id, decision)
+            }
+            if (n++ && now() - start >= 10) {
+                decide("untried")
                 continue
             }
-            const row = byID.get(record.target.messageID)
+            const target = group[0].target
+            const row = byID.get(target.messageID)
             const part =
                 row?.type === "assistant"
                     ? row.content.find(
-                          (part) => part.type === "tool" && part.id === record.target.callID,
+                          (part) => part.type === "tool" && part.id === target.callID,
                       )
                     : undefined
             if (part?.type !== "tool") {
-                decided.set(record.id, "missing")
+                decide("missing")
                 continue
             }
             try {
-                const before = counter.count(JSON.stringify(part.state.input)),
-                    after = counter.count(JSON.stringify(record.value))
+                const input = group.find((record) => record.field === "tool.input")
+                const output = group.find((record) => record.field === "tool.output")
+                let before = counter.count(JSON.stringify(part.state.input)),
+                    after = counter.count(JSON.stringify(input ? input.value : part.state.input))
+                if (output) {
+                    const raw = rawToolOutput(part)
+                    if (raw === undefined) throw new Error("ICM applied-call result unavailable")
+                    before += counter.count(raw)
+                    after += counter.count(output.value as string)
+                }
                 if (![before, after].every((n) => Number.isSafeInteger(n) && n >= 0))
                     throw new Error("Invalid input count")
-                decided.set(record.id, after < before ? "token" : "restore")
+                decide(after < before ? "token" : "restore")
             } catch {
-                decided.set(record.id, "failed")
+                decide("failed")
             }
         }
         return decided
@@ -729,7 +891,9 @@ export function createAppliedCallReconciler(options: {
                 edges: AppliedCallPlan["supersede"] = [],
             ) =>
                 phase === "restoring"
-                    ? records.filter((record) => edges.some((edge) => edge.by === record.id))
+                    ? // CP-ctx-090 C5 rule 3: in restoring, a call is a candidate only when every one of its records
+                      // replaces a head; a pair birth beside a superseding input is optional work.
+                      keepCalls(records, (call) => call.every((record) => edges.some((edge) => edge.by === record.id)))
                     : records
             const write = async (before: CoreView, batch: CoreCommit, cause: string, known?: ReadonlyMap<string, CoreRecord>, generation?: number) => {
                 const result = await commit(id, state, before, batch, run, cause, phase === "restoring", known, generation)
@@ -836,18 +1000,37 @@ export function createAppliedCallReconciler(options: {
                     if (
                         !skipMandatory &&
                         !(await restore(
-                            async (current) => ({
-                                records: [],
-                                retire: current.records
-                                    .filter(
-                                        (entry) =>
-                                            isApplied(entry) &&
-                                            (!enabled(options.config) ||
-                                                (entry.meta as IcmRecordMeta).counter !==
-                                                    counter?.kind),
-                                    )
-                                    .map((entry) => entry.id),
-                            }),
+                            async (current) => {
+                                // CP-ctx-090 C5 rule 6, decided per call: a call whose live head mismatches
+                                // (feature off, or a head under another counter) has its whole history retired,
+                                // never a record another owner's record depends on (Core's closure would retire
+                                // that record too). A mismatched masked ancestor under a valid live pair is left:
+                                // retiring it would retire that pair by closure, one field at a time.
+                                // Metadata only (no bodies): a live head takes the records it supersedes, and the
+                                // live heads written beside it (same commit, same row: its pair's other field).
+                                const { pinned } = heldCalls(current)
+                                const applied = current.records.filter(isApplied)
+                                const byID = new Map(applied.map((entry) => [entry.id, entry] as const))
+                                const retire = new Set<string>()
+                                const take = (entry: CoreRecordView) => {
+                                    if (pinned.has(entry.id) || retire.has(entry.id)) return
+                                    retire.add(entry.id)
+                                    for (const id of entry.supersedes) { const older = byID.get(id); if (older) take(older) }
+                                }
+                                const heads = applied.filter((entry) => !entry.masked)
+                                // The pair's writers put both halves in one commit under one counter; metadata names
+                                // rows, not calls, so a cohort is a commit's heads on one row (review R3-S3 bounds it).
+                                const cohort = (entry: CoreRecordView) => `${entry.createdSeq}\0${stableCanonicalJson(entry.targets)}`
+                                const cohorts = new Map<string, CoreRecordView[]>()
+                                for (const entry of heads) cohorts.set(cohort(entry), [...(cohorts.get(cohort(entry)) ?? []), entry])
+                                for (const entry of heads)
+                                    if (!enabled(options.config)) take(entry)
+                                    else if ((entry.meta as IcmRecordMeta).counter !== counter?.kind) {
+                                        take(entry)
+                                        for (const peer of cohorts.get(cohort(entry))!) take(peer)
+                                    }
+                                return { records: [], retire: [...retire] }
+                            },
                             enabled(options.config) ? "counter-change" : "feature-off",
                         ))
                     )
@@ -907,10 +1090,11 @@ export function createAppliedCallReconciler(options: {
                                         sessionID: id,
                                         error: String(error),
                                     })
+                                    const { pinned } = heldCalls(full)
                                     return {
                                         records: [],
                                         retire: full.records
-                                            .filter(isApplied)
+                                            .filter((entry) => isApplied(entry) && !pinned.has(entry.id))
                                             .map((entry) => entry.id),
                                     }
                                 }
@@ -919,9 +1103,12 @@ export function createAppliedCallReconciler(options: {
                                     count: (text) => text.length,
                                     countBatch: (texts) => texts.join(" ").length,
                                 }
-                                const keys = new Set<string>()
+                                // CP-ctx-090 C5 rule 7: one decision per call. The call is restored when it no
+                                // longer qualifies or when either field's head equals its stored value.
+                                const keys = new Set<string>(), decided = new Set<string>(),
+                                    wantedValues = new Map<string, unknown>()
                                 for (const entry of heads) {
-                                    const record = entry.record as InputRecord
+                                    const record = entry.record as InputRecord, key = recordKey(record)
                                     const message = evidence.mapped.messages.find(
                                         (message) => message.info.id === record.target.messageID,
                                     )
@@ -930,31 +1117,26 @@ export function createAppliedCallReconciler(options: {
                                             part.type === "tool" &&
                                             part.callID === record.target.callID,
                                     )
-                                    const next =
-                                        part?.type === "tool" && message
-                                            ? withAppliedCallPlaceholders(
-                                                  part,
-                                                  evidence.index.get(
-                                                      appliedCallKey(
-                                                          message.info.id,
-                                                          part.id,
-                                                          part.callID,
-                                                      ),
-                                                  ),
-                                                  { counter: characters },
-                                                  suppressed,
-                                              )
-                                            : null
-                                    if (
-                                        !next ||
-                                        (part?.type === "tool" &&
-                                            restoresInput(
-                                                record.value,
-                                                next.state.input,
-                                                part.state.input,
-                                            ))
-                                    )
-                                        keys.add(recordKey(record))
+                                    // A held call is the planner's (it restores it); a pinned record is left.
+                                    if (evidence.holdings!.pinned.has(entry.id) ||
+                                        isHeld(evidence.holdings!, record.target.messageID, record.target.callID,
+                                            displayFields(part?.type === "tool" ? part.tool : undefined, [record.field]))) continue
+                                    if (!decided.has(key)) {
+                                        decided.add(key)
+                                        const wanted =
+                                            part?.type === "tool" && message
+                                                ? qualify(message, part, evidence.index, characters, suppressed, evidence.admitted!)
+                                                : undefined
+                                        if (!wanted) keys.add(key)
+                                        else for (const want of wanted) wantedValues.set(fieldKey(want), want.value)
+                                    }
+                                    const want = wantedValues.get(fieldKey(record))
+                                    const raw = part?.type === "tool"
+                                        ? record.field === "tool.input" ? part.state.input
+                                            : part.state.status === "completed" ? part.state.output : undefined
+                                        : undefined
+                                    if (keys.has(key) || want === undefined || restoresInput(record.value, want, raw))
+                                        keys.add(key)
                                     else
                                         observation.target(
                                             run,
@@ -969,6 +1151,7 @@ export function createAppliedCallReconciler(options: {
                                         .filter(
                                             (entry) =>
                                                 isApplied(entry) &&
+                                                !evidence.holdings!.pinned.has(entry.id) &&
                                                 keys.has(recordKey(entry.record as InputRecord)),
                                         )
                                         .map((entry) => entry.id),
@@ -979,8 +1162,10 @@ export function createAppliedCallReconciler(options: {
                     }
                     if (mandatoryGeneration === state.generation) state.checkHistory = false
                     if (!skipMandatory && state.fallback.size) {
+                        let promoted: boolean = false
                         if (
                             !(await restore(async () => {
+                                promoted = false
                                 const present = (await read(true)).records.filter(isApplied)
                                 const retry = present.filter(
                                     (entry) => !entry.masked && state.fallback.has(entry.id),
@@ -998,6 +1183,7 @@ export function createAppliedCallReconciler(options: {
                                 const records: InputRecord[] = [],
                                     supersede: { by: string; ids: string[] }[] = []
                                 const retire = new Set<string>()
+                                const { pinned } = heldCalls(await read(true))
                                 for (const entry of retry) {
                                     const record = entry.record as InputRecord,
                                         decision = decided.get(entry.id)
@@ -1010,18 +1196,23 @@ export function createAppliedCallReconciler(options: {
                                         }
                                         records.push(wanted)
                                         supersede.push({ by: wanted.id, ids: [entry.id] })
+                                        promoted = true
                                     } else if (
                                         decision === "restore" ||
                                         decision === "missing" ||
                                         (decision === "untried" && recovered)
                                     )
-                                        for (const old of inputHistory(present, recordKey(record)))
+                                        for (const old of inputHistory(present, recordKey(record), pinned))
                                             retire.add(old)
                                 }
                                 return { records, supersede, retire: [...retire] }
                             }, "counter-recovery"))
                         )
                             return
+                        // CP-ctx-088 C3: a promotion keeps the form the head was written in, which may be
+                        // another packet's. Once counting works, the ordinary job re-plans the call from its
+                        // raw input under the serving form; a head already in that form is a no-op there.
+                        if (promoted) raiseHere()
                     }
                     if (state.deferred && enabled(options.config) &&
                         (phase === "optional" || candidates(state.deferred.records, state.deferred.supersede).length)) {

@@ -1388,7 +1388,7 @@ export const insertManagementContext = (
         // fires once; durability carried by U1's `· ASSESSMENT OPEN` sub-state).
         contentParts.push(
             wrapDirective(
-                "ASSESSMENT CHECKPOINT. Metacognitive check-in. You are mapping this problem space — transforming information into understanding. Reflect on your cognitive arc: from where you started, through your current orientation, to where you project you are heading. Assess your context against that trajectory and the project's evolution — would refining what you hold strengthen your capacity for the work ahead? Continue working, manage now, or manage later.",
+                "ASSESSMENT CHECKPOINT. Metacognitive check-in. You are mapping this problem space — transforming information into understanding. Reflect on your cognitive arc: from where you started, through your current orientation, to where you project you are heading. Assess your whole context against that trajectory and the project's evolution — would refining what you hold strengthen your capacity for the work ahead? Continue working, manage now, or manage later.",
             ),
         )
         logger.info("Assessment checkpoint notice injected", {
@@ -1688,7 +1688,7 @@ export const insertManagementContext = (
                     : ""
                 contentParts.push(
                     wrapDirective(
-                        `MANAGEMENT PHASE · cycle ${entryCycleN}${capacityLabel}. Management tools are licensed; \`<context-topology>\` reports what your context holds and \`icm-cmd enumerate\` names its occurrences — compress additionally reaches message ranges.${taskFoldLine} You are mapping this problem space — transforming information into understanding. Reflect on your cognitive arc: from where you started, through your current orientation, to where you project you are heading. Assess your context against that trajectory and the project's evolution, then reconcile what should be refined against what is eligible${promoteClause}; choose by reach and manage in conservation order, refining what you hold${state.resolvedMode === "compact" ? " through **Structured Context Renewal**" : ""} to strengthen your capacity for the work ahead.`,
+                        `MANAGEMENT PHASE · cycle ${entryCycleN}${capacityLabel}. Management tools are licensed; \`<context-topology>\` reports what your context holds and \`icm-cmd enumerate\` names its occurrences — compress additionally reaches message ranges.${taskFoldLine} You are mapping this problem space — transforming information into understanding. Reflect on your cognitive arc: from where you started, through your current orientation, to where you project you are heading. Assess your whole context, from your earlier summaries and older finished material to your latest work, against that trajectory and the project's evolution, then reconcile what should be refined against what is eligible${promoteClause}; choose by reach and manage in conservation order, refining what you hold${state.resolvedMode === "compact" ? " through **Structured Context Renewal**" : ""} to strengthen your capacity for the work ahead.`,
                     ),
                 )
             }

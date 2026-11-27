@@ -8,18 +8,180 @@ development session.
 
 ---
 
-## [3.0.4] — 2026-11-26
+## [3.1.0] — not yet released
 
-The first public release of ICM 3.x. It carries the changes of 3.0.0, 3.0.1, 3.0.2 and 3.0.3, which were
-not published on their own, and makes `compact` ICM's default on recognized Claude and GPT routes whose
-providers document dropping reasoning after an edit to earlier conversation. The templates of its
-prompts, tool descriptions and tool-call schemas, notices, injected text and refusals are unchanged from
-3.0.3's, but which mode a session runs in, and so which mode's system prompt it receives, can change, as
-described below. `icm-cmd version` reports 3.0.4.
+The first public release of ICM 3.x. It carries the changes of 3.0.0 to 3.0.4, which were not published on
+their own, and changes three things agents meet: how an applied `compress` call appears in later requests,
+the text that asks them to plan management from their whole context, and what a management call's result
+and the figures after an application say. The system prompt changes in every mode; so do the
+management-entry and checkpoint notices, some call results and refusals, the overflow directive's queue
+figure and the user-only receipts, as described below. Tool descriptions, tool-call schemas and
+configuration keys are unchanged from 3.0.4's. It needs an acf-opencode build that labels errored tool
+calls, as `v2.2.5-acf.1` does. `icm-cmd version` reports 3.1.0.
 
-Daily-use evidence carries forward from 3.0.2. The 3.0.3 guard fixes and the 3.0.4 mode-selection changes
-have targeted tests, not separate field qualification, and the release is published only after its own
-packet passes our release qualification run (A6) on the final acf-opencode release tag, with Bun 1.4.4.
+The applied-call display and the whole-context planning text ran in our daily use before this release; the
+changes under *Result accuracy* through *Faster preparation after an execute* have targeted tests, and the
+release is published only after its own packet passes our release qualification run (A6) on the final
+acf-opencode release tag, with Bun 1.4.4.
+
+### Applied compress calls (CP-ctx-090)
+
+- **An applied compress call shows `{}` and a note.** Agents copied the earlier placeholder sentence into new
+  calls. Once `execute-management` has applied a qualifying `compress` call, or has applied later management in
+  the same session, later requests show its arguments as `{}` and its result, in place of `Queued compress …`,
+  as a note from ICM: `ICM · This call's summary became block b7, after which ICM pruned this call's arguments
+  (topic "…", range msg0012 to msg0040).` While staged, a call shows its real arguments; an execute whose queue
+  all dropped does not count, and a call that overflow protection applied keeps its full form until then. A
+  call qualifies when its arguments and result get shorter, and fewer tokens when counting works.
+  `extract-distill` is unchanged: an applied target still shows the placeholder sentence.
+- **The texts that describe it say "pruned".** The system prompt's sentence about applied calls says an
+  applied compress call can show "with its arguments pruned and a result recording its block"; the refusals
+  for a `compress` call missing `content` or `content.summary` end "ICM can prune an applied call's arguments
+  from its display; a new call carries its own." while the display is on.
+- **The note is refused as a summary or distillation**, in either variant and with or without a trailing
+  message label, as the earlier placeholder forms are; a note quoted inside a longer synthesis is accepted.
+- **One owner per call.** Pruning or distilling the note's result returns the call to its full arguments beside
+  that new result; ICM's display records for the call are retired in the same commit, so turning the display
+  off later cannot undo the agent's edit. An `extract-distill` placeholder stays beside an edit of that call's
+  result. Overflow protection never withholds a `compress` call's result.
+- **A one-time prefix change per resumed session.** After an update from a 3.0.x build, each resumed session's
+  earlier qualifying calls are rewritten once, from the first such call on, when ICM's background plan lands:
+  in a settled session, usually at its second request after the restart, sometimes later. What that costs in
+  cache and kept reasoning varies by provider and route, and is not measured.
+- **Turning it off, and going back to an earlier version.** `tools.settings.appliedCallPlaceholders: false`
+  shows full authored inputs and results again; each session's stored display records show again at its next
+  request ([docs/tools.md](docs/tools.md)). A version before 3.1.0, such as 3.0.4, cannot read those records:
+  in a session that holds them, it refuses every deliberate management commit, applying nothing and keeping
+  the queue, while requests, the display as recorded and the overflow floor keep working. So before going back,
+  set `appliedCallPlaceholders: false` under 3.1.0 and let each such session make one request; an earlier
+  version then works normally in it.
+
+### Whole-context planning (CP-ctx-091)
+
+The text agents read when they open and plan a management phase asks them to plan from their whole context,
+not only the work finished since their last pass. It changes text in every mode; no mechanism, threshold,
+interval or tool changes.
+
+- **Plan from the whole context.** The system prompt's *Plan* paragraph says that whatever prompted management -
+  a finished stretch of work, a checkpoint or capacity pressure - the plan comes from the whole context, earlier
+  summaries and older finished material included, each part judged by its current fitness; keeping what still
+  serves is a sound result. The management-entry notice names the same span; the checkpoint notice asks about
+  the whole context.
+- **Every application is priced.** The cost paragraph says an application can make the next request reprocess
+  the whole conversation however small its changes are, and every mode, `compact` included, now reads the
+  one-plan sentence `optimize` and `cyclic` already carried. `compact`'s `init-management` line now leads with
+  its condition: an assessment of the whole context concluding that preparation would serve the work ahead.
+- **`compact`'s plan has an end.** `compact` and `optimize` prepare the "whole context" (was "whole working
+  model"), and `compact`'s review of the staged result checks that the context it would leave passes the
+  convergence test, as `optimize`'s plan does. `optimize`'s "warranted small pass" is now "warranted pass";
+  `cyclic` ends management when what remains still serves the work ahead, not when most of it is refined.
+- **The system prompt changes in every mode**, so a running session's first request after the update can lose
+  its warm cache and earlier reasoning, as with any system-prompt change. Only notices written after the update
+  carry the new notice wording.
+
+### Result accuracy (CP-ctx-087 C7, CP-ctx-092)
+
+- **Extract-distill fails as an error when no target stages**, as prune and compress do; the diagnostic text is
+  unchanged, and the message keeps its `<icm-id>` under an acf-opencode build that labels errored tool calls, as
+  this release requires. A call that stages at least one target still completes and lists its failed targets. A
+  call that stages nothing no longer updates the last-management time the stats command shows. As with a failed
+  prune, the error's short text can afterwards be removed only by compress; prune can still scrub the call's
+  input (CP-ctx-087).
+- **A compress result counts what the call takes out of your view.** `Queued compress for message range …: N
+  message(s) (M tool call(s)) planned for summary replacement.` used to count the messages and tool calls in the
+  range that the call would remove, including those earlier compressions had already folded into a block. It now
+  counts only those still in the model's view when the call stages, as the user-only receipt has since 3.0.1, and
+  when the range holds earlier blocks it says what the call does to them, in the tool's own words: `… planned for
+  summary replacement; K earlier block(s) carried, J replaced.`, either part alone when the other is zero. The
+  `preserved within range` count likewise counts only individually preserved outputs in view. What an ordinary call
+  stages and applies is unchanged (CP-ctx-092).
+- **Compress's internal-fault refusal says what to do.** Seven guards that report an inconsistency inside ICM while
+  resolving a compress range, which no agent input reaches, carried legacy text, shared with DCP's current
+  compress, that named an internal step ("Failed to map boundary matches back to raw messages", "Failed to resolve
+  boundary IDs"). They now say that this is an internal ICM error and not the agent's IDs, that nothing staged, and
+  to retry once and otherwise continue without the compress and mention the error in the response. The two guards
+  that ran after the queue commit now run before it, so "staged nothing" holds at every site. With debug logging
+  on, the log records which step failed (`Compress refused - range resolution fault`, `site`) (CP-ctx-092).
+
+### Staging and execution in separate responses (CP-ctx-093)
+
+- **`execute-management` waits for a later response.** An `execute-management` call in a response that also calls
+  `compress`, `prune` or `extract-distill` now fails without applying anything, changing the queue or closing the
+  phase: `execute-management did not apply or change your queue: this response also requested staging. Check the
+  staging results and restage only missing operations you still want. Review the queue before calling
+  execute-management in a later response.` The staging calls run under their own rules, so what they staged stays
+  queued for an `execute-management` in a later response. Before, the execute could run before a sibling had staged,
+  applying a partial plan or closing the phase on an empty queue. Where ICM cannot read the response, or the
+  management state changes while it checks, the call likewise applies nothing and says so. A response that calls only
+  `execute-management` behaves as before, and overflow protection can still apply a queue on its own.
+
+### Figures after an application (CP-ctx-094)
+
+- **The projection no longer counts the latest measured step's tool-call inputs twice.** The provider's reading
+  counts the calls a step generated as visible output; ICM also counted their inputs as new content. Status
+  figures, the overflow trigger and capacity entry were too high by those inputs (a compress summary or a file
+  write can be thousands of tokens) until the next reading. An input now leaves the projection only as far as the
+  reading's output can hold it, and only while the projection stands on that reading as measured: after an
+  application or removal since the reading, and in the post-application estimate, inputs keep their earlier
+  charge. A reading that reports no output, or too little, also keeps it. Results are still counted, and everything
+  after the reading is unchanged.
+- **The overflow directive says what the applied queue recovered**: `~X tokens recovered`, or `no capacity
+  recovered` when the queue grew the context or left it unchanged, where it printed a bare `~X` (and `~-X` for a
+  queue that added content). The figure is the capacity ICM credits, not the raw content change: with a projection,
+  the projected request before less after the queue; without one, the removal guard's credited relief; where Core
+  normalized the floor's commit, the accepted queue's own credited change, whose sign can differ from the
+  proposal's. Removed reasoning earns no credit on Anthropic-family and unknown routes (CP-ctx-084), and a debit a
+  reading contradicts earns none on any route, so such a queue recovered none. Where the figure is unknown, none is
+  stated. The closed-phase action line after a completed reset no longer says the queue recovered capacity.
+- **The execute receipt in the TUI uses the same words.** The user-only receipt of an execute-management states what
+  the application recovered as ICM credits it, `~X tokens recovered` or `no capacity recovered`, in its title and
+  body, in place of CP-ctx-085's `~X net removed`, `~X net added` or `no net change`: what the execute credited the
+  context count with - on OpenCode v2 the removal guard's credited change for the count it installed, so a removal
+  the reading contradicts recovers none however much content it removed; no amount where no count was credited.
+  Its session total is unchanged. (`lib/ui/notification.ts`, `lib/tools/execute.ts`)
+- **The overflow floor no longer counts restored call inputs as queue relief.** The floor sizes its need on the
+  projection plus the call inputs the change above left out of it; when a queue removed the reading's own row, the
+  queue's after-figure started from the projection without them, so those inputs read as relief and withholding
+  could be skipped. It now starts from the same estimate.
+
+### Block references (CP-ctx-095) and hidden windows
+
+- **A malformed block carry marker is refused.** In a compress summary a line-final `(b07)`, `(b0)` or a number too
+  large to be a block ID is now refused before staging: ``Compress failed: `content.summary` contains a malformed block
+  carry marker: `(b07)`. To carry a block, use its exact ref in parentheses, for example `(b3)`. This call staged
+  nothing and did not change your queue.`` Before, `(b07)` carried `b7` and the others were refused later as unknown or
+  ignored. `(b7)` carries as before, and a mention that is not line-final still does not carry. Range endpoints keep
+  their tolerance of case and spaces; an out-of-range numeric endpoint now takes the invalid-endpoint refusal instead of
+  naming a rounded ID.
+- **No console windows on Windows.** ICM starts its child processes hidden, so none can open a window that takes the
+  keyboard focus.
+
+### Faster preparation after an execute (CP-ctx-096)
+
+- **The next request after an execute skips the full-history rebuild.** After ICM's own `execute-management` applies a
+  queue, the next preparation keeps ICM's selection of what to show current from the records the application wrote,
+  instead of re-deriving it from the whole history, when the application only added records on rows no earlier record
+  covers; otherwise (a replaced or retired record, a block removal, a shared row, an operator sweep, Core normalizing
+  the commit) it rebuilds as before. On a 3,000-pair test session with ten 60-row compressions, the post-execute step
+  fell from about 91 ms to about 22 ms (median), within acf-opencode's 50 ms wait in all 20 preparations instead of
+  none, so a request less often goes out without ICM's step. The request it prepares is the same; nothing an
+  agent reads changes.
+
+### For maintainers
+
+- The C0 contract is re-pinned to acf-opencode `c9bb925cd7`; the A1 fixture changes only its C0 source note.
+
+## [3.0.4] — not published on its own
+
+Prepared as the first public release of ICM 3.x; its changes first shipped in 3.1.0. It carries the changes
+of 3.0.0, 3.0.1, 3.0.2 and 3.0.3, which were not published on their own, and makes `compact` ICM's default
+on recognized Claude and GPT routes whose providers document dropping reasoning after an edit to earlier
+conversation. The templates of its prompts, tool descriptions and tool-call schemas, notices, injected text
+and refusals are unchanged from 3.0.3's, but which mode a session runs in, and so which mode's system
+prompt it receives, can change, as described below. `icm-cmd version` reports 3.0.4.
+
+Daily-use evidence for it carried forward from 3.0.2; the 3.0.3 guard fixes and the 3.0.4 mode-selection
+changes have targeted tests.
 
 - **`compact` by default on recognized Claude and GPT routes.** Anthropic documents that an edit to
   earlier conversation invalidates the preserved thinking that follows it, which acf-opencode by default
@@ -64,7 +226,7 @@ packet passes our release qualification run (A6) on the final acf-opencode relea
 
 ## [3.0.3] — not published on its own
 
-Prepared as the first public release of ICM 3.x; its changes first shipped in 3.0.4. It carries the
+Prepared as the first public release of ICM 3.x; its changes first shipped in 3.1.0. It carries the
 changes of 3.0.0, 3.0.1 and 3.0.2, which were not published on their own, and fixes two checks that
 refused valid use. The templates of its prompts, tool descriptions and schemas, notices, injected text
 and refusals are unchanged from 3.0.2's. An `agentOverrides` entry with an unknown key now applies where

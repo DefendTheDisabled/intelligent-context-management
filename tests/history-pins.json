@@ -38,7 +38,14 @@
             }
         },
         {
-            "commit": "5d9cbe07274511759881372f6f05069194e3a3c8",
+            "commit": "ea8b94154a90de4438d38b900834932f3c511afb",
+            "use": "CP-ctx-088's base: the CP-ctx-083 presenter whose extract-distill bytes T-1b compares against and whose compress form T-24 upgrades from",
+            "sites": {
+                "tests/cp077-applied-call-placeholders.test.ts": ["ea8b9415"]
+            }
+        },
+        {
+                        "commit": "5d9cbe07274511759881372f6f05069194e3a3c8",
             "use": "v1 generator pin (oldest v7 sidecar build)",
             "sites": {
                 "tests/fixtures/v1-import/generate-v1.ts": ["5d9cbe07274511759881372f6f05069194e3a3c8"],
@@ -184,6 +191,11 @@
             "commit": "b4d32ba57533f7199adafdb9a931022b9ca6a148",
             "use": "A1 frozen input packet",
             "sites": { "tests/instruments/icm3-a1-spec.ts": ["b4d32ba57533f7199adafdb9a931022b9ca6a148"] }
+        },
+        {
+            "commit": "314114bdcd210d48940d59bc0c3a8cd0e6a6b362",
+            "use": "CP-ctx-091's base: the prompt sources and renders before its fences, read by its contract test",
+            "sites": { "tests/cp091-prompt-contract.test.ts": ["314114bd"] }
         }
     ]
 }

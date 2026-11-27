@@ -10,6 +10,7 @@ import { CorePreInstallRefusal } from "./errors"
 import type { CoreAuthor, CoreView, RecordCore } from "./types"
 import type { IcmV2State } from "../state"
 import {
+    applicationOwnership,
     planApplicationAppliedCalls,
     type AppliedCallPlan,
     type AppliedCallRestore,
@@ -23,6 +24,7 @@ import { beginIcmApplication, type IcmV2Application } from "../state-commit"
 import { planWithholdingRecovery, type WithholdingPublicationFence } from "../withholding"
 import { commitRefusalMessage } from "../handover"
 import type { ExecuteRecoveryCapture, ExecuteRecoveryTransition } from "../withholding-recovery"
+import type { OwnApplicationTransition } from "../cold-selection"
 
 /** The accounting kernel prices the whole G/G' views with these ACTUAL input
  * overlays, not by re-running render-time CP-077 during its hiding lag. */
@@ -42,6 +44,9 @@ export interface RecordApplicationValued {
     readonly delta: unknown
     readonly state: IcmV2State
     readonly effects: AppliedEffectsRecord
+    /** CP-ctx-096: block suppression of the application's own after-render, which the restore selection's advance
+     * compares with the live state's last render. Absent from a caller that does not render the after view. */
+    readonly suppressed?: ReadonlySet<number>
 }
 
 function ownerState(slot: RecordsSession, policy: SessionState): IcmV2State {
@@ -126,6 +131,10 @@ export function recordsToolBridge(
             revision: number,
             restoration?: AppliedCallRestore,
         ) => void
+        /** CP-ctx-096: the restore selection's handoff from this accepted application to its live installation. */
+        ownApplication?: (sessionID: Session.ID, transition: OwnApplicationTransition) => void
+        /** CP-ctx-096: the application accepted at `revision` was abandoned before its live installation. */
+        ownApplicationAbandoned?: (sessionID: Session.ID, revision: number) => void
         /** Gap Phase 2 P5-b: withholding recovery's handoff from a tool read to that application's installation. */
         recovery?: {
             capture(sessionID: Session.ID): Promise<string>
@@ -178,7 +187,7 @@ export function recordsToolBridge(
                 },
             }
             let publication: (() => Promise<unknown>) | undefined
-            const { plan, committed, effects } = await beforeWrite(async () => {
+            const { plan, committed, effects, afterSuppressed } = await beforeWrite(async () => {
                 finished = { ...finished, withholding: planWithholdingRecovery(basis, finished, slot.policy!, config, logger) }
                 publication = options.publicationFence?.(input.sessionID as Session.ID, basis, finished)
                 const active = activeAppliedInputs(basis.view)
@@ -187,6 +196,8 @@ export function recordsToolBridge(
                     projected: input.projected,
                     basis,
                 })
+                // CP-ctx-090 C5 rule 8: plan with the calls this change's ordinary records write, so valuation
+                // and the commit see the same finalized plan.
                 const plan = planApplicationAppliedCalls(
                     basis,
                     finished,
@@ -194,13 +205,14 @@ export function recordsToolBridge(
                     counter,
                     author,
                     suppressed,
+                    applicationOwnership(basis, finished, author),
                 )
                 if (!options.valueApplication) {
                     if (plan.records.length || plan.retire.length || finished.withholding!.retire.length)
                         throw new CorePreInstallRefusal(
                             "ICM applied-call application requires the whole-view accounting kernel",
                         )
-                    return { plan, committed: finished, effects: input.effects }
+                    return { plan, committed: finished, effects: input.effects, afterSuppressed: undefined }
                 }
                 const removed = new Set([
                     ...plan.retire,
@@ -224,6 +236,7 @@ export function recordsToolBridge(
                     plan,
                     committed: { ...finished, state: valued.state, delta: valued.delta },
                     effects: valued.effects,
+                    afterSuppressed: valued.suppressed,
                 }
             })
             const { result, compiled, correction, correctionRevision, normalizationError, notificationError, effects: acceptedEffects } =
@@ -287,10 +300,24 @@ export function recordsToolBridge(
                 } catch (error) {
                     logger.forSession(input.sessionID).debug("ICM execute recovery qualification failed; the next preparation reads", { error: String(error) })
                 }
+                // CP-ctx-096: the same point, synchronously after the live installation: the restore selection advances
+                // its warm proof to this accepted revision, or declines and the next preparation derives. Never throws.
+                if (options.ownApplication) try {
+                    options.ownApplication(input.sessionID as Session.ID, { view: basis.view, base: basis.revision, revision: result.revision,
+                        operator: author.kind === "operator", normalized: !!result.normalized?.length || correctionRevision !== undefined,
+                        records: compiled.records, supersede: compiled.supersede,
+                        retire: compiled.retire ?? [], closure: result.closure ?? [], suppressed: afterSuppressed })
+                } catch (error) {
+                    logger.forSession(input.sessionID).debug("ICM restore selection advance failed; the next preparation derives", { error: String(error) })
+                }
             },
             // F-79 on 3.x: an install that throws leaves this accepted application for the
             // settle step to restore from Core, exactly as a dispatched failure does above.
-            abandon: () => { try { operation.suspend() } catch { operation.finish() } },
+            abandon: () => {
+                try { operation.suspend() } catch { operation.finish() }
+                // CP-ctx-096: this application will not install, so the proof its acceptance held is dropped (its own only).
+                try { options.ownApplicationAbandoned?.(input.sessionID as Session.ID, result.revision) } catch {}
+            },
             effects: acceptedEffects ? { ...effects, ...acceptedEffects,
                 perIntentSummaryAfter: new Map([...effects.perIntentSummaryAfter, ...acceptedEffects.perIntentSummaryAfter]),
                 perIntentSiblingDelta: effects.perIntentSiblingDelta } : effects }

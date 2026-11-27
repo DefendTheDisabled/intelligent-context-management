@@ -162,42 +162,6 @@
     "expect": "killed"
   },
   {
-    "id": "CP085-receipt-recovered",
-    "file": "lib/ui/notification.ts",
-    "from": "formatTokenCount(applied.totalDelta, false)} net removed`",
-    "to": "formatTokenCount(applied.totalDelta, false)} recovered`",
-    "tests": ["tests/host-v2-qat-notes.test.ts"],
-    "pattern": "^CP-ctx-085 T-R1",
-    "expect": "killed"
-  },
-  {
-    "id": "CP085-receipt-recovered-operator-report",
-    "file": "lib/ui/notification.ts",
-    "from": "formatTokenCount(applied.totalDelta, false)} net removed`",
-    "to": "formatTokenCount(applied.totalDelta, false)} recovered`",
-    "tests": ["tests/tool-staging.test.ts"],
-    "pattern": "^applies the queued records, folds stats once, arms the execute-step baseline",
-    "expect": "killed"
-  },
-  {
-    "id": "CP085-receipt-recovered-v1-parity",
-    "file": "lib/ui/notification.ts",
-    "from": "formatTokenCount(applied.totalDelta, false)} net removed`",
-    "to": "formatTokenCount(applied.totalDelta, false)} recovered`",
-    "tests": ["tests/host-v2-qat-notes.test.ts"],
-    "pattern": "^Q-AT stage and execute receipts",
-    "expect": "killed"
-  },
-  {
-    "id": "CP085-receipt-ignores-sign",
-    "file": "lib/ui/notification.ts",
-    "from": "formatTokenCount(-applied.totalDelta, false)} net added`",
-    "to": "formatTokenCount(-applied.totalDelta, false)} net removed`",
-    "tests": ["tests/host-v2-qat-notes.test.ts"],
-    "pattern": "^CP-ctx-085 T-R1",
-    "expect": "killed"
-  },
-  {
     "id": "CP085-price-revision-default-guard",
     "file": "lib/host/v2/accounting.ts",
     "from": "rendered: rendered[1], guard }",

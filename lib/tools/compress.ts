@@ -31,6 +31,7 @@ import { createToolOutputRefResolver } from "../messages/tool-output-ref-resolut
 import { classifyAsyncCallbacks, isClassifiedAsyncCallback } from "../messages/async-task-return"
 import { sendCompressNotification } from "../ui/notification"
 import { PHASE_GATE_REFUSAL } from "./manage-rejects"
+import { missingContentHint, missingSummaryHint, whenMissing } from "./argument-hints"
 import { parseBoundaryId } from "../boundary-refs"
 import {
     applyManagement,
@@ -77,6 +78,7 @@ import {
     addCompressedBlockHeader,
     buildSearchContext,
     HiddenOnlyIntervalError,
+    RangeResolutionFaultError,
     injectBlockPlaceholders,
     parseBlockPlaceholders,
     resolveAnchorMessageId,
@@ -132,6 +134,8 @@ function boundaryRefForLog(raw: string): string {
 }
 
 export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof tool> {
+    // CP-ctx-090 C6: the refusal hints name the applied-call display only where it is on.
+    const display = ctx.config?.tools?.settings?.appliedCallPlaceholders !== false
     return tool({
         description: COMPRESS_TOOL_DESCRIPTION,
         args: {
@@ -151,11 +155,11 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                             "Last message or block in the range, at or after startId. Equal message IDs define a single-message range.",
                         ),
                     summary: tool.schema
-                        .string()
+                        .string({ error: whenMissing(missingSummaryHint(display)) })
                         .describe(
                             "Replacement synthesis for the range's eligible content, per **Summary quality**; carries any block in the range whose (bN) ends a line. Every block in the range must be carried or named in `replace`.",
                         ),
-                }),
+                }, { error: whenMissing(missingContentHint(display)) }),
             preserve: tool.schema
                 .array(tool.schema.string())
                 .optional()
@@ -837,7 +841,7 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             }
 
             // 9-10. Parse and validate block placeholders from summary
-            const parsedPlaceholders = parseBlockPlaceholders(compressArgs.content.summary)
+            let parsedPlaceholders: ReturnType<typeof parseBlockPlaceholders> | undefined
             // CP-ctx-063 C4 — the ONLY logging this CP adds, deliberately in the shape the
             // successor observability CP's R1 proposes, so that general contract absorbs it
             // without a rewrite. The 17 silent tool classes and 8 silent CLI classes its sweep
@@ -858,6 +862,7 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             // direction; the silent direction would need the authored summary compared against
             // the agent's intent, which no log line can do.
             try {
+                parsedPlaceholders = parseBlockPlaceholders(compressArgs.content.summary)
                 validateSummaryPlaceholders(
                     parsedPlaceholders,
                     range.requiredBlockIds,
@@ -869,7 +874,7 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 logger.info("compress refused - block placeholder", {
                     range: `${boundaryRefForLog(compressArgs.content.startId)}→${boundaryRefForLog(compressArgs.content.endId)}`,
                     required: range.requiredBlockIds,
-                    carried: parsedPlaceholders.map((p) => p.blockId),
+                    carried: parsedPlaceholders?.map((p) => p.blockId),
                     replace: replaceBlockIds,
                     // `undefined` rather than `""` when absent, so `formatData`'s skip-on-nullish
                     // branch still drops the field exactly as it did before C4 was made
@@ -1098,6 +1103,16 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 })
                 throw error
             }
+            // Raw-index boundary objects for the notification. Built before the queue commit
+            // (CP-ctx-092 C3): their guard throws a refusal that says this call staged nothing.
+            const rawStartResult = {
+                messageId: getBoundaryMessageId(startReference),
+                messageIndex: startReference.rawIndex,
+            }
+            const rawEndResult = {
+                messageId: getBoundaryMessageId(endReference),
+                messageIndex: endReference.rawIndex,
+            }
             // CP-ctx-065: an empty execute may close the phase while this call awaits validation.
             // Recheck immediately before the synchronous queue commit, not only at tool entry.
             if (!state.contextAwareness.managementPhaseActive) {
@@ -1115,8 +1130,8 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             // stays countable. Without a presented view (a kernel fixture) a tool counts by its
             // message. A message an earlier block folded is counted as that block. The blocks are
             // `injected.consumedBlockIds`, carried and replaced: after `validateSummaryPlaceholders`
-            // that is exactly the range's in-range blocks. The agent-facing result below keeps
-            // counting the span until the next model-visible cut.
+            // that is exactly the range's in-range blocks. The agent-facing result below reports these
+            // same counts (CP-ctx-092).
             let presentedById: Map<string, WithParts> | undefined
             if (policyView.messages) {
                 presentedById = new Map()
@@ -1160,16 +1175,6 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 resolveQueueCurrencyIdentity(state, ctx.config, rawMessages),
             )
 
-            // Construct raw-index result objects for notification
-            const rawStartResult = {
-                messageId: getBoundaryMessageId(startReference),
-                messageIndex: startReference.rawIndex,
-            }
-            const rawEndResult = {
-                messageId: getBoundaryMessageId(endReference),
-                messageIndex: endReference.rawIndex,
-            }
-
             const currentParams = getCurrentParams(state, rawMessages, logger)
             await sendCompressNotification(
                 client,
@@ -1194,25 +1199,39 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             state.contextAwareness.lastManagementTimestamp = Date.now()
             state.lastManagementSucceeded = true
 
-            // 19. Return result. Report the ACTUAL removal counts (§1.3.5), not the span:
-            // messagesCompressed was endIndex−startIndex+1 (the whole range), which overstates
-            // what was removed when the range contains protected/preserved/user messages.
-            const messagesCompressed = manageableMessageIds.length
+            // 19. Return result. Report the ACTUAL removal counts (§1.3.5), not the span. The span
+            // (endIndex−startIndex+1) overstated what was removed when the range held protected,
+            // preserved or user messages; the raw removal lists still overstated it when the range
+            // held messages an earlier compression had folded, which the agent no longer sees.
+            // CP-ctx-092: the receipt's counts above, what this operation takes out of the model's
+            // view, then the earlier blocks by what the call does to each, in the compress tool's own
+            // words: carried when its (bN) ends a line of the summary, replaced when named in
+            // `replace`. `validateSummaryPlaceholders` refused an in-range block that is neither or
+            // both, so the two counts sum to `consolidatedBlocks`, the receipt's block count.
+            const carriedBlocks = injected.consumedBlockIds.filter((id) => carriedBlockIds.has(id)).length
+            const replacedBlocks = consolidatedBlocks - carriedBlocks
+            const blockClause =
+                carriedBlocks > 0 && replacedBlocks > 0 ? `; ${carriedBlocks} earlier block(s) carried, ${replacedBlocks} replaced`
+                : carriedBlocks > 0 ? `; ${carriedBlocks} earlier block(s) carried`
+                : replacedBlocks > 0 ? `; ${replacedBlocks} earlier block(s) replaced`
+                : ""
             // CP-ctx-082 C1 — a normalized side reports the ref actually used and says why; an
             // unnormalized side echoes the agent's argument, so the ordinary result is unchanged.
             const normalizedStart = normalized.find((n) => n.side === "start")
             const normalizedEnd = normalized.find((n) => n.side === "end")
             const usedStart = normalizedStart?.used ?? compressArgs.content.startId
             const usedEnd = normalizedEnd?.used ?? compressArgs.content.endId
-            let compressResult = `Queued compress for message range ${usedStart} to ${usedEnd}: ${messagesCompressed} message(s) (${manageableToolIds.length} tool call(s)) planned for summary replacement.`
+            let compressResult = `Queued compress for message range ${usedStart} to ${usedEnd}: ${receiptMessageIds.length} message(s) (${receiptToolIds.length} tool call(s)) planned for summary replacement${blockClause}.`
             if (normalizedStart) {
                 compressResult += ` ${normalizedStart.named} is not shown to you (such as an ICM receipt); the range starts at ${usedStart}.`
             }
             if (normalizedEnd) {
                 compressResult += ` ${normalizedEnd.named} is not shown to you (such as an ICM receipt); the range ends at ${usedEnd}.`
             }
-            if (protectedToolIds.size > 0) {
-                compressResult += ` ${protectedToolIds.size} tool output(s) preserved within range.`
+            // Preserved outputs the agent can see (CP-ctx-092): a configured hold can match an output an
+            // earlier compression already removed.
+            if (receiptPreservedCount > 0) {
+                compressResult += ` ${receiptPreservedCount} tool output(s) preserved within range.`
             }
             // CP-ctx-084 C-8: the operation's delta minus the reasoning it will not be credited where the
             // removal-credit policy holds, keeping the sibling allowance. Statistics and logs stay raw.
@@ -1230,6 +1249,14 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
             } catch (error) {
                 state.lastManagementSucceeded = false
                 state.turnHasUnresolvedManagementRetry = true
+                // CP-ctx-092 C3: the agent's text no longer names the step that failed; the log keeps it.
+                if (error instanceof RangeResolutionFaultError) {
+                    logger.warn("Compress refused - range resolution fault", {
+                        site: error.site,
+                        messageID: toolCtx.messageID,
+                        callID: invocationCallId(toolCtx),
+                    })
+                }
                 throw error
             }
         },
@@ -1239,13 +1266,13 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
 function getBoundaryMessageId(reference: BoundaryReference): string {
     if (reference.kind === "message") {
         if (!reference.messageId) {
-            throw new Error("Failed to map boundary matches back to raw messages")
+            throw new RangeResolutionFaultError("boundary-message-id")
         }
         return reference.messageId
     }
 
     if (!reference.anchorMessageId) {
-        throw new Error("Failed to map boundary matches back to raw messages")
+        throw new RangeResolutionFaultError("boundary-message-id")
     }
     return reference.anchorMessageId
 }

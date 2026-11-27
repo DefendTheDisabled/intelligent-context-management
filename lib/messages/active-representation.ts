@@ -76,20 +76,26 @@ const appliedCallTokenDecisions = new Map<string, Map<string, boolean>>()
 export const appliedCallKey = (messageId: string, partId: string, callId: string): string =>
     `${messageId}\0${partId}\0${callId}`
 /**
- * CP-ctx-083 — the stubs an applied call shows in place of its summary or distillation. Each says
- * first that it is a stub, then where that text was applied, so copying one into a new call stops
- * making sense. The stub identifies the historical application; it does not promise that the block
- * or target still holds that text. A block can later be carried, replaced or pruned, and a target
- * re-distilled or pruned; the old call stays stubbed regardless.
+ * How an applied call shows in place of its summary or distillation.
  *
- * Calls applied under CP-ctx-077's earlier forms (`[Applied as block bN; summary text omitted]`,
- * `[Applied to this target; distillation text omitted]`) show these forms too, derived from the
- * same application records; stored inputs are never edited. How the change reaches them depends on
- * the host. On v1 (ICM 2.x) presentation is recomputed on every render. On native 3.x the presented
- * input is a Core-stored replacement record, which generation-driven reconciliation
- * (`host/v2/applied-calls.ts`) supersedes: a first preparation schedules or revalidates the work
- * and a later one installs the ready change, so the new form appears at a later preparation, not on
- * a fixed request. `compress-utils.ts::isAppliedCallPlaceholder` still recognizes both generations.
+ * CP-ctx-088 — an applied `compress` call shows no `content.summary`; a top-level
+ * `applied_as: "bN"`, written last, names the block it was applied as. The field the agent fills
+ * holds no copyable text. `applied_as` is historical attribution (CP-ctx-077 D5): it does not
+ * promise that block `bN` still exists or grant anything, and a later carry, replacement or prune
+ * of the block leaves the old call shown this way regardless.
+ *
+ * CP-ctx-083 — an applied `extract-distill` target still shows the stub below in place of its
+ * distillation. `appliedSummaryPlaceholder` is no longer presented; it stays for tests and
+ * controls. CP-ctx-077's earlier forms (`[Applied as block bN; summary text omitted]`,
+ * `[Applied to this target; distillation text omitted]`) and both CP-ctx-083 forms are still
+ * refused as new text by `compress-utils.ts::isAppliedCallPlaceholder`.
+ *
+ * Calls applied earlier take the current form too, derived from the same application records;
+ * stored inputs are never edited. On v1 (ICM 2.x) presentation is recomputed on every render. On
+ * native 3.x the presented input is a Core-stored replacement record, which generation-driven
+ * reconciliation (`host/v2/applied-calls.ts`) supersedes: a first preparation schedules or
+ * revalidates the work and a later one installs the ready change, so the new form appears at a
+ * later preparation, not on a fixed request.
  */
 export const APPLIED_DISTILLATION_PLACEHOLDER =
     "[this text is a placeholder stub; the distillation was applied to this target]"
@@ -180,19 +186,25 @@ function inputTokenCountFalls(
     const counter = counting.counter
     const cached = cacheKey === undefined ? undefined : appliedCallTokenDecisions.get(cacheKey)?.get(counter.kind)
     if (cached !== undefined) return cached
-    // Serialization surprises are shape failures, handled by the outer fail-safe. Only a
-    // counter failure invokes the approved character-only fallback.
+    // Serialization surprises are shape failures, handled by the outer fail-safe.
     const full = JSON.stringify(input)
     const placeholdered = JSON.stringify(replacement)
-    let falls: boolean
-    try {
-        const before = counter.count(full)
-        const after = counter.count(placeholdered)
-        if (![before, after].every((value) => Number.isSafeInteger(value) && value >= 0)) throw new Error("Invalid input count")
-        falls = after < before
-    } catch {
-        try { counting.onDegradation?.() } catch { /* diagnostics cannot change the fallback */ }
-        return true
+    // CP-ctx-088 C3: the presented input must ALWAYS be strictly shorter serialized, and also
+    // strictly smaller under a successful counter. The history check re-runs this helper with a
+    // structural-characters counter; a token-only shrink would be restored there and re-hidden.
+    let falls = placeholdered.length < full.length
+    if (falls) {
+        try {
+            const before = counter.count(full)
+            const after = counter.count(placeholdered)
+            if (![before, after].every((value) => Number.isSafeInteger(value) && value >= 0)) throw new Error("Invalid input count")
+            falls = after < before
+        } catch {
+            // A failed counter leaves the serialized-length decision alone; it is not memoized,
+            // so a later render can retry the counter.
+            try { counting.onDegradation?.() } catch { /* diagnostics cannot change the fallback */ }
+            return true
+        }
     }
     if (cacheKey !== undefined) {
         let decisions = appliedCallTokenDecisions.get(cacheKey)
@@ -217,10 +229,12 @@ export function withAppliedCallPlaceholders(
             if (!inputObject(input.content) || typeof input.content.summary !== "string" ||
                 !Number.isSafeInteger(entry.compressBlockId) || entry.compressBlockId! < 1 ||
                 suppressedBlockIds.has(entry.compressBlockId!)) return null
-            const placeholder = appliedSummaryPlaceholder(entry.compressBlockId!)
-            if (placeholder.length >= input.content.summary.length) return null
+            // CP-ctx-088 C1: drop the summary; remove any raw `applied_as` first so the marker is
+            // always the real block and always written last (a spread keeps an existing key's slot).
+            const { summary: _omitted, ...contentWithoutSummary } = input.content
+            const { applied_as: _raw, ...rest } = input
             const nextInput = {
-                ...input, content: { ...input.content, summary: placeholder },
+                ...rest, content: contentWithoutSummary, applied_as: `b${entry.compressBlockId}`,
             }
             return inputTokenCountFalls(input, nextInput, counting, callKey)
                 ? { ...part, state: { ...part.state, input: nextInput } } as ToolPart : null
@@ -266,6 +280,9 @@ export function applyAppliedCallPlaceholders(
             const next = withAppliedCallPlaceholders(part, index.get(key), counting, suppressed, key)
             if (!next) return part
             totals.calls++
+            // Diagnostic units: `fields` counts authored text fields left out, and `charsReplaced` their original
+            // length. Neither is net shrink: the marker or stub shown instead, and any raw `applied_as`
+            // dropped, are not subtracted. Projection and pricing use the serialized operands, not these.
             const before = part.state.input as any
             const after = next.state.input as any
             const values: string[] = part.tool === "compress" ? [before.content.summary] :

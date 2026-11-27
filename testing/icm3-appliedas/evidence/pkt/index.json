@@ -1,0 +1,134 @@
+{
+ "core": {
+  "commit": "4b0419e20180f708193f01b77ee6dd73eb69427b",
+  "archiveSha256": "8a88b616503ab15acfb9bc8c69d766a7ce8659128e8025874c041f2595fa0114",
+  "archiveBytes": 166154240,
+  "entries": 10859,
+  "materializedSymlinks": 43,
+  "missingEntries": 0
+ },
+ "packets": {
+  "056660b0": {
+   "icm_commit": "056660b07d96595a06cfdf69f2ae2cd1a565d862",
+   "origin": "built here",
+   "hostPin": "7de7ae1b28108e339ed07a23260160a9ce9a24c2",
+   "packet_manifest_sha256": "97b3e7ce2d1e8754d6ee3abbed1505a36ea8ba1608d831ede2efadc0bfe56c05",
+   "externalSeal": "d092694e64cfd10381bc13e2019ee26085546cdd9c57154609487b9e566ead77",
+   "verification": {
+    "sha256": "a6095472b271c5049849de49f4fb185f21cca0537845d0e20813048e72bb68f4",
+    "checks": 9
+   }
+  },
+  "41ff6da0": {
+   "icm_commit": "41ff6da0c7b50071f42420aefb98c9d77501abb2",
+   "origin": "copied (read-only) from the a6final venue's packet",
+   "hostPin": "7de7ae1b28108e339ed07a23260160a9ce9a24c2",
+   "packet_manifest_sha256": "9176b3d4406a4c25294b7fa5575f2f221289df8c7d8d79b5f270bdd60866d0d3",
+   "externalSeal": "b744137b0ff7bf58a0e2393526b2e4cdacd99e5a5a5d887b178b51ccfa4ecbff"
+  },
+  "4a96cf9a": {
+   "icm_commit": "4a96cf9a3714143f9fb01f0cfbb559044214ba5a",
+   "origin": "built here",
+   "hostPin": "7de7ae1b28108e339ed07a23260160a9ce9a24c2",
+   "packet_manifest_sha256": "6fb789307955e22ee7d4f201a6b2cf4a733dae6fda3743da50e1384ee32e554e",
+   "externalSeal": "554de628bb4138ba6833eb3b3f14d74f2041bdd7f6548fe6ac3d7e4b876bd54b",
+   "verification": {
+    "sha256": "8ced976088c10507f45537a9b70891e1566d77b8a60b943cc3e154da2247dac9",
+    "checks": 9
+   }
+  },
+  "51d4b171": {
+   "icm_commit": "51d4b171e4720de30045219ba423b8fbb08d32a3",
+   "origin": "built here",
+   "hostPin": "7de7ae1b28108e339ed07a23260160a9ce9a24c2",
+   "packet_manifest_sha256": "ae2edc776b9ceda2a6b25a98bbc601a2ce4ef08a41a428518773f52ea8235e0c",
+   "externalSeal": "fb09ccbb5f13ccb3c9d0fa1e5375ec8b3c963aa6199a4fd0ec8005d5fc05b7c2",
+   "verification": {
+    "sha256": "800c1404fb48d941e079ccd39284c55ef2d6999e6dcdda47d47524c1a243a01d",
+    "checks": 9
+   }
+  },
+  "be6f34f2": {
+   "icm_commit": "be6f34f299485c6ed049235a8a2b76ae721224b8",
+   "origin": "built here",
+   "hostPin": "7de7ae1b28108e339ed07a23260160a9ce9a24c2",
+   "packet_manifest_sha256": "c685e7482afc7612821dde33fe02bbc627b7605e0f93434bbb29b6460c33f370",
+   "externalSeal": "37fe2849a325bac03c7b1437fa47d0ab0153586412c35cafab02d001e17d6568",
+   "verification": {
+    "sha256": "954c7105b15f4144f00f9d764b9b574f7fcbf2b74e79147e2c27e97176dd4906",
+    "checks": 9
+   }
+  },
+  "dd644c6c": {
+   "icm_commit": "dd644c6c740433ddee93aa36ffdf27cfd0a18e94",
+   "origin": "built here",
+   "hostPin": "7de7ae1b28108e339ed07a23260160a9ce9a24c2",
+   "packet_manifest_sha256": "2d181b2f1aa045b6e890a334a9ff688b155f384553400b02b85c4803bf575e15",
+   "externalSeal": "f9ba123e339a2b0e89da83e6d001500de28f605c228afd17322ef430d2e3a9bd",
+   "verification": {
+    "sha256": "69fc88eae0c46eae5613717ccc2937b47ee067bf4828f54b27bad658f5ecef09",
+    "checks": 9
+   }
+  }
+ },
+ "gates": [
+  {
+   "gate": "g6",
+   "label": "pkt-g6",
+   "verdict": "PASS",
+   "passed": 17,
+   "total": 17,
+   "started": "2026-11-20T16:08:22.186Z",
+   "finished": "2026-11-20T16:08:54.351Z",
+   "generations": [
+    {
+     "generation": "first",
+     "packet": "candidate",
+     "commit": "51d4b171e4720de30045219ba423b8fbb08d32a3",
+     "placeholders": true
+    }
+   ],
+   "remainingProcesses": 0,
+   "provider": {
+    "serial": 13,
+    "rejections": 0,
+    "unexpected": 0
+   }
+  },
+  {
+   "gate": "g4r",
+   "label": "pkt-g4r",
+   "verdict": "PASS",
+   "passed": 82,
+   "total": 82,
+   "started": "2026-11-20T16:09:00.625Z",
+   "finished": "2026-11-20T16:09:30.769Z",
+   "generations": [
+    {
+     "generation": "cp083-build",
+     "packet": "cp083",
+     "commit": "41ff6da0c7b50071f42420aefb98c9d77501abb2",
+     "placeholders": true
+    },
+    {
+     "generation": "forward",
+     "packet": "candidate",
+     "commit": "51d4b171e4720de30045219ba423b8fbb08d32a3",
+     "placeholders": true
+    },
+    {
+     "generation": "rollback-off",
+     "packet": "cp083",
+     "commit": "41ff6da0c7b50071f42420aefb98c9d77501abb2",
+     "placeholders": false
+    }
+   ],
+   "remainingProcesses": 0,
+   "provider": {
+    "serial": 147,
+    "rejections": 9,
+    "unexpected": 0
+   }
+  }
+ ]
+}

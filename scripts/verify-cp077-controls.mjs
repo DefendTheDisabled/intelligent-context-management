@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url"
 const root = fileURLToPath(new URL("../", import.meta.url))
 const application = "tests/cp077-applied-call-placeholders.test.ts"
 const reversal = "tests/cp077-reversal-projection.test.ts"
+const reconcile = "tests/host-v2-cp088-reconcile.test.ts"
 const active = "lib/messages/active-representation.ts"
 const controls = [
     { id: "T1-undeclared", file: active, test: application, pattern: "T-1 completed", failures: 1,
@@ -17,10 +18,31 @@ const controls = [
     { id: "T6-subset-index", file: "lib/tools/compress.ts", test: application, pattern: "T-6 speculative", failures: 1,
         changes: [["candidateCommitSurvival(authoritativeRaw, computeOrderedPartIdsFingerprint)",
             "candidateCommitSurvival(buildRawMessageIndex(removedCopy), computeOrderedPartIdsFingerprint)"]] },
+    // CP-ctx-088 C1: a compress call's marker is `applied_as`, so the step-varying mutant moves there.
     { id: "T7-step-marker", file: active, test: application, pattern: "T-7 on/off", failures: 1,
         changes: [["export const appliedSummaryPlaceholder", "let unstablePlaceholderStep = 0\nexport const appliedSummaryPlaceholder"],
-            ["`[this text is a placeholder stub; this call's summary was applied as block b${blockId}]`",
-                "`[this text is a placeholder stub; this call's summary was applied as block b${blockId}; step ${++unstablePlaceholderStep}]`"]] },
+            ["applied_as: `b${entry.compressBlockId}`,", "applied_as: `b${entry.compressBlockId}; step ${++unstablePlaceholderStep}`,"]] },
+    // CP-ctx-088 C1/C3 controls: each breaks one property the CP names.
+    { id: "C1-summary-shown", file: active, test: application, pattern: "T-1 other keys verbatim", failures: 1,
+        changes: [["content: contentWithoutSummary, applied_as",
+            "content: { ...contentWithoutSummary, summary: appliedSummaryPlaceholder(entry.compressBlockId!) }, applied_as"]] },
+    { id: "C1-raw-applied-as-kept", file: active, test: application, pattern: "T-1 other keys verbatim", failures: 1,
+        changes: [["const { applied_as: _raw, ...rest } = input", "const rest = input // DELIBERATE MUTANT: raw applied_as keeps its slot"]] },
+    { id: "C3-tokens-only", file: active, test: application, pattern: "T-3 both currencies", failures: 1,
+        changes: [["let falls = placeholdered.length < full.length", "let falls = true // DELIBERATE MUTANT: no serialized-length test"]] },
+    // CP-ctx-088 Revision 8 (code review S2): the same mutant in a reconciler lifecycle, where it installs a
+    // token-only head that the character-counting history check would later retire and re-hide.
+    { id: "C3-tokens-only-lifecycle", file: active, test: reconcile, pattern: "T-3b unrelated", failures: 2,
+        changes: [["let falls = placeholdered.length < full.length", "let falls = true // DELIBERATE MUTANT: no serialized-length test"]] },
+    // Proves both T-3b triggers reach the history check's per-head decision: forced to retire, they fail.
+    { id: "T3b-history-check-reached", file: "lib/host/v2/applied-calls.ts", test: reconcile, pattern: "T-3b unrelated", failures: 2,
+        changes: [["                                        !next ||", "                                        true || // DELIBERATE MUTANT: retire every head"]] },
+    // CP-ctx-088 Revision 8 (code review M1): without the re-plan, a recovered head keeps its written form.
+    { id: "C3-recovery-no-replan", file: "lib/host/v2/applied-calls.ts", test: reconcile, pattern: "T-12 (?:a |control)", failures: 2,
+        changes: [["if (promoted) raiseHere()", "if (false) raiseHere() // DELIBERATE MUTANT: no re-plan after recovery"]] },
+    // Code review R2-S1: without the kept token proof, a flapping counter supersedes an identical head every cycle.
+    { id: "C3-token-proof-dropped", file: "lib/host/v2/applied-calls.ts", test: reconcile, pattern: "T-12 flap", failures: 2,
+        changes: [["            const keepsTokenProof =\n", "            const keepsTokenProof = false && // DELIBERATE MUTANT: token proof not kept\n"]] },
     // T-20 populations (A7-03): the reversal suite runs only its `ordinary=true` arm on 3.x. Its
     // `ordinary=false` arm drove v1's overflow-only binder (`preflightOverflowAccounting`), which left
     // the 3.x line; `tests/cp077-reversal-projection.test.ts` records that retirement beside its
@@ -83,8 +105,9 @@ const controls = [
         ["    const excluded = compressionOmittedMessageIds",
             "    const excluded = new Set(compressionOmittedMessageIds)\n    const all = replayCompressionJournal({ journal: composeCompressionJournal(state),\n        legacyCompressedMessageIds: legacyOmitFloor(state), commitSurvives: () => true })\n    for (const id of all.omittedMessageIds) excluded.add(id) // DELIBERATE MUTANT: historical omission is not a current whole charge"]] },
     { id: "T13-cache-failure", file: active, test: application, pattern: "T-13 failed count", failures: 1,
-        changes: [["try { counting.onDegradation?.() } catch { /* diagnostics cannot change the fallback */ }\n        return true",
-            "try { counting.onDegradation?.() } catch { /* diagnostics cannot change the fallback */ }\n        if (cacheKey !== undefined) {\n            let decisions = appliedCallTokenDecisions.get(cacheKey)\n            if (!decisions) appliedCallTokenDecisions.set(cacheKey, decisions = new Map())\n            decisions.set(counter.kind, true) // DELIBERATE MUTANT: cache the failed-count fallback\n        }\n        return true"]] },
+        // CP-ctx-088 C3 nests the counter inside the serialized-length test (12-space indent).
+        changes: [["try { counting.onDegradation?.() } catch { /* diagnostics cannot change the fallback */ }\n            return true",
+            "try { counting.onDegradation?.() } catch { /* diagnostics cannot change the fallback */ }\n            if (cacheKey !== undefined) {\n                let decisions = appliedCallTokenDecisions.get(cacheKey)\n                if (!decisions) appliedCallTokenDecisions.set(cacheKey, decisions = new Map())\n                decisions.set(counter.kind, true) // DELIBERATE MUTANT: cache the failed-count fallback\n            }\n            return true"]] },
     ...["messageId", "partId", "callId"].map((field) => ({
         id: `T12-missing-${field}`, file: active, test: application, pattern: "T-12 historical", failures: 1,
         changes: [["`${messageId}\\0${partId}\\0${callId}`", "`${messageId}\\0${partId}\\0${callId}`".replace(`\${${field}}`, "")]],

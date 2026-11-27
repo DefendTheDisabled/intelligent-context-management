@@ -393,7 +393,7 @@ export function createWithholdingRecovery(options: {
                 return decline(`error: ${String(error)}`)
             }
         },
-        /** Gap Phase 2 P5-b: an accepted write made only of applied-call input replacements (D5's predicate, checked
+        /** Gap Phase 2 P5-b: an accepted write made only of applied-call input or result replacements (D5's predicate, checked
          * by the caller) changes nothing recovery reads: those records are routed out of the product graph and are
          * not withholding. A qualification exactly at `base` stays current at `revision`; its raw cursor is unchanged,
          * so every row change since its capture is still redelivered. */

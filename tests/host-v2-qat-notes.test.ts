@@ -200,7 +200,7 @@ for (const covered of [true, false]) test(`Q-AT compress ${covered ? "spanning a
         domain.commit = commit
         assert.match(String(executed), /^Executed: 1 op, /)
         assert.equal(notes.length, 2, "the execute receipt is a note")
-        assert.match(notes[1].title, /^ICM · Executed management queue: 1 op, (~\S+ net (removed|added)|no net change)$/)
+        assert.match(notes[1].title, /^ICM · Executed management queue: 1 op(, (~\S+ tokens recovered|no capacity recovered))?$/)
         assert.equal(notes[1].after, "msg_execute", "written after the in-progress execute row")
         const applied = results.filter((result) => result.ok)
         assert.ok(applied.length >= 1, JSON.stringify(results))
@@ -251,7 +251,8 @@ async function v1Producers() {
 test("Q-AT stage and execute receipts: each producer writes one titled note with pinned v1's chat text; without a writer, v1's chat path", { skip: v1OracleSkip() }, async () => {
     const v1 = await v1Producers()
     const metadata = () => new Map([["call_a", { tool: "read", parameters: { filePath: "src/a.ts" }, step: 1 }]])
-    const applied = { opCount: 2, totalDelta: 1900, perOpSummaries: [
+    // CP-ctx-094 C-5: v2's receipt states the installed count's credited change; v1's, its raw total. Equal here.
+    const applied = { opCount: 2, totalDelta: 1900, creditedRelief: 1900, perOpSummaries: [
         { tool: "prune", beforeTokens: 1200, afterTokens: 0 }, { tool: "compress", beforeTokens: 900, afterTokens: 200 }] }
     const producers = (lib: any, config: any, state: any) => ({
         prune: (client: any) => lib.sendPruneNotification(client, logger, config, state, SESSION, ["call_a"], metadata(), 2100, undefined, {}, process.cwd()),
@@ -276,21 +277,22 @@ test("Q-AT stage and execute receipts: each producer writes one titled note with
             tui: { showToast: async () => { throw new Error("a chat receipt is not a toast") } } })
         assert.equal(notes.length, 1, `${name}: one note`)
         assert.equal(notes[0].sessionID, SESSION)
-        // CP-ctx-085: the execute receipt's one intended difference from pinned v1 is its total, now the
-        // signed net change. Every other byte, and every other producer, keeps v1's text.
+        // CP-ctx-085, CP-ctx-094: the execute receipt's one intended difference from pinned v1 is its total, now
+        // what the application recovered as ICM credits it (here equal to v1's raw total). Every other byte, and
+        // every other producer, keeps v1's text.
         const recovered = /total ~(\S+) recovered;/g
         const spans = name === "execute" ? [...expected[0].matchAll(recovered)] : []
         if (name === "execute") assert.equal(spans.length, 1, "pinned v1's execute body states its total once")
-        const body = name === "execute" ? expected[0].replace(recovered, "~$1 net removed;") : expected[0]
+        const body = name === "execute" ? expected[0].replace(recovered, "~$1 tokens recovered;") : expected[0]
         // ICM 3.0.1: a note titled by its receipt's headline leaves that line, and the blank lines after it,
         // out of its body, since the chat row shows the title above the body. The execute note has its own
         // title and keeps its whole body; the chat and toast channels keep v1's whole text.
         const noteBody = name === "execute" ? body : body.replace(/^[^\n]*\n(?:[ \t]*\n)*/, "")
         assert.notEqual(noteBody, "", `${name}: premise: the detailed receipt has a body under its headline`)
-        assert.equal(notes[0].body, noteBody, `${name}: the body is v1's chat text${name === "execute" ? ", with the net phrase" : ", after its headline"}`)
+        assert.equal(notes[0].body, noteBody, `${name}: the body is v1's chat text${name === "execute" ? ", with the recovered phrase" : ", after its headline"}`)
         const headline = expected[0].split("\n")[0]
         const title = name === "execute"
-            ? `ICM · Executed management queue: ${applied.opCount} ops, ~${spans[0][1]} net removed`
+            ? `ICM · Executed management queue: ${applied.opCount} ops, ~${spans[0][1]} tokens recovered`
             : `ICM · ${headline.replace(/^▣ ICM \| /, "")}`
         assert.equal(notes[0].title, title, `${name}: the title is the receipt's own headline`)
         assert.ok(!notes[0].title.includes("\n") && notes[0].title.trim() === notes[0].title, `${name}: one line`)
@@ -300,14 +302,24 @@ test("Q-AT stage and execute receipts: each producer writes one titled note with
         assert.deepEqual(fallback, [body], `${name}: without a note writer, v1's chat path and text`)
     }
 })
-test("CP-ctx-085 T-R1: the execute receipt states the signed net change on the note, chat and toast channels", async () => {
-    const cases = [
-        { totalDelta: 1900, phrase: "~1.9K net removed" },
-        { totalDelta: 0, phrase: "no net change" },
-        { totalDelta: -31, phrase: "~31 net added" },
+test("CP-ctx-094 (CP-ctx-085 T-R1): the execute receipt states what the application recovered as ICM credits it, on the note, chat and toast channels", async () => {
+    const guard = (preDelta: number, postDelta: number) => ({ preDelta, postDelta, preCount: 0, postCount: 0, count: 0, withheldCredit: false, degraded: false })
+    const cases: { totalDelta: number; creditedRelief?: number; removalGuard?: object; phrase: string | null }[] = [
+        { totalDelta: 1900, creditedRelief: 1900, phrase: "~1.9K tokens recovered" },
+        { totalDelta: 1900, creditedRelief: 0, phrase: "no capacity recovered" },
+        { totalDelta: -31, creditedRelief: -31, phrase: "no capacity recovered" },
+        // The installed count's credit, not the raw total: here it credits less than the raw removal, or nothing.
+        { totalDelta: 1900, creditedRelief: 500, removalGuard: guard(450, 1450), phrase: "~500 tokens recovered" },
+        { totalDelta: 2057, creditedRelief: -38, removalGuard: guard(-38, 2095), phrase: "no capacity recovered" },
+        // Unknown (no count installed from the valuation, or not a number): no amount, the rest unchanged; the
+        // installed adjustment's raw partition and the raw total never stand in for it (r10 review B2).
+        { totalDelta: 1900, phrase: null },
+        { totalDelta: 2057, removalGuard: guard(-38, 2095), phrase: null },
+        { totalDelta: 1900, creditedRelief: Number.NaN, phrase: null },
     ]
-    for (const { totalDelta, phrase } of cases) {
-        const applied = { opCount: 1, totalDelta, perOpSummaries: [{ tool: "compress", beforeTokens: 0, afterTokens: 31 }] } as any
+    for (const { totalDelta, creditedRelief, removalGuard, phrase } of cases) {
+        const applied = { opCount: 1, totalDelta, ...(creditedRelief === undefined ? {} : { creditedRelief }), ...(removalGuard ? { removalGuard } : {}),
+            perOpSummaries: [{ tool: "compress", beforeTokens: 0, afterTokens: 31 }] } as any
         const config = deepCloneConfig(defaultConfig)
         const notes: any[] = [], prompts: string[] = [], toasts: any[] = []
         await sendExecuteNotification({ session: { note: async (input: any) => { notes.push(input); return { id: "msg_note" } } } },
@@ -317,10 +329,11 @@ test("CP-ctx-085 T-R1: the execute receipt states the signed net change on the n
         config.manageNotificationType = "toast"
         await sendExecuteNotification({ tui: { showToast: async ({ body }: any) => { toasts.push(body) } } },
             logger, config, createSessionState(), SESSION, applied, {}, false, null)
-        assert.equal(notes[0].title, `ICM · Executed management queue: 1 op, ${phrase}`, `${totalDelta}: title`)
+        assert.equal(notes[0].title, `ICM · Executed management queue: 1 op${phrase ? `, ${phrase}` : ""}`, `${totalDelta}: title`)
         for (const [channel, text] of [["note", notes[0].body], ["chat", prompts[0]], ["toast", toasts[0].message]] as const) {
-            assert.ok(text.includes(` — ${phrase}; session total `), `${totalDelta} ${channel}: ${text}`)
-            assert.doesNotMatch(text, /recovered/, `${totalDelta} ${channel}: no "recovered"`)
+            if (phrase) assert.ok(text.includes(` — ${phrase}; session total `), `${totalDelta} ${channel}: ${text}`)
+            else assert.ok(text.includes("(~0→~31); session total ") && !/recovered/.test(text), `${totalDelta} ${channel}: no amount: ${text}`)
+            assert.doesNotMatch(text, /\bnet (removed|added)\b|no net change|~-|NaN/, `${totalDelta} ${channel}: no net phrase or bare sign`)
         }
     }
 })

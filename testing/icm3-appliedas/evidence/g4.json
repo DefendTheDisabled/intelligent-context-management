@@ -1,0 +1,3242 @@
+{
+ "gate": "g4",
+ "label": "final-g4",
+ "core": "4b0419e20180f708193f01b77ee6dd73eb69427b",
+ "packets": {
+  "candidate": {
+   "dir": "C:\\ai-work\\testing\\_test-runs\\icm3-appliedas\\packet-4a96cf9a",
+   "commit": "4a96cf9a3714143f9fb01f0cfbb559044214ba5a"
+  },
+  "cp083": {
+   "dir": "C:\\ai-work\\testing\\_test-runs\\icm3-appliedas\\packet-41ff6da0",
+   "commit": "41ff6da0c7b50071f42420aefb98c9d77501abb2"
+  },
+  "candidateNoCounter": {
+   "dir": "C:\\ai-work\\testing\\_test-runs\\icm3-appliedas\\packet-4a96cf9a-nodeepseek",
+   "commit": "4a96cf9a3714143f9fb01f0cfbb559044214ba5a",
+   "base": "C:\\ai-work\\testing\\_test-runs\\icm3-appliedas\\packet-4a96cf9a"
+  },
+  "cp083NoCounter": {
+   "dir": "C:\\ai-work\\testing\\_test-runs\\icm3-appliedas\\packet-41ff6da0-nodeepseek",
+   "commit": "41ff6da0c7b50071f42420aefb98c9d77501abb2",
+   "base": "C:\\ai-work\\testing\\_test-runs\\icm3-appliedas\\packet-41ff6da0"
+  }
+ },
+ "started": "2026-11-20T14:21:31.094Z",
+ "data": {
+  "phases": {
+   "cp083": {
+    "chat": [
+     {
+      "requests": [
+       {
+        "n": 66,
+        "rejected": false,
+        "mode": "full",
+        "transport": "http"
+       }
+      ],
+      "accepted": true,
+      "forms": {
+       "q": "cp083",
+       "n": "raw",
+       "e": "raw",
+       "d": "cp083"
+      },
+      "clause": true
+     }
+    ],
+    "anthropic": [
+     {
+      "requests": [
+       {
+        "n": 67,
+        "rejected": false,
+        "mode": "full",
+        "transport": "http"
+       }
+      ],
+      "accepted": true,
+      "forms": {
+       "q": "cp083",
+       "n": "raw",
+       "e": "raw",
+       "d": "cp083"
+      },
+      "clause": true
+     }
+    ],
+    "responses": [
+     {
+      "requests": [
+       {
+        "n": 68,
+        "rejected": false,
+        "mode": "incremental",
+        "transport": "websocket"
+       }
+      ],
+      "accepted": true,
+      "forms": {
+       "q": "cp083",
+       "n": "raw",
+       "e": "raw",
+       "d": "cp083"
+      },
+      "clause": true
+     }
+    ],
+    "gemini": [
+     {
+      "requests": [
+       {
+        "n": 69,
+        "rejected": false,
+        "mode": "full",
+        "transport": "http"
+       }
+      ],
+      "accepted": true,
+      "forms": {
+       "q": "cp083",
+       "n": "raw",
+       "e": "raw",
+       "d": "cp083"
+      },
+      "clause": true
+     }
+    ]
+   },
+   "upgrade": {
+    "chat": [
+     {
+      "requests": [
+       {
+        "n": 70,
+        "rejected": false,
+        "mode": "full",
+        "transport": "http"
+       }
+      ],
+      "accepted": true,
+      "forms": {
+       "q": "cp083",
+       "n": "raw",
+       "e": "raw",
+       "d": "cp083"
+      },
+      "clause": true
+     },
+     {
+      "requests": [
+       {
+        "n": 71,
+        "rejected": false,
+        "mode": "full",
+        "transport": "http"
+       }
+      ],
+      "accepted": true,
+      "forms": {
+       "q": "c1",
+       "n": "raw",
+       "e": "c1",
+       "d": "cp083"
+      },
+      "clause": true
+     }
+    ],
+    "anthropic": [
+     {
+      "requests": [
+       {
+        "n": 72,
+        "rejected": false,
+        "mode": "full",
+        "transport": "http"
+       }
+      ],
+      "accepted": true,
+      "forms": {
+       "q": "cp083",
+       "n": "raw",
+       "e": "raw",
+       "d": "cp083"
+      },
+      "clause": true
+     },
+     {
+      "requests": [
+       {
+        "n": 73,
+        "rejected": false,
+        "mode": "full",
+        "transport": "http"
+       }
+      ],
+      "accepted": true,
+      "forms": {
+       "q": "c1",
+       "n": "raw",
+       "e": "c1",
+       "d": "cp083"
+      },
+      "clause": true
+     }
+    ],
+    "responses": [
+     {
+      "requests": [
+       {
+        "n": 75,
+        "rejected": false,
+        "mode": "full",
+        "transport": "websocket"
+       }
+      ],
+      "accepted": true,
+      "forms": {
+       "q": "cp083",
+       "n": "raw",
+       "e": "raw",
+       "d": "cp083"
+      },
+      "clause": true
+     },
+     {
+      "requests": [
+       {
+        "n": 76,
+        "rejected": false,
+        "mode": "full",
+        "transport": "websocket"
+       }
+      ],
+      "accepted": true,
+      "forms": {
+       "q": "c1",
+       "n": "raw",
+       "e": "c1",
+       "d": "cp083"
+      },
+      "clause": true
+     }
+    ],
+    "gemini": [
+     {
+      "requests": [
+       {
+        "n": 77,
+        "rejected": false,
+        "mode": "full",
+        "transport": "http"
+       }
+      ],
+      "accepted": true,
+      "forms": {
+       "q": "cp083",
+       "n": "raw",
+       "e": "raw",
+       "d": "cp083"
+      },
+      "clause": true
+     },
+     {
+      "requests": [
+       {
+        "n": 78,
+        "rejected": false,
+        "mode": "full",
+        "transport": "http"
+       }
+      ],
+      "accepted": true,
+      "forms": {
+       "q": "c1",
+       "n": "raw",
+       "e": "c1",
+       "d": "cp083"
+      },
+      "clause": true
+     }
+    ]
+   },
+   "forwardRejected": {
+    "chat": [
+     {
+      "requests": [
+       {
+        "n": 79,
+        "rejected": true,
+        "mode": "full",
+        "transport": "http"
+       }
+      ],
+      "accepted": false,
+      "forms": {
+       "q": "c1",
+       "n": "raw",
+       "e": "c1",
+       "d": "cp083"
+      },
+      "clause": true,
+      "error": {
+       "type": "provider.invalid-request",
+       "status": 400
+      },
+      "errorClass": "tool-input"
+     }
+    ],
+    "anthropic": [
+     {
+      "requests": [
+       {
+        "n": 80,
+        "rejected": true,
+        "mode": "full",
+        "transport": "http"
+       }
+      ],
+      "accepted": false,
+      "forms": {
+       "q": "c1",
+       "n": "raw",
+       "e": "c1",
+       "d": "cp083"
+      },
+      "clause": true,
+      "error": {
+       "type": "provider.invalid-request",
+       "status": 400
+      },
+      "errorClass": "tool-input"
+     }
+    ],
+    "responses": [
+     {
+      "requests": [
+       {
+        "n": 81,
+        "rejected": true,
+        "mode": "incremental",
+        "transport": "websocket"
+       },
+       {
+        "n": 83,
+        "rejected": true,
+        "mode": "full",
+        "transport": "websocket"
+       }
+      ],
+      "accepted": false,
+      "forms": {
+       "q": "c1",
+       "n": "raw",
+       "e": "c1",
+       "d": "cp083"
+      },
+      "clause": true,
+      "error": {
+       "type": "provider.invalid-request"
+      },
+      "errorClass": "tool-input"
+     }
+    ],
+    "gemini": [
+     {
+      "requests": [
+       {
+        "n": 84,
+        "rejected": true,
+        "mode": "full",
+        "transport": "http"
+       }
+      ],
+      "accepted": false,
+      "forms": {
+       "q": "c1",
+       "n": "raw",
+       "e": "c1",
+       "d": "cp083"
+      },
+      "clause": true,
+      "error": {
+       "type": "provider.invalid-request",
+       "status": 400
+      },
+      "errorClass": "tool-input"
+     }
+    ]
+   },
+   "forwardHealthy": {
+    "chat": [
+     {
+      "requests": [
+       {
+        "n": 85,
+        "rejected": false,
+        "mode": "full",
+        "transport": "http"
+       }
+      ],
+      "accepted": true,
+      "forms": {
+       "q": "c1",
+       "n": "raw",
+       "e": "c1",
+       "d": "cp083"
+      },
+      "clause": true
+     }
+    ],
+    "anthropic": [
+     {
+      "requests": [
+       {
+        "n": 86,
+        "rejected": false,
+        "mode": "full",
+        "transport": "http"
+       }
+      ],
+      "accepted": true,
+      "forms": {
+       "q": "c1",
+       "n": "raw",
+       "e": "c1",
+       "d": "cp083"
+      },
+      "clause": true
+     }
+    ],
+    "responses": [
+     {
+      "requests": [
+       {
+        "n": 88,
+        "rejected": false,
+        "mode": "full",
+        "transport": "websocket"
+       }
+      ],
+      "accepted": true,
+      "forms": {
+       "q": "c1",
+       "n": "raw",
+       "e": "c1",
+       "d": "cp083"
+      },
+      "clause": true
+     }
+    ],
+    "gemini": [
+     {
+      "requests": [
+       {
+        "n": 89,
+        "rejected": false,
+        "mode": "full",
+        "transport": "http"
+       }
+      ],
+      "accepted": true,
+      "forms": {
+       "q": "c1",
+       "n": "raw",
+       "e": "c1",
+       "d": "cp083"
+      },
+      "clause": true
+     }
+    ]
+   },
+   "activeLocation": {
+    "chat": [
+     {
+      "requests": [
+       {
+        "n": 90,
+        "rejected": true,
+        "mode": "full",
+        "transport": "http"
+       }
+      ],
+      "accepted": false,
+      "forms": {
+       "q": "c1",
+       "n": "raw",
+       "e": "c1",
+       "d": "cp083"
+      },
+      "clause": true,
+      "error": {
+       "type": "provider.invalid-request",
+       "status": 400
+      },
+      "errorClass": "tool-input"
+     }
+    ],
+    "anthropic": [
+     {
+      "requests": [
+       {
+        "n": 91,
+        "rejected": true,
+        "mode": "full",
+        "transport": "http"
+       }
+      ],
+      "accepted": false,
+      "forms": {
+       "q": "c1",
+       "n": "raw",
+       "e": "c1",
+       "d": "cp083"
+      },
+      "clause": true,
+      "error": {
+       "type": "provider.invalid-request",
+       "status": 400
+      },
+      "errorClass": "tool-input"
+     }
+    ],
+    "responses": [
+     {
+      "requests": [
+       {
+        "n": 92,
+        "rejected": true,
+        "mode": "incremental",
+        "transport": "websocket"
+       },
+       {
+        "n": 94,
+        "rejected": true,
+        "mode": "full",
+        "transport": "websocket"
+       }
+      ],
+      "accepted": false,
+      "forms": {
+       "q": "c1",
+       "n": "raw",
+       "e": "c1",
+       "d": "cp083"
+      },
+      "clause": true,
+      "error": {
+       "type": "provider.invalid-request"
+      },
+      "errorClass": "tool-input"
+     }
+    ],
+    "gemini": [
+     {
+      "requests": [
+       {
+        "n": 95,
+        "rejected": true,
+        "mode": "full",
+        "transport": "http"
+       }
+      ],
+      "accepted": false,
+      "forms": {
+       "q": "c1",
+       "n": "raw",
+       "e": "c1",
+       "d": "cp083"
+      },
+      "clause": true,
+      "error": {
+       "type": "provider.invalid-request",
+       "status": 400
+      },
+      "errorClass": "tool-input"
+     }
+    ]
+   },
+   "featureOff": {
+    "chat": [
+     {
+      "requests": [
+       {
+        "n": 96,
+        "rejected": false,
+        "mode": "full",
+        "transport": "http"
+       }
+      ],
+      "accepted": true,
+      "forms": {
+       "q": "raw",
+       "n": "raw",
+       "e": "raw",
+       "d": "raw"
+      },
+      "clause": false
+     }
+    ],
+    "anthropic": [
+     {
+      "requests": [
+       {
+        "n": 97,
+        "rejected": false,
+        "mode": "full",
+        "transport": "http"
+       }
+      ],
+      "accepted": true,
+      "forms": {
+       "q": "raw",
+       "n": "raw",
+       "e": "raw",
+       "d": "raw"
+      },
+      "clause": false
+     }
+    ],
+    "responses": [
+     {
+      "requests": [
+       {
+        "n": 99,
+        "rejected": false,
+        "mode": "full",
+        "transport": "websocket"
+       }
+      ],
+      "accepted": true,
+      "forms": {
+       "q": "raw",
+       "n": "raw",
+       "e": "raw",
+       "d": "raw"
+      },
+      "clause": false
+     }
+    ],
+    "gemini": [
+     {
+      "requests": [
+       {
+        "n": 100,
+        "rejected": false,
+        "mode": "full",
+        "transport": "http"
+       }
+      ],
+      "accepted": true,
+      "forms": {
+       "q": "raw",
+       "n": "raw",
+       "e": "raw",
+       "d": "raw"
+      },
+      "clause": false
+     }
+    ]
+   },
+   "featureOffSecond": {
+    "chat": [
+     {
+      "requests": [
+       {
+        "n": 101,
+        "rejected": false,
+        "mode": "full",
+        "transport": "http"
+       }
+      ],
+      "accepted": true,
+      "forms": {
+       "q": "raw",
+       "n": "raw",
+       "e": "raw",
+       "d": "raw"
+      },
+      "clause": false
+     }
+    ],
+    "anthropic": [
+     {
+      "requests": [
+       {
+        "n": 102,
+        "rejected": false,
+        "mode": "full",
+        "transport": "http"
+       }
+      ],
+      "accepted": true,
+      "forms": {
+       "q": "raw",
+       "n": "raw",
+       "e": "raw",
+       "d": "raw"
+      },
+      "clause": false
+     }
+    ],
+    "responses": [
+     {
+      "requests": [
+       {
+        "n": 103,
+        "rejected": false,
+        "mode": "incremental",
+        "transport": "websocket"
+       }
+      ],
+      "accepted": true,
+      "forms": {
+       "q": "raw",
+       "n": "raw",
+       "e": "raw",
+       "d": "raw"
+      },
+      "clause": false
+     }
+    ],
+    "gemini": [
+     {
+      "requests": [
+       {
+        "n": 104,
+        "rejected": false,
+        "mode": "full",
+        "transport": "http"
+       }
+      ],
+      "accepted": true,
+      "forms": {
+       "q": "raw",
+       "n": "raw",
+       "e": "raw",
+       "d": "raw"
+      },
+      "clause": false
+     }
+    ]
+   },
+   "reforward": {
+    "chat": [
+     {
+      "requests": [
+       {
+        "n": 137,
+        "rejected": false,
+        "mode": "full",
+        "transport": "http"
+       }
+      ],
+      "accepted": true,
+      "forms": {
+       "q": "raw",
+       "n": "raw",
+       "e": "raw",
+       "d": "raw"
+      },
+      "clause": true
+     },
+     {
+      "requests": [
+       {
+        "n": 138,
+        "rejected": true,
+        "mode": "full",
+        "transport": "http"
+       }
+      ],
+      "accepted": false,
+      "forms": {
+       "q": "c1",
+       "n": "raw",
+       "e": "c1",
+       "d": "cp083"
+      },
+      "clause": true,
+      "error": {
+       "type": "provider.invalid-request",
+       "status": 400
+      },
+      "errorClass": "tool-input"
+     }
+    ],
+    "anthropic": [
+     {
+      "requests": [
+       {
+        "n": 139,
+        "rejected": false,
+        "mode": "full",
+        "transport": "http"
+       }
+      ],
+      "accepted": true,
+      "forms": {
+       "q": "raw",
+       "n": "raw",
+       "e": "raw",
+       "d": "raw"
+      },
+      "clause": true
+     },
+     {
+      "requests": [
+       {
+        "n": 140,
+        "rejected": true,
+        "mode": "full",
+        "transport": "http"
+       }
+      ],
+      "accepted": false,
+      "forms": {
+       "q": "c1",
+       "n": "raw",
+       "e": "c1",
+       "d": "cp083"
+      },
+      "clause": true,
+      "error": {
+       "type": "provider.invalid-request",
+       "status": 400
+      },
+      "errorClass": "tool-input"
+     }
+    ],
+    "responses": [
+     {
+      "requests": [
+       {
+        "n": 141,
+        "rejected": false,
+        "mode": "full",
+        "transport": "websocket"
+       }
+      ],
+      "accepted": true,
+      "forms": {
+       "q": "raw",
+       "n": "raw",
+       "e": "raw",
+       "d": "raw"
+      },
+      "clause": true
+     },
+     {
+      "requests": [
+       {
+        "n": 142,
+        "rejected": true,
+        "mode": "full",
+        "transport": "websocket"
+       }
+      ],
+      "accepted": false,
+      "forms": {
+       "q": "c1",
+       "n": "raw",
+       "e": "c1",
+       "d": "cp083"
+      },
+      "clause": true,
+      "error": {
+       "type": "provider.invalid-request"
+      },
+      "errorClass": "tool-input"
+     }
+    ],
+    "gemini": [
+     {
+      "requests": [
+       {
+        "n": 143,
+        "rejected": false,
+        "mode": "full",
+        "transport": "http"
+       }
+      ],
+      "accepted": true,
+      "forms": {
+       "q": "raw",
+       "n": "raw",
+       "e": "raw",
+       "d": "raw"
+      },
+      "clause": true
+     },
+     {
+      "requests": [
+       {
+        "n": 144,
+        "rejected": true,
+        "mode": "full",
+        "transport": "http"
+       }
+      ],
+      "accepted": false,
+      "forms": {
+       "q": "c1",
+       "n": "raw",
+       "e": "c1",
+       "d": "cp083"
+      },
+      "clause": true,
+      "error": {
+       "type": "provider.invalid-request",
+       "status": 400
+      },
+      "errorClass": "tool-input"
+     }
+    ]
+   },
+   "rollback": {
+    "chat": [
+     {
+      "requests": [
+       {
+        "n": 145,
+        "rejected": true,
+        "mode": "full",
+        "transport": "http"
+       }
+      ],
+      "accepted": false,
+      "forms": {
+       "q": "c1",
+       "n": "raw",
+       "e": "c1",
+       "d": "cp083"
+      },
+      "clause": true,
+      "error": {
+       "type": "provider.invalid-request",
+       "status": 400
+      },
+      "errorClass": "tool-input"
+     },
+     {
+      "requests": [
+       {
+        "n": 146,
+        "rejected": true,
+        "mode": "full",
+        "transport": "http"
+       }
+      ],
+      "accepted": false,
+      "forms": {
+       "q": "c1",
+       "n": "raw",
+       "e": "raw",
+       "d": "cp083"
+      },
+      "clause": true,
+      "error": {
+       "type": "provider.invalid-request",
+       "status": 400
+      },
+      "errorClass": "tool-input"
+     },
+     {
+      "requests": [
+       {
+        "n": 147,
+        "rejected": false,
+        "mode": "full",
+        "transport": "http"
+       }
+      ],
+      "accepted": true,
+      "forms": {
+       "q": "cp083",
+       "n": "raw",
+       "e": "raw",
+       "d": "cp083"
+      },
+      "clause": true
+     }
+    ],
+    "anthropic": [
+     {
+      "requests": [
+       {
+        "n": 148,
+        "rejected": true,
+        "mode": "full",
+        "transport": "http"
+       }
+      ],
+      "accepted": false,
+      "forms": {
+       "q": "c1",
+       "n": "raw",
+       "e": "c1",
+       "d": "cp083"
+      },
+      "clause": true,
+      "error": {
+       "type": "provider.invalid-request",
+       "status": 400
+      },
+      "errorClass": "tool-input"
+     },
+     {
+      "requests": [
+       {
+        "n": 149,
+        "rejected": true,
+        "mode": "full",
+        "transport": "http"
+       }
+      ],
+      "accepted": false,
+      "forms": {
+       "q": "c1",
+       "n": "raw",
+       "e": "raw",
+       "d": "cp083"
+      },
+      "clause": true,
+      "error": {
+       "type": "provider.invalid-request",
+       "status": 400
+      },
+      "errorClass": "tool-input"
+     },
+     {
+      "requests": [
+       {
+        "n": 150,
+        "rejected": false,
+        "mode": "full",
+        "transport": "http"
+       }
+      ],
+      "accepted": true,
+      "forms": {
+       "q": "cp083",
+       "n": "raw",
+       "e": "raw",
+       "d": "cp083"
+      },
+      "clause": true
+     }
+    ],
+    "responses": [
+     {
+      "requests": [
+       {
+        "n": 152,
+        "rejected": true,
+        "mode": "full",
+        "transport": "websocket"
+       }
+      ],
+      "accepted": false,
+      "forms": {
+       "q": "c1",
+       "n": "raw",
+       "e": "c1",
+       "d": "cp083"
+      },
+      "clause": true,
+      "error": {
+       "type": "provider.invalid-request"
+      },
+      "errorClass": "tool-input"
+     },
+     {
+      "requests": [
+       {
+        "n": 154,
+        "rejected": true,
+        "mode": "full",
+        "transport": "websocket"
+       }
+      ],
+      "accepted": false,
+      "forms": {
+       "q": "c1",
+       "n": "raw",
+       "e": "raw",
+       "d": "cp083"
+      },
+      "clause": true,
+      "error": {
+       "type": "provider.invalid-request"
+      },
+      "errorClass": "tool-input"
+     },
+     {
+      "requests": [
+       {
+        "n": 156,
+        "rejected": false,
+        "mode": "full",
+        "transport": "websocket"
+       }
+      ],
+      "accepted": true,
+      "forms": {
+       "q": "cp083",
+       "n": "raw",
+       "e": "raw",
+       "d": "cp083"
+      },
+      "clause": true
+     }
+    ],
+    "gemini": [
+     {
+      "requests": [
+       {
+        "n": 157,
+        "rejected": true,
+        "mode": "full",
+        "transport": "http"
+       }
+      ],
+      "accepted": false,
+      "forms": {
+       "q": "c1",
+       "n": "raw",
+       "e": "c1",
+       "d": "cp083"
+      },
+      "clause": true,
+      "error": {
+       "type": "provider.invalid-request",
+       "status": 400
+      },
+      "errorClass": "tool-input"
+     },
+     {
+      "requests": [
+       {
+        "n": 158,
+        "rejected": true,
+        "mode": "full",
+        "transport": "http"
+       }
+      ],
+      "accepted": false,
+      "forms": {
+       "q": "c1",
+       "n": "raw",
+       "e": "raw",
+       "d": "cp083"
+      },
+      "clause": true,
+      "error": {
+       "type": "provider.invalid-request",
+       "status": 400
+      },
+      "errorClass": "tool-input"
+     },
+     {
+      "requests": [
+       {
+        "n": 159,
+        "rejected": false,
+        "mode": "full",
+        "transport": "http"
+       }
+      ],
+      "accepted": true,
+      "forms": {
+       "q": "cp083",
+       "n": "raw",
+       "e": "raw",
+       "d": "cp083"
+      },
+      "clause": true
+     }
+    ]
+   },
+   "rollbackSecond": {
+    "chat": [
+     {
+      "requests": [
+       {
+        "n": 160,
+        "rejected": false,
+        "mode": "full",
+        "transport": "http"
+       }
+      ],
+      "accepted": true,
+      "forms": {
+       "q": "cp083",
+       "n": "raw",
+       "e": "raw",
+       "d": "cp083"
+      },
+      "clause": true
+     }
+    ],
+    "anthropic": [
+     {
+      "requests": [
+       {
+        "n": 161,
+        "rejected": false,
+        "mode": "full",
+        "transport": "http"
+       }
+      ],
+      "accepted": true,
+      "forms": {
+       "q": "cp083",
+       "n": "raw",
+       "e": "raw",
+       "d": "cp083"
+      },
+      "clause": true
+     }
+    ],
+    "responses": [
+     {
+      "requests": [
+       {
+        "n": 162,
+        "rejected": false,
+        "mode": "incremental",
+        "transport": "websocket"
+       }
+      ],
+      "accepted": true,
+      "forms": {
+       "q": "cp083",
+       "n": "raw",
+       "e": "raw",
+       "d": "cp083"
+      },
+      "clause": true
+     }
+    ],
+    "gemini": [
+     {
+      "requests": [
+       {
+        "n": 163,
+        "rejected": false,
+        "mode": "full",
+        "transport": "http"
+       }
+      ],
+      "accepted": true,
+      "forms": {
+       "q": "cp083",
+       "n": "raw",
+       "e": "raw",
+       "d": "cp083"
+      },
+      "clause": true
+     }
+    ]
+   }
+  },
+  "featureOff": {
+   "published": {
+    "appliedCallPlaceholders": false,
+    "at": "2026-11-20T14:21:45.607Z"
+   },
+   "reload": {
+    "at": "2026-11-20T14:21:45.853Z",
+    "ms": 57,
+    "ownerRegisteredAfter": [
+     "2026-11-20T14:21:46.051Z"
+    ],
+    "ipcStartedAfter": [
+     "2026-11-20T14:21:46.053Z"
+    ]
+   }
+  },
+  "guardFeatureOff": {
+   "chat": {
+    "accepted": true,
+    "refused": true,
+    "nothingStaged": true,
+    "init": "Management phase initiated.\n\n<icm-id>msg0054</icm-id>"
+   },
+   "anthropic": {
+    "accepted": true,
+    "refused": true,
+    "nothingStaged": true,
+    "init": "Management phase initiated.\n\n<icm-id>msg0054</icm-id>"
+   },
+   "responses": {
+    "accepted": true,
+    "refused": true,
+    "nothingStaged": true,
+    "init": "Management phase initiated.\n\n<icm-id>msg0054</icm-id>"
+   },
+   "gemini": {
+    "accepted": true,
+    "refused": true,
+    "nothingStaged": true,
+    "init": "Management phase initiated.\n\n<icm-id>msg0054</icm-id>"
+   }
+  },
+  "rollback": {
+   "packet": "41ff6da0c7b50071f42420aefb98c9d77501abb2",
+   "at": "2026-11-20T14:21:54.660Z",
+   "ownerRegisteredAfter": [
+    "2026-11-20T14:21:56.875Z"
+   ]
+  },
+  "guardRollback": {
+   "chat": {
+    "accepted": true,
+    "refused": true,
+    "nothingStaged": true,
+    "init": "Management phase initiated.\n\n<icm-id>msg0085</icm-id>"
+   },
+   "anthropic": {
+    "accepted": true,
+    "refused": true,
+    "nothingStaged": true,
+    "init": "Management phase initiated.\n\n<icm-id>msg0085</icm-id>"
+   },
+   "responses": {
+    "accepted": true,
+    "refused": true,
+    "nothingStaged": true,
+    "init": "Management phase initiated.\n\n<icm-id>msg0085</icm-id>"
+   },
+   "gemini": {
+    "accepted": true,
+    "refused": true,
+    "nothingStaged": true,
+    "init": "Management phase initiated.\n\n<icm-id>msg0085</icm-id>"
+   }
+  },
+  "projection": {
+   "chat": 186,
+   "anthropic": 186,
+   "responses": 186,
+   "gemini": 186
+  },
+  "sessions": [
+   {
+    "route": "chat",
+    "sid": "ses_e06aa7f5fffe8jLb5hYlrBBZR8",
+    "labels": [
+     "msg0001",
+     "msg0002",
+     "msg0003",
+     "msg0004"
+    ],
+    "calls": {
+     "init": "call_fx_6",
+     "guard": "call_fx_7",
+     "t6": "call_fx_8",
+     "queueClear": "call_fx_9",
+     "q": "call_fx_10",
+     "n": "call_fx_11",
+     "e": "call_fx_12",
+     "enumerate": "call_fx_13",
+     "d": "call_fx_14",
+     "execute": "call_fx_15"
+    }
+   },
+   {
+    "route": "anthropic",
+    "sid": "ses_e06aa7351ffeftdUuCf12COET8",
+    "labels": [
+     "msg0001",
+     "msg0002",
+     "msg0003",
+     "msg0004"
+    ],
+    "calls": {
+     "init": "toolu_fx_22",
+     "guard": "toolu_fx_23",
+     "t6": "toolu_fx_24",
+     "queueClear": "toolu_fx_25",
+     "q": "toolu_fx_26",
+     "n": "toolu_fx_27",
+     "e": "toolu_fx_28",
+     "enumerate": "toolu_fx_29",
+     "d": "toolu_fx_30",
+     "execute": "toolu_fx_31"
+    }
+   },
+   {
+    "route": "responses",
+    "sid": "ses_e06aa6b8effeX21F3L2X4zbGiL",
+    "labels": [
+     "msg0001",
+     "msg0002",
+     "msg0003",
+     "msg0004"
+    ],
+    "calls": {
+     "init": "call_fx_39",
+     "guard": "call_fx_40",
+     "t6": "call_fx_41",
+     "queueClear": "call_fx_42",
+     "q": "call_fx_43",
+     "n": "call_fx_44",
+     "e": "call_fx_45",
+     "enumerate": "call_fx_46",
+     "d": "call_fx_47",
+     "execute": "call_fx_48"
+    }
+   },
+   {
+    "route": "gemini",
+    "sid": "ses_e06aa6369ffe1s56zm7DXzlUoL",
+    "labels": [
+     "msg0001",
+     "msg0002",
+     "msg0003",
+     "msg0004"
+    ],
+    "calls": {
+     "init": "call_fx_55",
+     "guard": "call_fx_56",
+     "t6": "call_fx_57",
+     "queueClear": "call_fx_58",
+     "q": "call_fx_59",
+     "n": "call_fx_60",
+     "e": "call_fx_61",
+     "enumerate": "call_fx_62",
+     "d": "call_fx_63",
+     "execute": "call_fx_64"
+    }
+   }
+  ]
+ },
+ "providerState": {
+  "serial": 195,
+  "rejections": 22,
+  "unexpected": 0
+ },
+ "remainingProcesses": [],
+ "generations": [
+  {
+   "generation": "cp083-build",
+   "packet": "cp083",
+   "packetCommit": "41ff6da0c7b50071f42420aefb98c9d77501abb2",
+   "placeholders": true,
+   "pid": 37288,
+   "origin": "http://127.0.0.1:57072",
+   "at": "2026-11-20T14:21:32.699Z"
+  },
+  {
+   "generation": "forward",
+   "packet": "candidate",
+   "packetCommit": "4a96cf9a3714143f9fb01f0cfbb559044214ba5a",
+   "placeholders": true,
+   "pid": 18808,
+   "origin": "http://127.0.0.1:57096",
+   "at": "2026-11-20T14:21:43.885Z"
+  },
+  {
+   "generation": "rollback",
+   "packet": "cp083",
+   "packetCommit": "41ff6da0c7b50071f42420aefb98c9d77501abb2",
+   "placeholders": true,
+   "pid": 36664,
+   "origin": "http://127.0.0.1:57126",
+   "at": "2026-11-20T14:21:56.263Z"
+  }
+ ],
+ "checks": [
+  {
+   "id": "g4.chat.build.guard-refused-and-applied",
+   "ok": true,
+   "detail": {
+    "guard": "Compress failed: `content.summary` holds an applied-call placeholder. A placehol",
+    "execute": "Executed: 4 ops, ~26.5K → ~423.\n\nThe removal estimate exceed"
+   }
+  },
+  {
+   "id": "g4.anthropic.build.guard-refused-and-applied",
+   "ok": true,
+   "detail": {
+    "guard": "Compress failed: `content.summary` holds an applied-call placeholder. A placehol",
+    "execute": "Executed: 4 ops, ~29.9K → ~707.\n\nThe removal estimate exceed"
+   }
+  },
+  {
+   "id": "g4.responses.build.guard-refused-and-applied",
+   "ok": true,
+   "detail": {
+    "guard": "Compress failed: `content.summary` holds an applied-call placeholder. A placehol",
+    "execute": "Executed: 4 ops, ~26.2K → ~435.\n\nThe removal estimate exceed"
+   }
+  },
+  {
+   "id": "g4.gemini.build.guard-refused-and-applied",
+   "ok": true,
+   "detail": {
+    "guard": "Compress failed: `content.summary` holds an applied-call placeholder. A placehol",
+    "execute": "Executed: 4 ops, ~26.3K → ~458.\n\nThe removal estimate exceed"
+   }
+  },
+  {
+   "id": "g4.chat.cp083-history",
+   "ok": true,
+   "detail": {
+    "q": "cp083",
+    "n": "raw",
+    "e": "raw",
+    "d": "cp083"
+   }
+  },
+  {
+   "id": "g4.anthropic.cp083-history",
+   "ok": true,
+   "detail": {
+    "q": "cp083",
+    "n": "raw",
+    "e": "raw",
+    "d": "cp083"
+   }
+  },
+  {
+   "id": "g4.responses.cp083-history",
+   "ok": true,
+   "detail": {
+    "q": "cp083",
+    "n": "raw",
+    "e": "raw",
+    "d": "cp083"
+   }
+  },
+  {
+   "id": "g4.gemini.cp083-history",
+   "ok": true,
+   "detail": {
+    "q": "cp083",
+    "n": "raw",
+    "e": "raw",
+    "d": "cp083"
+   }
+  },
+  {
+   "id": "g4.chat.forward.converged",
+   "ok": true,
+   "detail": {
+    "forms": {
+     "q": "c1",
+     "n": "raw",
+     "e": "c1",
+     "d": "cp083"
+    },
+    "applied": {
+     "total": 4,
+     "live": 4,
+     "heads": 3,
+     "masked": 1,
+     "retired": 0,
+     "onePerHead": true,
+     "liveForms": [
+      {
+       "call": "d",
+       "c1": false,
+       "counter": "deepseekV4ProCompact",
+       "basis": "token"
+      },
+      {
+       "call": "q",
+       "c1": true,
+       "counter": "deepseekV4ProCompact",
+       "basis": "token"
+      },
+      {
+       "call": "e",
+       "c1": true,
+       "counter": "deepseekV4ProCompact",
+       "basis": "token"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "g4.chat.forward.c1-head-masks-cp083",
+   "ok": true,
+   "detail": {
+    "masking": [
+     {
+      "c1": true,
+      "supersedes": 1,
+      "retired": null
+     }
+    ]
+   }
+  },
+  {
+   "id": "g4.anthropic.forward.converged",
+   "ok": true,
+   "detail": {
+    "forms": {
+     "q": "c1",
+     "n": "raw",
+     "e": "c1",
+     "d": "cp083"
+    },
+    "applied": {
+     "total": 4,
+     "live": 4,
+     "heads": 3,
+     "masked": 1,
+     "retired": 0,
+     "onePerHead": true,
+     "liveForms": [
+      {
+       "call": "d",
+       "c1": false,
+       "counter": "claudeUtokV5Opus",
+       "basis": "token"
+      },
+      {
+       "call": "q",
+       "c1": true,
+       "counter": "claudeUtokV5Opus",
+       "basis": "token"
+      },
+      {
+       "call": "e",
+       "c1": true,
+       "counter": "claudeUtokV5Opus",
+       "basis": "token"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "g4.anthropic.forward.c1-head-masks-cp083",
+   "ok": true,
+   "detail": {
+    "masking": [
+     {
+      "c1": true,
+      "supersedes": 1,
+      "retired": null
+     }
+    ]
+   }
+  },
+  {
+   "id": "g4.responses.forward.converged",
+   "ok": true,
+   "detail": {
+    "forms": {
+     "q": "c1",
+     "n": "raw",
+     "e": "c1",
+     "d": "cp083"
+    },
+    "applied": {
+     "total": 4,
+     "live": 4,
+     "heads": 3,
+     "masked": 1,
+     "retired": 0,
+     "onePerHead": true,
+     "liveForms": [
+      {
+       "call": "d",
+       "c1": false,
+       "counter": "o200kBaseLiteral",
+       "basis": "token"
+      },
+      {
+       "call": "q",
+       "c1": true,
+       "counter": "o200kBaseLiteral",
+       "basis": "token"
+      },
+      {
+       "call": "e",
+       "c1": true,
+       "counter": "o200kBaseLiteral",
+       "basis": "token"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "g4.responses.forward.c1-head-masks-cp083",
+   "ok": true,
+   "detail": {
+    "masking": [
+     {
+      "c1": true,
+      "supersedes": 1,
+      "retired": null
+     }
+    ]
+   }
+  },
+  {
+   "id": "g4.gemini.forward.converged",
+   "ok": true,
+   "detail": {
+    "forms": {
+     "q": "c1",
+     "n": "raw",
+     "e": "c1",
+     "d": "cp083"
+    },
+    "applied": {
+     "total": 4,
+     "live": 4,
+     "heads": 3,
+     "masked": 1,
+     "retired": 0,
+     "onePerHead": true,
+     "liveForms": [
+      {
+       "call": "d",
+       "c1": false,
+       "counter": "legacy-claude2",
+       "basis": "token"
+      },
+      {
+       "call": "q",
+       "c1": true,
+       "counter": "legacy-claude2",
+       "basis": "token"
+      },
+      {
+       "call": "e",
+       "c1": true,
+       "counter": "legacy-claude2",
+       "basis": "token"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "g4.gemini.forward.c1-head-masks-cp083",
+   "ok": true,
+   "detail": {
+    "masking": [
+     {
+      "c1": true,
+      "supersedes": 1,
+      "retired": null
+     }
+    ]
+   }
+  },
+  {
+   "id": "g4.chat.forward.rejected",
+   "ok": true,
+   "detail": {
+    "requests": [
+     {
+      "n": 79,
+      "rejected": true,
+      "mode": "full",
+      "transport": "http"
+     }
+    ],
+    "accepted": false,
+    "forms": {
+     "q": "c1",
+     "n": "raw",
+     "e": "c1",
+     "d": "cp083"
+    },
+    "clause": true,
+    "error": {
+     "type": "provider.invalid-request",
+     "status": 400
+    },
+    "errorClass": "tool-input"
+   }
+  },
+  {
+   "id": "g4.anthropic.forward.rejected",
+   "ok": true,
+   "detail": {
+    "requests": [
+     {
+      "n": 80,
+      "rejected": true,
+      "mode": "full",
+      "transport": "http"
+     }
+    ],
+    "accepted": false,
+    "forms": {
+     "q": "c1",
+     "n": "raw",
+     "e": "c1",
+     "d": "cp083"
+    },
+    "clause": true,
+    "error": {
+     "type": "provider.invalid-request",
+     "status": 400
+    },
+    "errorClass": "tool-input"
+   }
+  },
+  {
+   "id": "g4.responses.forward.rejected",
+   "ok": true,
+   "detail": {
+    "requests": [
+     {
+      "n": 81,
+      "rejected": true,
+      "mode": "incremental",
+      "transport": "websocket"
+     },
+     {
+      "n": 83,
+      "rejected": true,
+      "mode": "full",
+      "transport": "websocket"
+     }
+    ],
+    "accepted": false,
+    "forms": {
+     "q": "c1",
+     "n": "raw",
+     "e": "c1",
+     "d": "cp083"
+    },
+    "clause": true,
+    "error": {
+     "type": "provider.invalid-request"
+    },
+    "errorClass": "tool-input"
+   }
+  },
+  {
+   "id": "g4.gemini.forward.rejected",
+   "ok": true,
+   "detail": {
+    "requests": [
+     {
+      "n": 84,
+      "rejected": true,
+      "mode": "full",
+      "transport": "http"
+     }
+    ],
+    "accepted": false,
+    "forms": {
+     "q": "c1",
+     "n": "raw",
+     "e": "c1",
+     "d": "cp083"
+    },
+    "clause": true,
+    "error": {
+     "type": "provider.invalid-request",
+     "status": 400
+    },
+    "errorClass": "tool-input"
+   }
+  },
+  {
+   "id": "g4.chat.forward.healthy-control",
+   "ok": true,
+   "detail": {
+    "requests": [
+     {
+      "n": 85,
+      "rejected": false,
+      "mode": "full",
+      "transport": "http"
+     }
+    ],
+    "accepted": true,
+    "forms": {
+     "q": "c1",
+     "n": "raw",
+     "e": "c1",
+     "d": "cp083"
+    },
+    "clause": true
+   }
+  },
+  {
+   "id": "g4.anthropic.forward.healthy-control",
+   "ok": true,
+   "detail": {
+    "requests": [
+     {
+      "n": 86,
+      "rejected": false,
+      "mode": "full",
+      "transport": "http"
+     }
+    ],
+    "accepted": true,
+    "forms": {
+     "q": "c1",
+     "n": "raw",
+     "e": "c1",
+     "d": "cp083"
+    },
+    "clause": true
+   }
+  },
+  {
+   "id": "g4.responses.forward.healthy-control",
+   "ok": true,
+   "detail": {
+    "requests": [
+     {
+      "n": 88,
+      "rejected": false,
+      "mode": "full",
+      "transport": "websocket"
+     }
+    ],
+    "accepted": true,
+    "forms": {
+     "q": "c1",
+     "n": "raw",
+     "e": "c1",
+     "d": "cp083"
+    },
+    "clause": true
+   }
+  },
+  {
+   "id": "g4.gemini.forward.healthy-control",
+   "ok": true,
+   "detail": {
+    "requests": [
+     {
+      "n": 89,
+      "rejected": false,
+      "mode": "full",
+      "transport": "http"
+     }
+    ],
+    "accepted": true,
+    "forms": {
+     "q": "c1",
+     "n": "raw",
+     "e": "c1",
+     "d": "cp083"
+    },
+    "clause": true
+   }
+  },
+  {
+   "id": "g4.chat.feature-off.active-location-still-refused",
+   "ok": true,
+   "detail": {
+    "requests": [
+     {
+      "n": 90,
+      "rejected": true,
+      "mode": "full",
+      "transport": "http"
+     }
+    ],
+    "accepted": false,
+    "forms": {
+     "q": "c1",
+     "n": "raw",
+     "e": "c1",
+     "d": "cp083"
+    },
+    "clause": true,
+    "error": {
+     "type": "provider.invalid-request",
+     "status": 400
+    },
+    "errorClass": "tool-input"
+   }
+  },
+  {
+   "id": "g4.anthropic.feature-off.active-location-still-refused",
+   "ok": true,
+   "detail": {
+    "requests": [
+     {
+      "n": 91,
+      "rejected": true,
+      "mode": "full",
+      "transport": "http"
+     }
+    ],
+    "accepted": false,
+    "forms": {
+     "q": "c1",
+     "n": "raw",
+     "e": "c1",
+     "d": "cp083"
+    },
+    "clause": true,
+    "error": {
+     "type": "provider.invalid-request",
+     "status": 400
+    },
+    "errorClass": "tool-input"
+   }
+  },
+  {
+   "id": "g4.responses.feature-off.active-location-still-refused",
+   "ok": true,
+   "detail": {
+    "requests": [
+     {
+      "n": 92,
+      "rejected": true,
+      "mode": "incremental",
+      "transport": "websocket"
+     },
+     {
+      "n": 94,
+      "rejected": true,
+      "mode": "full",
+      "transport": "websocket"
+     }
+    ],
+    "accepted": false,
+    "forms": {
+     "q": "c1",
+     "n": "raw",
+     "e": "c1",
+     "d": "cp083"
+    },
+    "clause": true,
+    "error": {
+     "type": "provider.invalid-request"
+    },
+    "errorClass": "tool-input"
+   }
+  },
+  {
+   "id": "g4.gemini.feature-off.active-location-still-refused",
+   "ok": true,
+   "detail": {
+    "requests": [
+     {
+      "n": 95,
+      "rejected": true,
+      "mode": "full",
+      "transport": "http"
+     }
+    ],
+    "accepted": false,
+    "forms": {
+     "q": "c1",
+     "n": "raw",
+     "e": "c1",
+     "d": "cp083"
+    },
+    "clause": true,
+    "error": {
+     "type": "provider.invalid-request",
+     "status": 400
+    },
+    "errorClass": "tool-input"
+   }
+  },
+  {
+   "id": "g4.chat.feature-off.location-picked-up",
+   "ok": true,
+   "detail": {
+    "owner": [
+     "2026-11-20T14:21:46.051Z"
+    ],
+    "clause": false
+   }
+  },
+  {
+   "id": "g4.chat.feature-off.retirement-done",
+   "ok": true,
+   "detail": {
+    "total": 4,
+    "live": 0,
+    "heads": 0,
+    "masked": 0,
+    "retired": 4,
+    "onePerHead": true,
+    "liveForms": []
+   }
+  },
+  {
+   "id": "g4.chat.feature-off.sendable",
+   "ok": true,
+   "detail": {
+    "preparationsToSendable": 1,
+    "walk": [
+     {
+      "requests": [
+       {
+        "n": 96,
+        "rejected": false,
+        "mode": "full",
+        "transport": "http"
+       }
+      ],
+      "accepted": true,
+      "forms": {
+       "q": "raw",
+       "n": "raw",
+       "e": "raw",
+       "d": "raw"
+      },
+      "clause": false
+     }
+    ]
+   }
+  },
+  {
+   "id": "g4.chat.feature-off.display-raw",
+   "ok": true,
+   "detail": {
+    "q": "raw",
+    "n": "raw",
+    "e": "raw",
+    "d": "raw"
+   }
+  },
+  {
+   "id": "g4.chat.feature-off.ranges-replaced",
+   "ok": true
+  },
+  {
+   "id": "g4.chat.feature-off.products-stay",
+   "ok": true,
+   "detail": {
+    "total": 7,
+    "retired": 0
+   }
+  },
+  {
+   "id": "g4.anthropic.feature-off.location-picked-up",
+   "ok": true,
+   "detail": {
+    "owner": [
+     "2026-11-20T14:21:46.051Z"
+    ],
+    "clause": false
+   }
+  },
+  {
+   "id": "g4.anthropic.feature-off.retirement-done",
+   "ok": true,
+   "detail": {
+    "total": 4,
+    "live": 0,
+    "heads": 0,
+    "masked": 0,
+    "retired": 4,
+    "onePerHead": true,
+    "liveForms": []
+   }
+  },
+  {
+   "id": "g4.anthropic.feature-off.sendable",
+   "ok": true,
+   "detail": {
+    "preparationsToSendable": 1,
+    "walk": [
+     {
+      "requests": [
+       {
+        "n": 97,
+        "rejected": false,
+        "mode": "full",
+        "transport": "http"
+       }
+      ],
+      "accepted": true,
+      "forms": {
+       "q": "raw",
+       "n": "raw",
+       "e": "raw",
+       "d": "raw"
+      },
+      "clause": false
+     }
+    ]
+   }
+  },
+  {
+   "id": "g4.anthropic.feature-off.display-raw",
+   "ok": true,
+   "detail": {
+    "q": "raw",
+    "n": "raw",
+    "e": "raw",
+    "d": "raw"
+   }
+  },
+  {
+   "id": "g4.anthropic.feature-off.ranges-replaced",
+   "ok": true
+  },
+  {
+   "id": "g4.anthropic.feature-off.products-stay",
+   "ok": true,
+   "detail": {
+    "total": 7,
+    "retired": 0
+   }
+  },
+  {
+   "id": "g4.responses.feature-off.location-picked-up",
+   "ok": true,
+   "detail": {
+    "owner": [
+     "2026-11-20T14:21:46.051Z"
+    ],
+    "clause": false
+   }
+  },
+  {
+   "id": "g4.responses.feature-off.retirement-done",
+   "ok": true,
+   "detail": {
+    "total": 4,
+    "live": 0,
+    "heads": 0,
+    "masked": 0,
+    "retired": 4,
+    "onePerHead": true,
+    "liveForms": []
+   }
+  },
+  {
+   "id": "g4.responses.feature-off.sendable",
+   "ok": true,
+   "detail": {
+    "preparationsToSendable": 1,
+    "walk": [
+     {
+      "requests": [
+       {
+        "n": 99,
+        "rejected": false,
+        "mode": "full",
+        "transport": "websocket"
+       }
+      ],
+      "accepted": true,
+      "forms": {
+       "q": "raw",
+       "n": "raw",
+       "e": "raw",
+       "d": "raw"
+      },
+      "clause": false
+     }
+    ]
+   }
+  },
+  {
+   "id": "g4.responses.feature-off.display-raw",
+   "ok": true,
+   "detail": {
+    "q": "raw",
+    "n": "raw",
+    "e": "raw",
+    "d": "raw"
+   }
+  },
+  {
+   "id": "g4.responses.feature-off.ranges-replaced",
+   "ok": true
+  },
+  {
+   "id": "g4.responses.feature-off.products-stay",
+   "ok": true,
+   "detail": {
+    "total": 7,
+    "retired": 0
+   }
+  },
+  {
+   "id": "g4.gemini.feature-off.location-picked-up",
+   "ok": true,
+   "detail": {
+    "owner": [
+     "2026-11-20T14:21:46.051Z"
+    ],
+    "clause": false
+   }
+  },
+  {
+   "id": "g4.gemini.feature-off.retirement-done",
+   "ok": true,
+   "detail": {
+    "total": 4,
+    "live": 0,
+    "heads": 0,
+    "masked": 0,
+    "retired": 4,
+    "onePerHead": true,
+    "liveForms": []
+   }
+  },
+  {
+   "id": "g4.gemini.feature-off.sendable",
+   "ok": true,
+   "detail": {
+    "preparationsToSendable": 1,
+    "walk": [
+     {
+      "requests": [
+       {
+        "n": 100,
+        "rejected": false,
+        "mode": "full",
+        "transport": "http"
+       }
+      ],
+      "accepted": true,
+      "forms": {
+       "q": "raw",
+       "n": "raw",
+       "e": "raw",
+       "d": "raw"
+      },
+      "clause": false
+     }
+    ]
+   }
+  },
+  {
+   "id": "g4.gemini.feature-off.display-raw",
+   "ok": true,
+   "detail": {
+    "q": "raw",
+    "n": "raw",
+    "e": "raw",
+    "d": "raw"
+   }
+  },
+  {
+   "id": "g4.gemini.feature-off.ranges-replaced",
+   "ok": true
+  },
+  {
+   "id": "g4.gemini.feature-off.products-stay",
+   "ok": true,
+   "detail": {
+    "total": 7,
+    "retired": 0
+   }
+  },
+  {
+   "id": "g4.chat.feature-off.second-preparation",
+   "ok": true,
+   "detail": {
+    "requests": [
+     {
+      "n": 101,
+      "rejected": false,
+      "mode": "full",
+      "transport": "http"
+     }
+    ],
+    "accepted": true,
+    "forms": {
+     "q": "raw",
+     "n": "raw",
+     "e": "raw",
+     "d": "raw"
+    },
+    "clause": false
+   }
+  },
+  {
+   "id": "g4.anthropic.feature-off.second-preparation",
+   "ok": true,
+   "detail": {
+    "requests": [
+     {
+      "n": 102,
+      "rejected": false,
+      "mode": "full",
+      "transport": "http"
+     }
+    ],
+    "accepted": true,
+    "forms": {
+     "q": "raw",
+     "n": "raw",
+     "e": "raw",
+     "d": "raw"
+    },
+    "clause": false
+   }
+  },
+  {
+   "id": "g4.responses.feature-off.second-preparation",
+   "ok": true,
+   "detail": {
+    "requests": [
+     {
+      "n": 103,
+      "rejected": false,
+      "mode": "incremental",
+      "transport": "websocket"
+     }
+    ],
+    "accepted": true,
+    "forms": {
+     "q": "raw",
+     "n": "raw",
+     "e": "raw",
+     "d": "raw"
+    },
+    "clause": false
+   }
+  },
+  {
+   "id": "g4.gemini.feature-off.second-preparation",
+   "ok": true,
+   "detail": {
+    "requests": [
+     {
+      "n": 104,
+      "rejected": false,
+      "mode": "full",
+      "transport": "http"
+     }
+    ],
+    "accepted": true,
+    "forms": {
+     "q": "raw",
+     "n": "raw",
+     "e": "raw",
+     "d": "raw"
+    },
+    "clause": false
+   }
+  },
+  {
+   "id": "g4.chat.feature-off.guard-unchanged",
+   "ok": true,
+   "detail": {
+    "accepted": true,
+    "refused": true,
+    "nothingStaged": true,
+    "init": "Management phase initiated.\n\n<icm-id>msg0054</icm-id>"
+   }
+  },
+  {
+   "id": "g4.anthropic.feature-off.guard-unchanged",
+   "ok": true,
+   "detail": {
+    "accepted": true,
+    "refused": true,
+    "nothingStaged": true,
+    "init": "Management phase initiated.\n\n<icm-id>msg0054</icm-id>"
+   }
+  },
+  {
+   "id": "g4.responses.feature-off.guard-unchanged",
+   "ok": true,
+   "detail": {
+    "accepted": true,
+    "refused": true,
+    "nothingStaged": true,
+    "init": "Management phase initiated.\n\n<icm-id>msg0054</icm-id>"
+   }
+  },
+  {
+   "id": "g4.gemini.feature-off.guard-unchanged",
+   "ok": true,
+   "detail": {
+    "accepted": true,
+    "refused": true,
+    "nothingStaged": true,
+    "init": "Management phase initiated.\n\n<icm-id>msg0054</icm-id>"
+   }
+  },
+  {
+   "id": "g4.chat.reforward.reshaped-and-refused",
+   "ok": true,
+   "detail": {
+    "requests": [
+     {
+      "n": 138,
+      "rejected": true,
+      "mode": "full",
+      "transport": "http"
+     }
+    ],
+    "accepted": false,
+    "forms": {
+     "q": "c1",
+     "n": "raw",
+     "e": "c1",
+     "d": "cp083"
+    },
+    "clause": true,
+    "error": {
+     "type": "provider.invalid-request",
+     "status": 400
+    },
+    "errorClass": "tool-input"
+   }
+  },
+  {
+   "id": "g4.anthropic.reforward.reshaped-and-refused",
+   "ok": true,
+   "detail": {
+    "requests": [
+     {
+      "n": 140,
+      "rejected": true,
+      "mode": "full",
+      "transport": "http"
+     }
+    ],
+    "accepted": false,
+    "forms": {
+     "q": "c1",
+     "n": "raw",
+     "e": "c1",
+     "d": "cp083"
+    },
+    "clause": true,
+    "error": {
+     "type": "provider.invalid-request",
+     "status": 400
+    },
+    "errorClass": "tool-input"
+   }
+  },
+  {
+   "id": "g4.responses.reforward.reshaped-and-refused",
+   "ok": true,
+   "detail": {
+    "requests": [
+     {
+      "n": 142,
+      "rejected": true,
+      "mode": "full",
+      "transport": "websocket"
+     }
+    ],
+    "accepted": false,
+    "forms": {
+     "q": "c1",
+     "n": "raw",
+     "e": "c1",
+     "d": "cp083"
+    },
+    "clause": true,
+    "error": {
+     "type": "provider.invalid-request"
+    },
+    "errorClass": "tool-input"
+   }
+  },
+  {
+   "id": "g4.gemini.reforward.reshaped-and-refused",
+   "ok": true,
+   "detail": {
+    "requests": [
+     {
+      "n": 144,
+      "rejected": true,
+      "mode": "full",
+      "transport": "http"
+     }
+    ],
+    "accepted": false,
+    "forms": {
+     "q": "c1",
+     "n": "raw",
+     "e": "c1",
+     "d": "cp083"
+    },
+    "clause": true,
+    "error": {
+     "type": "provider.invalid-request",
+     "status": 400
+    },
+    "errorClass": "tool-input"
+   }
+  },
+  {
+   "id": "g4.chat.rollback.location-picked-up",
+   "ok": true,
+   "detail": {
+    "owner": [
+     "2026-11-20T14:21:56.875Z"
+    ],
+    "clause": true
+   }
+  },
+  {
+   "id": "g4.chat.rollback.retirement-done",
+   "ok": true,
+   "detail": {
+    "total": 8,
+    "live": 3,
+    "heads": 2,
+    "masked": 1,
+    "retired": 5,
+    "onePerHead": true,
+    "liveForms": [
+     {
+      "call": "d",
+      "c1": false,
+      "counter": "deepseekV4ProCompact",
+      "basis": "token"
+     },
+     {
+      "call": "q",
+      "c1": false,
+      "counter": "deepseekV4ProCompact",
+      "basis": "token"
+     }
+    ]
+   }
+  },
+  {
+   "id": "g4.chat.rollback.sendable",
+   "ok": true,
+   "detail": {
+    "preparationsToSendable": 3,
+    "walk": [
+     {
+      "requests": [
+       {
+        "n": 145,
+        "rejected": true,
+        "mode": "full",
+        "transport": "http"
+       }
+      ],
+      "accepted": false,
+      "forms": {
+       "q": "c1",
+       "n": "raw",
+       "e": "c1",
+       "d": "cp083"
+      },
+      "clause": true,
+      "error": {
+       "type": "provider.invalid-request",
+       "status": 400
+      },
+      "errorClass": "tool-input"
+     },
+     {
+      "requests": [
+       {
+        "n": 146,
+        "rejected": true,
+        "mode": "full",
+        "transport": "http"
+       }
+      ],
+      "accepted": false,
+      "forms": {
+       "q": "c1",
+       "n": "raw",
+       "e": "raw",
+       "d": "cp083"
+      },
+      "clause": true,
+      "error": {
+       "type": "provider.invalid-request",
+       "status": 400
+      },
+      "errorClass": "tool-input"
+     },
+     {
+      "requests": [
+       {
+        "n": 147,
+        "rejected": false,
+        "mode": "full",
+        "transport": "http"
+       }
+      ],
+      "accepted": true,
+      "forms": {
+       "q": "cp083",
+       "n": "raw",
+       "e": "raw",
+       "d": "cp083"
+      },
+      "clause": true
+     }
+    ]
+   }
+  },
+  {
+   "id": "g4.chat.rollback.display-cp083",
+   "ok": true,
+   "detail": {
+    "q": "cp083",
+    "n": "raw",
+    "e": "raw",
+    "d": "cp083"
+   }
+  },
+  {
+   "id": "g4.chat.rollback.ranges-replaced",
+   "ok": true
+  },
+  {
+   "id": "g4.chat.rollback.products-stay",
+   "ok": true,
+   "detail": {
+    "total": 7,
+    "retired": 0
+   }
+  },
+  {
+   "id": "g4.anthropic.rollback.location-picked-up",
+   "ok": true,
+   "detail": {
+    "owner": [
+     "2026-11-20T14:21:56.875Z"
+    ],
+    "clause": true
+   }
+  },
+  {
+   "id": "g4.anthropic.rollback.retirement-done",
+   "ok": true,
+   "detail": {
+    "total": 8,
+    "live": 3,
+    "heads": 2,
+    "masked": 1,
+    "retired": 5,
+    "onePerHead": true,
+    "liveForms": [
+     {
+      "call": "d",
+      "c1": false,
+      "counter": "claudeUtokV5Opus",
+      "basis": "token"
+     },
+     {
+      "call": "q",
+      "c1": false,
+      "counter": "claudeUtokV5Opus",
+      "basis": "token"
+     }
+    ]
+   }
+  },
+  {
+   "id": "g4.anthropic.rollback.sendable",
+   "ok": true,
+   "detail": {
+    "preparationsToSendable": 3,
+    "walk": [
+     {
+      "requests": [
+       {
+        "n": 148,
+        "rejected": true,
+        "mode": "full",
+        "transport": "http"
+       }
+      ],
+      "accepted": false,
+      "forms": {
+       "q": "c1",
+       "n": "raw",
+       "e": "c1",
+       "d": "cp083"
+      },
+      "clause": true,
+      "error": {
+       "type": "provider.invalid-request",
+       "status": 400
+      },
+      "errorClass": "tool-input"
+     },
+     {
+      "requests": [
+       {
+        "n": 149,
+        "rejected": true,
+        "mode": "full",
+        "transport": "http"
+       }
+      ],
+      "accepted": false,
+      "forms": {
+       "q": "c1",
+       "n": "raw",
+       "e": "raw",
+       "d": "cp083"
+      },
+      "clause": true,
+      "error": {
+       "type": "provider.invalid-request",
+       "status": 400
+      },
+      "errorClass": "tool-input"
+     },
+     {
+      "requests": [
+       {
+        "n": 150,
+        "rejected": false,
+        "mode": "full",
+        "transport": "http"
+       }
+      ],
+      "accepted": true,
+      "forms": {
+       "q": "cp083",
+       "n": "raw",
+       "e": "raw",
+       "d": "cp083"
+      },
+      "clause": true
+     }
+    ]
+   }
+  },
+  {
+   "id": "g4.anthropic.rollback.display-cp083",
+   "ok": true,
+   "detail": {
+    "q": "cp083",
+    "n": "raw",
+    "e": "raw",
+    "d": "cp083"
+   }
+  },
+  {
+   "id": "g4.anthropic.rollback.ranges-replaced",
+   "ok": true
+  },
+  {
+   "id": "g4.anthropic.rollback.products-stay",
+   "ok": true,
+   "detail": {
+    "total": 7,
+    "retired": 0
+   }
+  },
+  {
+   "id": "g4.responses.rollback.location-picked-up",
+   "ok": true,
+   "detail": {
+    "owner": [
+     "2026-11-20T14:21:56.875Z"
+    ],
+    "clause": true
+   }
+  },
+  {
+   "id": "g4.responses.rollback.retirement-done",
+   "ok": true,
+   "detail": {
+    "total": 8,
+    "live": 3,
+    "heads": 2,
+    "masked": 1,
+    "retired": 5,
+    "onePerHead": true,
+    "liveForms": [
+     {
+      "call": "d",
+      "c1": false,
+      "counter": "o200kBaseLiteral",
+      "basis": "token"
+     },
+     {
+      "call": "q",
+      "c1": false,
+      "counter": "o200kBaseLiteral",
+      "basis": "token"
+     }
+    ]
+   }
+  },
+  {
+   "id": "g4.responses.rollback.sendable",
+   "ok": true,
+   "detail": {
+    "preparationsToSendable": 3,
+    "walk": [
+     {
+      "requests": [
+       {
+        "n": 152,
+        "rejected": true,
+        "mode": "full",
+        "transport": "websocket"
+       }
+      ],
+      "accepted": false,
+      "forms": {
+       "q": "c1",
+       "n": "raw",
+       "e": "c1",
+       "d": "cp083"
+      },
+      "clause": true,
+      "error": {
+       "type": "provider.invalid-request"
+      },
+      "errorClass": "tool-input"
+     },
+     {
+      "requests": [
+       {
+        "n": 154,
+        "rejected": true,
+        "mode": "full",
+        "transport": "websocket"
+       }
+      ],
+      "accepted": false,
+      "forms": {
+       "q": "c1",
+       "n": "raw",
+       "e": "raw",
+       "d": "cp083"
+      },
+      "clause": true,
+      "error": {
+       "type": "provider.invalid-request"
+      },
+      "errorClass": "tool-input"
+     },
+     {
+      "requests": [
+       {
+        "n": 156,
+        "rejected": false,
+        "mode": "full",
+        "transport": "websocket"
+       }
+      ],
+      "accepted": true,
+      "forms": {
+       "q": "cp083",
+       "n": "raw",
+       "e": "raw",
+       "d": "cp083"
+      },
+      "clause": true
+     }
+    ]
+   }
+  },
+  {
+   "id": "g4.responses.rollback.display-cp083",
+   "ok": true,
+   "detail": {
+    "q": "cp083",
+    "n": "raw",
+    "e": "raw",
+    "d": "cp083"
+   }
+  },
+  {
+   "id": "g4.responses.rollback.ranges-replaced",
+   "ok": true
+  },
+  {
+   "id": "g4.responses.rollback.products-stay",
+   "ok": true,
+   "detail": {
+    "total": 7,
+    "retired": 0
+   }
+  },
+  {
+   "id": "g4.gemini.rollback.location-picked-up",
+   "ok": true,
+   "detail": {
+    "owner": [
+     "2026-11-20T14:21:56.875Z"
+    ],
+    "clause": true
+   }
+  },
+  {
+   "id": "g4.gemini.rollback.retirement-done",
+   "ok": true,
+   "detail": {
+    "total": 8,
+    "live": 3,
+    "heads": 2,
+    "masked": 1,
+    "retired": 5,
+    "onePerHead": true,
+    "liveForms": [
+     {
+      "call": "d",
+      "c1": false,
+      "counter": "legacy-claude2",
+      "basis": "token"
+     },
+     {
+      "call": "q",
+      "c1": false,
+      "counter": "legacy-claude2",
+      "basis": "token"
+     }
+    ]
+   }
+  },
+  {
+   "id": "g4.gemini.rollback.sendable",
+   "ok": true,
+   "detail": {
+    "preparationsToSendable": 3,
+    "walk": [
+     {
+      "requests": [
+       {
+        "n": 157,
+        "rejected": true,
+        "mode": "full",
+        "transport": "http"
+       }
+      ],
+      "accepted": false,
+      "forms": {
+       "q": "c1",
+       "n": "raw",
+       "e": "c1",
+       "d": "cp083"
+      },
+      "clause": true,
+      "error": {
+       "type": "provider.invalid-request",
+       "status": 400
+      },
+      "errorClass": "tool-input"
+     },
+     {
+      "requests": [
+       {
+        "n": 158,
+        "rejected": true,
+        "mode": "full",
+        "transport": "http"
+       }
+      ],
+      "accepted": false,
+      "forms": {
+       "q": "c1",
+       "n": "raw",
+       "e": "raw",
+       "d": "cp083"
+      },
+      "clause": true,
+      "error": {
+       "type": "provider.invalid-request",
+       "status": 400
+      },
+      "errorClass": "tool-input"
+     },
+     {
+      "requests": [
+       {
+        "n": 159,
+        "rejected": false,
+        "mode": "full",
+        "transport": "http"
+       }
+      ],
+      "accepted": true,
+      "forms": {
+       "q": "cp083",
+       "n": "raw",
+       "e": "raw",
+       "d": "cp083"
+      },
+      "clause": true
+     }
+    ]
+   }
+  },
+  {
+   "id": "g4.gemini.rollback.display-cp083",
+   "ok": true,
+   "detail": {
+    "q": "cp083",
+    "n": "raw",
+    "e": "raw",
+    "d": "cp083"
+   }
+  },
+  {
+   "id": "g4.gemini.rollback.ranges-replaced",
+   "ok": true
+  },
+  {
+   "id": "g4.gemini.rollback.products-stay",
+   "ok": true,
+   "detail": {
+    "total": 7,
+    "retired": 0
+   }
+  },
+  {
+   "id": "g4.chat.rollback.second-preparation",
+   "ok": true,
+   "detail": {
+    "requests": [
+     {
+      "n": 160,
+      "rejected": false,
+      "mode": "full",
+      "transport": "http"
+     }
+    ],
+    "accepted": true,
+    "forms": {
+     "q": "cp083",
+     "n": "raw",
+     "e": "raw",
+     "d": "cp083"
+    },
+    "clause": true
+   }
+  },
+  {
+   "id": "g4.anthropic.rollback.second-preparation",
+   "ok": true,
+   "detail": {
+    "requests": [
+     {
+      "n": 161,
+      "rejected": false,
+      "mode": "full",
+      "transport": "http"
+     }
+    ],
+    "accepted": true,
+    "forms": {
+     "q": "cp083",
+     "n": "raw",
+     "e": "raw",
+     "d": "cp083"
+    },
+    "clause": true
+   }
+  },
+  {
+   "id": "g4.responses.rollback.second-preparation",
+   "ok": true,
+   "detail": {
+    "requests": [
+     {
+      "n": 162,
+      "rejected": false,
+      "mode": "incremental",
+      "transport": "websocket"
+     }
+    ],
+    "accepted": true,
+    "forms": {
+     "q": "cp083",
+     "n": "raw",
+     "e": "raw",
+     "d": "cp083"
+    },
+    "clause": true
+   }
+  },
+  {
+   "id": "g4.gemini.rollback.second-preparation",
+   "ok": true,
+   "detail": {
+    "requests": [
+     {
+      "n": 163,
+      "rejected": false,
+      "mode": "full",
+      "transport": "http"
+     }
+    ],
+    "accepted": true,
+    "forms": {
+     "q": "cp083",
+     "n": "raw",
+     "e": "raw",
+     "d": "cp083"
+    },
+    "clause": true
+   }
+  },
+  {
+   "id": "g4.chat.rollback.guard-unchanged",
+   "ok": true,
+   "detail": {
+    "accepted": true,
+    "refused": true,
+    "nothingStaged": true,
+    "init": "Management phase initiated.\n\n<icm-id>msg0085</icm-id>"
+   }
+  },
+  {
+   "id": "g4.anthropic.rollback.guard-unchanged",
+   "ok": true,
+   "detail": {
+    "accepted": true,
+    "refused": true,
+    "nothingStaged": true,
+    "init": "Management phase initiated.\n\n<icm-id>msg0085</icm-id>"
+   }
+  },
+  {
+   "id": "g4.responses.rollback.guard-unchanged",
+   "ok": true,
+   "detail": {
+    "accepted": true,
+    "refused": true,
+    "nothingStaged": true,
+    "init": "Management phase initiated.\n\n<icm-id>msg0085</icm-id>"
+   }
+  },
+  {
+   "id": "g4.gemini.rollback.guard-unchanged",
+   "ok": true,
+   "detail": {
+    "accepted": true,
+    "refused": true,
+    "nothingStaged": true,
+    "init": "Management phase initiated.\n\n<icm-id>msg0085</icm-id>"
+   }
+  },
+  {
+   "id": "g4.chat.stored-inputs-and-outcomes-unchanged",
+   "ok": true
+  },
+  {
+   "id": "g4.anthropic.stored-inputs-and-outcomes-unchanged",
+   "ok": true
+  },
+  {
+   "id": "g4.responses.stored-inputs-and-outcomes-unchanged",
+   "ok": true
+  },
+  {
+   "id": "g4.gemini.stored-inputs-and-outcomes-unchanged",
+   "ok": true
+  }
+ ],
+ "finished": "2026-11-20T14:22:07.166Z",
+ "verdict": "PASS"
+}

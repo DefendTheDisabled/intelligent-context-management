@@ -1,0 +1,102 @@
+{
+  "compress": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "topic": {
+        "type": "string",
+        "description": "Short label (3-5 words) for display - e.g., 'Auth System Exploration'"
+      },
+      "content": {
+        "type": "object",
+        "properties": {
+          "startId": {
+            "type": "string",
+            "description": "Start of the inclusive range: a current msgNNNN or bN ref. Message IDs are stable within a session."
+          },
+          "endId": {
+            "type": "string",
+            "description": "Last message or block in the range, at or after startId. Equal message IDs define a single-message range."
+          },
+          "summary": {
+            "type": "string",
+            "description": "Replacement synthesis for the range's eligible content, per **Summary quality**; carries any block in the range whose (bN) ends a line. Every block in the range must be carried or named in `replace`."
+          }
+        },
+        "required": [
+          "startId",
+          "endId",
+          "summary"
+        ]
+      },
+      "preserve": {
+        "description": "Refs within the range to retain; each must resolve to a message still in the conversation. A message ref keeps the whole message, and is how a Task callback is kept; a synchronous tool-output compound ref keeps that output as an anchor (see **Anchors**).",
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "replace": {
+        "description": "Eligible block IDs in the range to replace with authored text rather than carry unchanged.",
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "required": [
+      "topic",
+      "content"
+    ]
+  },
+  "extract-distill": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "targets": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "description": "Compound ref of the tool output (e.g., \"msg0005-01NFqK\"), or of a region of an asynchronous Task callback (e.g., \"msg0042-task_result\")"
+            },
+            "extractions": {
+              "description": "Extraction ranges selected per **Retention and readiness**, with unique boundary strings. Matching within each target is exact, then case-insensitive. All ranges must match before that target changes.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "startString": {
+                    "type": "string",
+                    "description": "Start boundary for extraction range"
+                  },
+                  "endString": {
+                    "type": "string",
+                    "description": "End boundary for extraction range"
+                  }
+                },
+                "required": [
+                  "startString",
+                  "endString"
+                ]
+              }
+            },
+            "distillation": {
+              "description": "Summary text for this target, per **Summary quality**.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id"
+          ]
+        },
+        "description": "Nonempty target list. Each target contains at least one extraction range, nonblank distillation, or both."
+      }
+    },
+    "required": [
+      "targets"
+    ]
+  }
+}
