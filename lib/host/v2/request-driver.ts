@@ -9,7 +9,7 @@ import { deriveEffectiveProtection } from "../../effective-protection"
 import type { SessionState } from "../../state/types"
 import { resolveRequestMode } from "../../request-mode"
 import { renderIcmSystemPrompt, shouldSaveContextSnapshot } from "../../hooks"
-import { insertManagementContext, settleUnwoundOnPathA, type UnwoundTerminalDisposition } from "../../messages/inject"
+import { insertManagementContext, labelStagedQueueStatusLines, settleUnwoundOnPathA, type UnwoundTerminalDisposition } from "../../messages/inject"
 import { storePreparedNotice, type PreparedIcmNotice } from "../../messages/stored-notices"
 import { observePreparedPopulation } from "./policy-view"
 import type { IcmV2OwnerSession } from "./owner"
@@ -384,11 +384,14 @@ export function createIcmV2RequestDriver(options: {
         const tail = tailText.map(textMessage)
         // A policy change on a retry changes ONLY the carrier. It never runs a
         // second producer or spends a step; the same captured text is delivered.
+        // CP-ctx-094 C-2: except the stored form of a request-only draft carries the label stored composition gives a
+        // figure taken while a staged queue stands (`labelStagedQueueStatus`): stored, it is first read later.
+        const queueStood = state.stagedOps.length > 0
         const captured =
             notice ??
             (tail.length
                 ? {
-                      text: tailText.join("\n"),
+                      text: queueStood ? labelStagedQueueStatusLines(tailText.join("\n")) : tailText.join("\n"),
                       key,
                       shown: [],
                   }

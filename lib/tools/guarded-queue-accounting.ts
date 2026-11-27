@@ -8,7 +8,7 @@ import {
 } from "../state/staged-queue"
 import type { BoundCommit } from "../state/bind"
 import { anchorPartSide } from "../state/utils"
-import { findLastTokenizedAssistantIndex, outputInBase } from "../messages/overflow-protection"
+import { findLastTokenizedAssistantIndex } from "../messages/overflow-protection"
 import { estimatePostAnchorGrowth, isAtOrBeforeAnchor } from "../state/post-management-baseline"
 import { activeOrdinaryCounter } from "../state/ordinary-accounting"
 import { inputSideTotal } from "../token-utils"
@@ -213,14 +213,6 @@ export function guardQueueApplication(
     const omitted = held
         ? deriveCurrentCompressionSnapshot(state, messages).view.omittedMessageIds
         : new Set<string>()
-    // CP-ctx-094 C-1 (r3): the guard below debits this reading by the queue's pre-reading removal, so the reading
-    // step's call inputs may leave the growth only as far as the output that debit can leave holds them. The largest
-    // debit the guard can take (before any withholding) bounds it from the safe side.
-    const preDebit = Math.max(0, accounting.pre.removed.ordinary + accounting.pre.removed.framing +
-        accounting.pre.removed.reasoning - accounting.pre.added)
-    const outputHeld = !held && anchor?.info.role === "assistant"
-        ? outputInBase(anchor.info.tokens.output, base - preDebit)
-        : undefined
     const growth = anchor
         ? estimatePostAnchorGrowth(
               state,
@@ -236,8 +228,6 @@ export function guardQueueApplication(
               omitted,
               activeOrdinaryCounter(state),
               !held,
-              undefined,
-              outputHeld,
           )
         : 0
     // A HOLD's baselineCount is a reconstruction offset, not an independently

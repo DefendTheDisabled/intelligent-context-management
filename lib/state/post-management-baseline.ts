@@ -17,7 +17,7 @@ import {
     type RemovalAdjustment,
     type RemovalGuardHold,
 } from "../accounting/removal-guard"
-import { anchorInputCoverage, extractOverflowPresentedToolContent } from "../messages/overflow-protection"
+import { extractOverflowPresentedToolContent } from "../messages/overflow-protection"
 import type { CanonicalToolPart } from "./types"
 import { buildManagementActiveView } from "../messages/target-classification"
 
@@ -223,15 +223,8 @@ export function estimatePostAnchorGrowth(
     counter: OrdinaryBodyCounter | OverflowTokenCounter = activeOrdinaryCounter(state),
     includeAnchorFinalTools = false,
     anchorIndex?: number,
-    /** CP-ctx-094 C-1: how much of the anchor reading's visible output the caller's debited base still holds
-     * (`outputInBase`); 0 declines the omission. Absent, the anchor message's own `tokens.output`, for a caller whose
-     * base is that row's undebited reading. */
-    anchorOutputInBase?: number,
 ): number {
     const contents: string[] = []
-    const countTexts = (texts: string[]) =>
-        "kind" in counter ? tryCountBatch(counter, texts) : { ok: true as const, value: countBody(counter, texts) }
-    let uncoveredAnchorInput = 0
     let messageCount = 0
     let reasoningTokens = 0
     const requestModel = selectReplayedRequestModel(messages, state.requestContext?.servingModel)
@@ -271,12 +264,6 @@ export function estimatePostAnchorGrowth(
         // Filtered by shallow clone rather than inside the shared collector, whose other callers
         // ask a different question.
         const parts = Array.isArray(msg.parts) ? msg.parts : []
-        // CP-ctx-094 C-1: as in the projection's growth walk, the reading step's call input leaves only as far as the
-        // reading's output holds it (`anchorInputCoverage`); the rest is charged back below.
-        const coverage = atAnchor
-            ? anchorInputCoverage(msg, countTexts, anchorOutputInBase ?? (msg.info as any).tokens?.output)
-            : null
-        uncoveredAnchorInput += coverage?.uncovered ?? 0
         // The guard's basis differs from a held baseline's: final-step tool results on the
         // provider-reading message are still unmeasured growth. Whole-message reasoning
         // removal remains on the incumbent message-granular basis, not this tool-part split.
@@ -290,15 +277,11 @@ export function estimatePostAnchorGrowth(
             if (part.type === "tool") {
                 // Raw storage still holds a withheld body; growth must price the notice
                 // actually presented, including the retained input, just as removals do.
-                // CP-ctx-094 C-1: in the reading's own step only the result is new; the reading counted the
-                // call's input as the output it generated. As in the projection's growth walk, only where the
-                // step evidence places the part there ("post") and the reading's output holds the input.
                 contents.push(
                     ...extractOverflowPresentedToolContent(
                         state,
                         part as CanonicalToolPart,
                         unwithheldActive?.get(part.callID),
-                        { input: !(atAnchor && coverage?.covered && anchorPartSide(msg, part) === "post") },
                     ),
                 )
             } else {
@@ -306,9 +289,9 @@ export function estimatePostAnchorGrowth(
             }
         }
     }
-    const counted = countTexts(contents)
+    const counted = "kind" in counter ? tryCountBatch(counter, contents) : { ok: true, value: countBody(counter, contents) }
     if (!counted.ok) throw new Error("ICM application growth counter is unavailable")
-    return counted.value + messageCount * PER_MESSAGE_OVERHEAD + reasoningTokens + uncoveredAnchorInput
+    return counted.value + messageCount * PER_MESSAGE_OVERHEAD + reasoningTokens
 }
 
 /** Input to the pure post-management decision (§2.2–§2.4). All scalars — no message

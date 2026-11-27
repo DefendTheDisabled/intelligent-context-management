@@ -499,8 +499,8 @@ export function createIcmV2Accounting(options: {
         fullView: boolean | undefined, anchorIndex: number, anchorOutputInBase = 0) => projectOverflow(valuation, { ...config, compactionAuto: false,
             contextAwareness: { ...config.contextAwareness, overflowProtection: { ...config.contextAwareness.overflowProtection, enabled: true } } },
             // CP-ctx-094 C-1: always explicit here, never the counting view's copied row usage: the reading's visible
-            // output its debited base still holds bounds the reading row's own call input the growth walk may leave
-            // out. 0 (no reading, the whole-view count) declines the omission.
+            // output, passed by the kernel only for an undebited base, bounds the reading row's own call input the
+            // growth walk may leave out. 0 (a net base, no reading, the whole-view count) declines the omission.
             view.messages, new Set(), counter, { offCharge: 0, actualPresentation: true, anchorIndex, anchorOutputInBase,
                 prefixTexts: fullView && request ? [
                     ...request.system.flatMap((part) => part.type === "text" ? [part.text] : []),
@@ -585,8 +585,8 @@ export function createIcmV2Accounting(options: {
         valuation.overflowBoundEffects = { ...valuation.overflowBoundEffects,
             growthCharge: charge(view.messages, transaction), suppressionCharge: 0 }
         const absorbed = prep.absorbed, baseline = state.contextAwareness.postManagementBaseline
-        // CP-ctx-094 C-1: restored mass a held base carries beside the reading (installation's `preCount`).
-        let restoredInBase = 0
+        // CP-ctx-094 C-1: whether the base below stands on an installation's HOLD rather than on the reading itself.
+        let heldBase = false
         // A held figure stands on the HOLD its last adopted installation armed.
         if (held && absorbed && baseline?.active && baseline.baselineCount === absorbed.adjustment.baselineCount)
             for (const term of absorbed.degraded ?? []) marks.add(term)
@@ -599,7 +599,7 @@ export function createIcmV2Accounting(options: {
             // HOLD already includes this post-reading body mass; this walker prices it once in P.
             if (transaction?.base !== null && transaction?.base !== undefined)
                 transaction.base = Math.max(0, absorbed.adjustment.count - absorbed.adjustment.postCount - credit.pre - (change?.delta.pre ?? 0))
-            restoredInBase = absorbed.restoration
+            heldBase = true
         }
         // New or inherited carriers before the anchor were not in D. Presence in
         // THIS view, not metadata masking, is their final membership authority.
@@ -644,12 +644,15 @@ export function createIcmV2Accounting(options: {
             }
         }
         if (!change) for (const term of marks) recordDegradation(transaction, term)
-        // CP-ctx-094 C-1 (r3): the reading's output only as far as the base still holds it once its debits are
-        // taken (`outputInBase`): a removal credit or application delta priced above the reading's input side has
-        // spent part of the output, and must not leave the call inputs it held uncharged as well. A held base also
-        // carries restored mass beside the reading, which is not output. No numeric base: no omission.
-        const outputHeld = typeof transaction?.base === "number"
-            ? outputInBase(reading.tokens.output, transaction.base - restoredInBase) : 0
+        // CP-ctx-094 C-1: the reading's output covers its own step's call inputs only while the base is that reading,
+        // undebited: no accounting commit since it (a credited removal), no application being valued here (`change`)
+        // and no held (derived) count or HOLD standing in for it. After any of these the base is a net figure, and how much of the original
+        // output it still holds cannot be established from it (a removal can spend output; an added summary refills
+        // the total, not that output), so the inputs keep their earlier charge. No numeric base: no omission.
+        const sinceReading = [...slot.accounting!.commits.keys()].some((revision) =>
+            reading.revision === undefined || revision > reading.revision)
+        const outputHeld = !change && !held && !heldBase && !sinceReading && typeof transaction?.base === "number"
+            ? outputInBase(reading.tokens.output, transaction.base) : 0
         const projection = forecastView(valuation, view, counter, request, prep.fullViewRequired, view.anchorIndex, outputHeld)
         // CP-ctx-058 §5.4 on the reading path: a count failure in this walk is recorded on the valuation's own copy of
         // the step's transaction (`cloneStateForValuation`), never on the live ledger, and reaches the estimate, the
@@ -991,8 +994,7 @@ export function createIcmV2Accounting(options: {
         const degraded = [...new Set([...delta.degraded ?? [], ...credit.degraded ?? []])]
         const post = estimatePostAnchorGrowth(projected, after.messages, { active: true, baselineCount: 0,
             baselineUsagePct: 0, overflowReasoningCarry: 0, anchorMessageId: reading.assistantMessageID,
-            // CP-ctx-094 C-1 (r3): the reading's output as far as this debited base still holds it (`outputInBase`).
-            anchorCreatedAt: prep.selected.info.time?.created ?? 0 }, new Set(), counter, true, after.anchorIndex, outputInBase(reading.tokens.output, base))
+            anchorCreatedAt: prep.selected.info.time?.created ?? 0 }, new Set(), counter, true, after.anchorIndex)
         const adjustment: RemovalAdjustment = { structureRevision: GUARDED_STRUCTURE_REVISION, preCount: base + restored,
             postCount: post, count: base + restored + post, preDelta: delta.pre, postDelta: delta.post, ...flags,
             baselineReasoningCarry: Math.max(0, projected.contextAwareness.overflowReasoningCarry -

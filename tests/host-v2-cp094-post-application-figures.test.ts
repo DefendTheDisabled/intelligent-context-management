@@ -1,13 +1,14 @@
 /**
  * CP-ctx-094 — context figures right after an application.
  *
- * C-1  the post-reading growth walks charged a tool call's INPUT on the reading's own row a second time (the
- *      reading's visible output already priced the call the model generated). They now leave it out only as far as
- *      the output the debited base still holds can hold it. Load-bearing invariants: the same request projects the
- *      same whether its reading reports the call as output or not, at both production consumers (the projection and
- *      the HOLD); and after a removal debit has spent part of that output, the retained call is charged back.
+ * C-1  the projection's post-reading growth walk charged a tool call's INPUT on the reading's own row a second time
+ *      (the reading's visible output already priced the call the model generated). It now leaves it out only as far
+ *      as that output can hold it, and only while the base is the reading itself, undebited. Load-bearing
+ *      invariants: the same request projects the same whether its reading reports the call as output or not; after
+ *      any application or credited removal since the reading the input keeps its earlier charge, whatever summary
+ *      was added (r2/r3 review B1); the post-application HOLD is unchanged.
  * C-2  under stored delivery a figure a preparation stores while a queue is staged is first read after that queue
- *      may have been applied (SAMS context-management:3117); it now says the staged queue is not applied in it.
+ *      may have been applied (SAMS context-management:3117); it now says it was taken before the staged queue applies.
  * C-4  (CP-ctx-085 D-11) the overflow directive's queue figure is a signed net change with its unit, and the
  *      accepted queue's amount where Core normalized the commit (host-v2-floor.test.ts, R81).
  */
@@ -15,18 +16,11 @@ import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { createA3Fixture, model as CLAUDE, tool } from "./host-v2-a3-phaseb-fixture"
 import { createTestSessionState } from "./ordinary-epoch-fixture.js"
-import { productionFixture, toolPart, text as rawText } from "./cp054-production-fixture.js"
-import { estimatePostAnchorGrowth } from "../lib/state/post-management-baseline.js"
 import { buildOverflowDirectiveText, outputInBase, projectOverflow } from "../lib/messages/overflow-protection.js"
-import { CONTEXT_STATUS_LABEL, STAGED_QUEUE_STATUS_LABEL, formatContextFigure, labelStagedQueueStatus } from "../lib/messages/inject.js"
+import { CONTEXT_STATUS_LABEL, STAGED_QUEUE_STATUS_LABEL, formatContextFigure, labelStagedQueueStatus, labelStagedQueueStatusLines } from "../lib/messages/inject.js"
 import { createExecuteTool } from "../lib/tools/execute.js"
-import { guardQueueApplication } from "../lib/tools/guarded-queue-accounting.js"
-import { prepareStagedQueue, valueQueueApplication } from "../lib/state/staged-queue.js"
-import { deriveCurrentCompressionSnapshot } from "../lib/messages/apply-management.js"
-import { measureMessageTokensFor } from "../lib/tools/compress.js"
 import { defaultConfig, deepCloneConfig, resolveEnrolledContextAwarenessPolicy } from "../lib/config.js"
 import { withLegacyProtection } from "./legacy-protection-fixture.js"
-import type { PostManagementBaseline } from "../lib/state/types.js"
 import { activeOrdinaryCounter, countBody } from "../lib/state/ordinary-accounting.js"
 
 const SUMMARY = "The primary evidence establishes the needed facts, with their rationale. ".repeat(20)
@@ -64,7 +58,7 @@ async function executeAt(h: Fixture, model: any = CLAUDE, id = "msg_execute", ca
         .then(String, (error) => assert.fail(`execute-management threw: ${error}`))
 }
 
-describe("CP-ctx-094 C-2 — a stored figure composed while a queue is staged says the queue is not applied in it", () => {
+describe("CP-ctx-094 C-2 — a stored figure composed while a queue is staged says it was taken before the queue applies", () => {
     it("POSITIVE (3117's shape): the figure stored at the executing request is labelled; it is first read after the application, above the next request; the next stored figure is plain", async () => {
         const h = await stagedTurn("refuse")
         try {
@@ -122,19 +116,60 @@ describe("CP-ctx-094 C-2 — a stored figure composed while a queue is staged sa
     it("UNIT: only the label changes, threshold text included; anything that is not a status is left as it is", () => {
         const plain = "ICM · [context: ~42.4K/958.0K tokens (~4%) | ~915.6K before model input limit, ICM-derived estimate]"
         assert.equal(labelStagedQueueStatus(plain),
-            "ICM · [context, staged queue not applied: ~42.4K/958.0K tokens (~4%) | ~915.6K before model input limit, ICM-derived estimate]")
+            "ICM · [context before staged queue applies: ~42.4K/958.0K tokens (~4%) | ~915.6K before model input limit, ICM-derived estimate]")
         const advisory = "ICM · [context: ~800K/1.0M tokens (~80%) — context approaching the advisory threshold. Consider whether your current context allocation serves your goals.]"
         assert.equal(labelStagedQueueStatus(advisory), STAGED_QUEUE_STATUS_LABEL + advisory.slice(CONTEXT_STATUS_LABEL.length))
         for (const other of ["ICM · MANAGEMENT PHASE · cycle 1", "<system-reminder>\nICM · [context: x]\n</system-reminder>", ""])
             assert.equal(labelStagedQueueStatus(other), other)
+        assert.equal(labelStagedQueueStatusLines(`\nICM · MANAGEMENT PHASE · cycle 1\n${plain}\n<context-topology>`),
+            `\nICM · MANAGEMENT PHASE · cycle 1\n${labelStagedQueueStatus(plain)}\n<context-topology>`, "a composed notice: its status line only")
+    })
+
+    it("r3 S1 CARRIER FLIP: a draft composed for request-only delivery that a retry stores is stored labelled; its own tail stays plain", async () => {
+        const h = await stagedTurn("allow")
+        try {
+            const first = await h.prepare("msg_execute", 0)
+            assert.equal(h.state().stagedOps.length, 1, "premise: a queue stands")
+            const firstTail = JSON.stringify(first.tail)
+            assert.ok(firstTail.includes(CONTEXT_STATUS_LABEL) && !firstTail.includes(STAGED_QUEUE_STATUS_LABEL), firstTail)
+            h.carrier("refuse")
+            await h.prepare("msg_execute", 1)
+            const stored = h.writes.find((w) => w.key === "prep:msg_execute")
+            assert.ok(stored, "the retry stores the row's draft")
+            assert.ok(stored!.text.includes(STAGED_QUEUE_STATUS_LABEL) && !stored!.text.includes(CONTEXT_STATUS_LABEL), stored!.text)
+        } finally { await h.close() }
+    })
+
+    it("EACH COMPOSITION DECIDES: the preparation's figure before an accepted queue-first floor is labelled; the floor's suffix, composed after it, is plain", async () => {
+        const h = await createA3Fixture({ carrier: "refuse", mode: "compact", model: GPT })
+        try {
+            h.window(140_000)
+            h.state().contextAwareness.activated = true
+            await h.prepare("msg_warm"); await h.complete("msg_warm", 40_100)
+            h.state().contextAwareness.managementPhaseActive = true
+            const staged = await h.stage(SUMMARY)
+            await h.complete("msg_stage", 40_400, [tool("call_stage", "staged", "compress", staged.args)])
+            h.append({ id: "msg_user2", type: "user", text: "continue please" })
+            h.window(43_000)
+            const first = await h.prepare("msg_floor", 0, { finish: false })
+            assert.equal(first.projection.overTrigger, true, "premise: over the trigger")
+            assert.ok(h.writes.find((w) => w.key === "prep:msg_floor")?.text.includes(STAGED_QUEUE_STATUS_LABEL))
+            assert.equal((await h.floor(first)).floor.accepted, "commit")
+            await h.prepare("msg_floor", 0)
+            assert.equal(h.state().stagedOps.length, 0, "the floor applied the queue first")
+            const suffix = h.writes.find((w) => w.key === "prep:msg_floor:floor")?.text
+            assert.ok(suffix && suffix.includes(CONTEXT_STATUS_LABEL) && !suffix.includes(STAGED_QUEUE_STATUS_LABEL), String(suffix))
+        } finally { await h.close() }
     })
 })
 
 // ================================================================
-// C-1 — the reading's own tool-call input is growth only as far as the output its base still holds cannot hold it
+// C-1 — the reading's own tool-call input is growth only as far as its output, on an undebited base, cannot hold it
 // ================================================================
 
 const WRITE = { filePath: "a.ts", content: BIG }
+/** A second varied text for a long compress summary (about 22K characters). */
+const NEW = Array.from({ length: 480 }, (_, i) => `new account item ${i} indicates datum ${i * 467 % 9689}`).join("\n")
 
 /** The reading row carries `content`; its reading reports `output` visible output tokens. */
 async function projectedAfter(content: any[], output: number, trailing?: any[]) {
@@ -152,12 +187,13 @@ async function projectedAfter(content: any[], output: number, trailing?: any[]) 
 }
 
 /**
- * B1 (r2 review): a removal debit can spend part of the reading's output when the removed content's local price
- * exceeds the provider's measured input. One GPT/compact scene, only the compressed row differs: a small earlier
- * row (the debit stays inside the input side) or a large one (19,041 against input 14,276, so it eats the output).
- * The reading row's 9,530-token write argument survives both applications.
+ * B1 (r2 and r3 reviews): after an application since the reading, the base is a net figure. One GPT/compact scene: a
+ * real compress removes a heavy earlier row (priced 19K) and inserts a short or a long summary; the reading row
+ * after it carries a 9.5K-token write argument, and its reading reports that argument as output, with an input side
+ * either below the removed row's price (the debit spends output) or above it. The argument and the shown summary both
+ * survive into the next request, which stands on the same reading. `inputLimit` narrows the window for the trigger arm.
  */
-async function debitScene(removeHeavy: boolean) {
+async function applicationScene(summary: string, inputFits: boolean, inputLimit?: number) {
     const h = await createA3Fixture({ carrier: "refuse", mode: "compact", model: GPT })
     try {
         h.window(140_000)
@@ -167,33 +203,39 @@ async function debitScene(removeHeavy: boolean) {
         await h.prepare("msg_warm"); await h.complete("msg_warm", 30_100)
         h.state().contextAwareness.managementPhaseActive = true
         await h.prepare("msg_refs")
-        const target = h.state().messageRefs.byRawId.get(removeHeavy ? "msg_heavy" : "msg_body")
+        const target = h.state().messageRefs.byRawId.get("msg_heavy")
         assert.ok(target)
-        const staged = await h.stage(SUMMARY, target)
+        const staged = await h.stage(summary, target)
         await h.complete("msg_stage", 30_400, [tool("call_stage", "staged", "compress", staged.args)])
         await h.prepare("msg_reading2")
         const counter = h.services.accounting.getFrame(h.sid)!.counter
         const args = counter.count(JSON.stringify(WRITE)), heavy = counter.count(BIG + "\n" + BIG)
-        // Planted usage: the input side is below the heavy row's local price; the output holds the argument.
         await h.complete("msg_reading2", undefined, [tool("call_write", "Wrote the file", "write", WRITE)],
-            { tokens: tokens(heavy - Math.floor(args / 2), args + 100) })
+            { tokens: tokens(inputFits ? heavy + 10_000 : heavy - Math.floor(args / 2), args + 100) })
         h.append({ id: "msg_user2", type: "user", text: "continue please" })
         await h.prepare("msg_execute")
         const result = await executeAt(h, GPT)
         assert.match(result, /^Executed: 1 op, /)
         const hold = h.state().contextAwareness.lastTokenCount!
-        // No usage for the execute response: the next request stands on the same reading and the accepted debit.
+        // No usage for the execute response: the next request stands on the same reading and the accepted edit.
         await h.complete("msg_execute", undefined, [tool("call_execute", result, "execute-management", {})], {})
+        if (inputLimit) h.window(inputLimit)
         const next = await h.prepare("msg_after")
-        assert.equal(JSON.stringify(next.request.messages).includes("line 799 records"), true, "the write argument is still sent")
         const frame = h.services.accounting.getFrame(h.sid)!
         assert.equal(frame.view.messages[frame.view.anchorIndex]?.info.id, "msg_reading2", "anchored on the same reading")
-        return { args, heavy, hold, figure: next.projection.figure, base: frame.projection!.components.baseTokens,
-            growth: frame.projection!.components.postReadingGrowth }
+        const shown = next.request.messages as any[]
+        assert.ok(!shown.some((m) => m.id === "msg_heavy"), "the heavy row is gone")
+        const summaryText = shown.flatMap((m) => m.content).find((p: any) => p.type === "text" && p.text.includes(summary.trim()))?.text
+        assert.ok(summaryText, "the accepted summary is sent")
+        const sent = shown.find((m) => m.id === "msg_reading2")?.content.find((p: any) => p.type === "tool-call" && p.id === "call_write")?.input
+        assert.deepEqual(sent, WRITE, "the write argument is still sent")
+        return { args, hold, figure: next.projection.figure, overTrigger: next.projection.overTrigger,
+            trigger: frame.projection!.triggerThreshold, growth: frame.projection!.components.postReadingGrowth,
+            retained: counter.countBatch([JSON.stringify(sent), summaryText]) }
     } finally { await h.close() }
 }
 
-describe("CP-ctx-094 C-1 — the projection charges the reading row's call input only where the output its base holds cannot hold it", () => {
+describe("CP-ctx-094 C-1 — the projection leaves the reading row's call input out only where an undebited reading's output holds it", () => {
     it("INVARIANT: the same request projects the same whether its reading reports the call as output or not", async () => {
         const write = [{ type: "text", text: "writing" }, tool("call_w", "Wrote file successfully.", "write", WRITE)]
         const probe = await projectedAfter(write, 1)
@@ -216,18 +258,55 @@ describe("CP-ctx-094 C-1 — the projection charges the reading row's call input
         assert.ok(later.growth > 5_000, `a later row's INPUT is growth (${later.growth})`)
     })
 
-    it("B1 DEBIT CONTRAST: where a debit has eaten into the output, the retained argument is charged back at the next projection and in the HOLD; where it has not, the ordinary correction stands", async () => {
-        const small = await debitScene(false)
-        const heavy = await debitScene(true)
-        assert.ok(small.growth < small.args / 2, `small debit: the argument stays out of growth (${small.growth} vs ${small.args})`)
-        assert.ok(heavy.base < heavy.args, `premise: the debited base (${heavy.base}) is below the argument (${heavy.args})`)
-        assert.ok(heavy.figure >= heavy.args, `heavy debit: the next projection (${heavy.figure}) is not below the retained argument (${heavy.args})`)
-        assert.ok(heavy.hold >= heavy.args, `heavy debit: the HOLD (${heavy.hold}) is not below the retained argument (${heavy.args})`)
-        assert.ok(heavy.growth >= heavy.args - heavy.base - 300,
-            `the argument the debited base cannot hold is charged back (${heavy.growth} vs ${heavy.args} - ${heavy.base})`)
+    it("B1 NET BASE: after an application since the reading the argument keeps its charge, short or long summary, input side spent or not; the projection and the HOLD cover the retained argument and summary", async () => {
+        const arms = [["short summary, debit past input", SUMMARY, false], ["long summary, debit past input", NEW, false],
+            ["long summary, input absorbs the debit", NEW, true]] as const
+        for (const [name, summary, inputFits] of arms) {
+            const scene = await applicationScene(summary, inputFits)
+            assert.ok(scene.growth >= scene.args - 300, `${name}: the argument stays growth (${scene.growth} vs ${scene.args})`)
+            assert.ok(scene.figure >= scene.retained - 300, `${name}: next projection ${scene.figure} vs retained argument + summary ${scene.retained}`)
+            assert.ok(scene.hold >= scene.retained - 300, `${name}: HOLD ${scene.hold} vs retained argument + summary ${scene.retained}`)
+        }
     })
 
-    it("UNIT: outputInBase is the output a debited base still holds; no output or no base holds none", () => {
+    it("B1 TRIGGER: with the window narrowed so the retained argument and summary cross the trigger, the next request is over it", async () => {
+        const scene = await applicationScene(NEW, false, 15_000)
+        assert.ok(scene.retained > scene.trigger, `premise: retained ${scene.retained} over trigger ${scene.trigger}`)
+        assert.equal(scene.overTrigger, true, `projected ${scene.figure} against trigger ${scene.trigger}`)
+    })
+
+    it("B1 FLOOR: an application's own valuation does not cover on the base it debits, so the floor withholds past a queue that alone leaves the request above its recovery target", async () => {
+        const h = await createA3Fixture({ carrier: "refuse", mode: "compact", model: GPT })
+        try {
+            h.window(140_000)
+            h.state().contextAwareness.activated = true
+            h.append({ id: "msg_heavy", type: "assistant", agent: "build", model: GPT, content: [{ type: "text", text: BIG + "\n" + BIG }],
+                finish: "stop", time: { created: at(h), completed: at(h) + 1 } })
+            await h.prepare("msg_warm"); await h.complete("msg_warm", 30_100)
+            h.state().contextAwareness.managementPhaseActive = true
+            await h.prepare("msg_refs")
+            const target = h.state().messageRefs.byRawId.get("msg_heavy")
+            assert.ok(target)
+            const staged = await h.stage(NEW, target)
+            await h.complete("msg_stage", 30_400, [tool("call_stage", "staged", "compress", staged.args)])
+            await h.prepare("msg_reading2")
+            const counter = h.services.accounting.getFrame(h.sid)!.counter
+            const args = counter.count(JSON.stringify(WRITE)), heavy = counter.count(BIG + "\n" + BIG)
+            await h.complete("msg_reading2", undefined, [tool("call_write", "Wrote the file", "write", WRITE)],
+                { tokens: tokens(heavy - Math.floor(args / 2), args + 100) })
+            h.append({ id: "msg_user2", type: "user", text: "continue please" })
+            // Recovery target 14,000: the queue alone leaves about 18.5K (the retained argument and summary are ~13.9K).
+            h.window(30_000)
+            const first = await h.prepare("msg_floor", 0, { finish: false })
+            assert.equal((await h.floor(first)).floor.accepted, "commit")
+            await h.prepare("msg_floor", 0)
+            assert.equal(h.state().stagedOps.length, 0, "the queue applied first")
+            assert.ok(h.state().overflowWithheldOutputs.size >= 1,
+                "valuing its own application without the reading row's coverage, the floor withholds beyond the queue")
+        } finally { await h.close() }
+    })
+
+    it("UNIT: outputInBase bounds the output by the base; no output or no base holds none", () => {
         assert.equal(outputInBase(9_630, 23_906), 9_630)
         assert.equal(outputInBase(9_630, 5_007), 5_007)
         assert.equal(outputInBase(9_630, -10), 0)
@@ -237,75 +316,47 @@ describe("CP-ctx-094 C-1 — the projection charges the reading row's call input
     })
 })
 
-describe("CP-ctx-094 C-1 — the growth walk (v1-shaped messages carry their own usage)", () => {
+describe("CP-ctx-094 C-1 — the growth walk takes coverage only from its caller (v1-shaped messages)", () => {
     const writeCall = (callID: string) => ({ id: `prt_${callID}`, type: "tool", tool: "write", callID,
         state: { status: "completed", input: WRITE, output: "Wrote file successfully." } })
     const assistantRow = (id: string, parts: any[], output?: number): any => ({ info: { id, sessionID: "ses_cp094", role: "assistant",
         time: { created: 2 }, ...(output === undefined ? {} : { tokens: { input: 39_000, output, cache: { read: 0, write: 0 } } }) }, parts })
     const userRow = (): any => ({ info: { id: "u1", sessionID: "ses_cp094", role: "user", agent: "build",
         model: { providerID: "anthropic", modelID: "claude-opus-5" }, time: { created: 1 } }, parts: [{ type: "text", id: "u1_p", text: "user" }] })
-    const growth = (rows: any[], base = 40_000) => {
+    /** `bound` is the caller's coverage (`appliedCalls.anchorOutputInBase`); the row's own usage is 20,000 output. */
+    const growth = (rows: any[], bound?: number) => {
         const c: any = deepCloneConfig(defaultConfig)
         c.compactionAuto = false
         const s: any = createTestSessionState()
         s.agentName = "test-agent"; s.contextAwareness.activated = true
         s.modelContextLimit = s.modelInputLimit = s.contextAwareness.usableCapacity = 1_000_000
-        s.contextAwareness.lastTokenCount = base; s.contextAwareness.lastUsagePct = 4
-        const projection = projectOverflow(s, c, [userRow(), ...rows], new Set())
+        s.contextAwareness.lastTokenCount = 40_000; s.contextAwareness.lastUsagePct = 4
+        const projection = projectOverflow(s, c, [userRow(), ...rows], new Set(), undefined,
+            bound === undefined ? {} : { anchorOutputInBase: bound })
         assert.ok(projection, "a projection")
         return projection!.components.postReadingGrowth
     }
     const step = { type: "step-start", id: "a1_s" }
+    const anchor = (parts: any[]) => [assistantRow("a1", parts, 20_000)]
 
-    it("covered vs input-only vs partly metered vs no step evidence vs a later row", () => {
-        const covered = growth([assistantRow("a1", [step, writeCall("w1")], 20_000)])
-        const inputOnly = growth([assistantRow("a1", [step, writeCall("w1")], 0)])
-        const partial = growth([assistantRow("a1", [step, writeCall("w1")], 4_000)])
-        const noEvidence = growth([assistantRow("a1", [writeCall("w1")], 20_000)])
-        const after = growth([assistantRow("a1", [step, { type: "text", id: "a1_t", text: "noted" }], 20_000), assistantRow("a2", [writeCall("w2")])])
+    it("covered vs no bound vs zero vs partial vs no step evidence vs a later row", () => {
+        const covered = growth(anchor([step, writeCall("w1")]), 20_000)
+        const unbound = growth(anchor([step, writeCall("w1")]))
+        const zero = growth(anchor([step, writeCall("w1")]), 0)
+        const partial = growth(anchor([step, writeCall("w1")]), 4_000)
+        const noEvidence = growth(anchor([writeCall("w1")]), 20_000)
+        const after = growth([assistantRow("a1", [step, { type: "text", id: "a1_t", text: "noted" }], 20_000), assistantRow("a2", [writeCall("w2")])], 20_000)
         assert.ok(covered < 500, `covered (${covered})`)
-        assert.ok(inputOnly > 5_000, `input-only reading keeps the charge (${inputOnly})`)
-        assert.ok(Math.abs(partial - (inputOnly - 4_000)) <= 300, `partly metered charges back what the output cannot hold (${partial} vs ${inputOnly} - 4,000)`)
+        assert.ok(unbound > 5_000, `no bound from the caller: the row's own usage is not authority (${unbound})`)
+        assert.ok(Math.abs(zero - unbound) <= 1, `a zero bound declines (${zero} vs ${unbound})`)
+        assert.ok(Math.abs(partial - (unbound - 4_000)) <= 300, `a partial bound charges back what it cannot hold (${partial} vs ${unbound} - 4,000)`)
         assert.ok(noEvidence > 5_000, `no step evidence keeps the charge (${noEvidence})`)
         assert.ok(after > 5_000, `a later row's input is growth (${after})`)
-    })
-
-    it("a base debited below the row's output holds only that much of it (the fallback is capped by the reading base)", () => {
-        const full = growth([assistantRow("a1", [step, writeCall("w1")], 20_000)], 40_000)
-        const depleted = growth([assistantRow("a1", [step, writeCall("w1")], 20_000)], 3_000)
-        const inputOnly = growth([assistantRow("a1", [step, writeCall("w1")], 0)], 3_000)
-        assert.ok(full < 500, `an undebited base holds the whole output (${full})`)
-        assert.ok(Math.abs(depleted - (inputOnly - 3_000)) <= 300, `only 3,000 is held: ${depleted} vs ${inputOnly} - 3,000`)
     })
 })
 
-describe("CP-ctx-094 C-1 — estimatePostAnchorGrowth (the post-application HOLD's growth) applies the same rule", () => {
-    const baseline: PostManagementBaseline = { active: true, baselineCount: 100_000, baselineUsagePct: 50,
-        anchorMessageId: "msg_anchor", anchorCreatedAt: 1000, overflowReasoningCarry: 0 }
-    const callPart = (callID: string, input: object, output: string) =>
-        ({ type: "tool", callID, tool: "write", state: { status: "completed", input, output } })
-    const message = (id: string, created: number, parts: any[]) => ({ info: { id, role: "assistant", time: { created } }, parts })
-    // v2's counting view gives the reading row one leading step-start (canonical-counting.ts): one row is one step.
-    const step = { type: "step-start" }
-
-    it("covered vs input-only vs no step evidence vs result vs later row", () => {
-        const state: any = createTestSessionState()
-        state.agentName = "test-agent"
-        const grow = (messages: any[], output?: number) =>
-            estimatePostAnchorGrowth(state, messages, baseline, new Set<string>(), undefined, true, undefined, output)
-        const covered = grow([message("msg_anchor", 1000, [step, callPart("c1", { content: BIG }, "ok")])], 20_000)
-        const inputOnly = grow([message("msg_anchor", 1000, [step, callPart("c1", { content: BIG }, "ok")])], 0)
-        const noEvidence = grow([message("msg_anchor", 1000, [callPart("c4", { content: BIG }, "ok")])], 20_000)
-        const result = grow([message("msg_anchor", 1000, [step, callPart("c2", { path: "a" }, BIG)])], 20_000)
-        const after = grow([message("msg_anchor", 1000, [step]), message("msg_later", 2000, [callPart("c3", { content: BIG }, "ok")])], 20_000)
-        assert.ok(covered < 200, `covered (${covered})`)
-        assert.ok(inputOnly > 5_000, `input-only reading keeps the charge (${inputOnly})`)
-        assert.ok(noEvidence > 5_000, `no step evidence keeps the charge (${noEvidence})`)
-        assert.ok(result > 5_000, `the reading row's result is growth (${result})`)
-        assert.ok(after > 5_000, `a later row's input is growth (${after})`)
-    })
-
-    it("INVARIANT at the HOLD's production consumer: the same request holds the same after an application, reported or not", async () => {
+describe("CP-ctx-094 C-1 — the post-application HOLD is unchanged", () => {
+    it("the installation passes no coverage: reporting the call as output raises the HOLD by that output, never lowers it", async () => {
         const held = async (output: (args: number) => number) => {
             const h = await createA3Fixture({ carrier: "refuse" })
             try {
@@ -316,7 +367,6 @@ describe("CP-ctx-094 C-1 — estimatePostAnchorGrowth (the post-application HOLD
                 await h.complete("msg_stage", 40400, [tool("call_stage", "staged", "compress", staged.args)])
                 // The reading row the application's HOLD stands on carries the call: msg_w is the row before execute.
                 await h.prepare("msg_w")
-                // In the HOLD's own currency (the ordinary body counter), which this fixture's projection does not share.
                 const args = countBody(activeOrdinaryCounter(h.state()), [JSON.stringify(WRITE)])
                 await h.complete("msg_w", undefined, [{ type: "text", text: "writing" },
                     tool("call_w", "Wrote file successfully.", "write", WRITE)], { tokens: tokens(40_500, output(args)) })
@@ -326,32 +376,8 @@ describe("CP-ctx-094 C-1 — estimatePostAnchorGrowth (the post-application HOLD
             } finally { await h.close() }
         }
         const covered = await held((args) => args + 100), uncovered = await held(() => 0)
-        assert.ok(Math.abs(covered.hold - uncovered.hold) <= 300,
-            `HOLD with the call reported as output ${covered.hold} vs input-only ${uncovered.hold} (args ${covered.args})`)
-    })
-
-    it("the prepared guard (guardQueueApplication) caps coverage by the largest pre-reading debit it may take", async () => {
-        const guarded = async (input: number) => {
-            const f = productionFixture()
-            const anchor = f.raw.find((m) => m.info.id === "execute-author")!
-            anchor.parts = [{ id: "ea-start", type: "step-start" } as any, ...anchor.parts,
-                toolPart("w-arg", "write", "Wrote file successfully.", WRITE) as any]
-            ;(anchor.info as any).tokens = { input, output: 15_000, reasoning: 0, cache: { read: 0, write: 0 } }
-            f.raw.find((m) => m.info.id === "R1")!.parts = [rawText("r1-text", BIG + BIG) as any]
-            f.accept("execute-author")
-            await f.compress()
-            assert.equal(f.state.stagedOps.length, 1, "staged")
-            const omitted = deriveCurrentCompressionSnapshot(f.state, f.raw).view.omittedMessageIds
-            const prepared = prepareStagedQueue(f.state, f.raw, f.logger, measureMessageTokensFor(f.state, omitted))
-            const effects = guardQueueApplication(f.state, prepared, valueQueueApplication(prepared), f.raw)
-            const removed = effects.removalAccounting!.pre.removed
-            return { growth: effects.removalGuard!.postCount, debit: removed.ordinary + removed.framing + removed.reasoning,
-                args: countBody(activeOrdinaryCounter(f.state), [JSON.stringify(WRITE)]) }
-        }
-        const roomy = await guarded(60_000), depleted = await guarded(100)
-        assert.ok(depleted.debit > 100 + 15_000 - depleted.args, `premise: the debit (${depleted.debit}) eats into the output`)
-        assert.ok(roomy.growth < roomy.args / 2, `an input side that absorbs the debit leaves the argument out (${roomy.growth})`)
-        assert.ok(depleted.growth >= depleted.args - 300, `a debit past the input side charges the argument back (${depleted.growth} vs ${depleted.args})`)
+        assert.ok(covered.hold - uncovered.hold >= covered.args,
+            `HOLD with the call reported as output ${covered.hold} vs input-only ${uncovered.hold} (args ${covered.args}): the input is still charged`)
     })
 })
 

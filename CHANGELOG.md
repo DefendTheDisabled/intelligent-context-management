@@ -16,17 +16,17 @@ The system prompt, tool descriptions, schemas and configuration are unchanged.
 - **A status figure stored while a queue is staged says the queue is not applied in it.** Under stored notice
   delivery a status figure is first read at the next model call, so the figure an agent read after applying its
   queue was often the one computed before the application (in a 3.0.2 field check, 36 of 260 applications, a
-  median 169.9K too high). Such a figure now reads `ICM · [context, staged queue not applied: ~X/Y tokens …]`:
+  median 169.9K too high). Such a figure now reads `ICM · [context before staged queue applies: ~X/Y tokens …]`:
   only the label changes, and only when a staged queue still stands as the figure is stored. `icm-cmd
   context-status` and the next status line give the current figure. Request-only delivery, whose figure is
   composed for each request, keeps the plain label.
 - **The projection no longer counts the latest measured step's tool-call inputs twice.** The provider's reading
   counts the calls a step generated as visible output; ICM also counted their inputs as new content. Status
-  figures, the overflow trigger and capacity entry, and the post-application estimate were too high by those
-  inputs (a compress summary or a file write can be thousands of tokens) until the next reading. An input now
-  leaves the projection only as far as the reading's output can hold it, and only the output still held once
-  earlier removals are debited from the reading counts: a reading that reports no output, or too little, or whose
-  output a larger removal credit has spent, keeps the earlier charge. Results are still counted, and everything
+  figures, the overflow trigger and capacity entry were too high by those inputs (a compress summary or a file
+  write can be thousands of tokens) until the next reading. An input now leaves the projection only as far as the
+  reading's output can hold it, and only while the projection stands on that reading as measured: after an
+  application or removal since the reading, and in the post-application estimate, inputs keep their earlier
+  charge. A reading that reports no output, or too little, also keeps it. Results are still counted, and everything
   after the reading is unchanged.
 - **The overflow directive names the applied queue's figure** as `~X tokens net removed`, `~X tokens net added` or
   `no net change`, where it printed a bare `~X` (and `~-X` for a queue that added content). Where Core normalized

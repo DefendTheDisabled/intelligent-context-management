@@ -119,20 +119,25 @@ export const formatContextFigure = (state: SessionState, config: PluginConfig): 
  * a queue is staged at that preparation and the response it prepares runs execute-management, the agent first reads
  * that figure after its application, as though it described the context the application left; it describes the
  * request before it (3.0.2's field check: 36 of 260 comparable applications, median 169.9K high). The label states
- * the fact the agent lacks: the figure does not include the staged queue's effect. It is true whether or not that
- * queue is ever applied, so no later event can falsify a row already stored, and the current figure stays one
- * `icm-cmd context-status` or the next status line away. Only the label changes: the figure, its formatter, cadence
- * and carrier are unchanged. The test is the queue still standing when the notice is stored, after this
- * preparation's own phase close (which can discard it) and after a floor's queue-first application (which consumes
- * it; a queue the floor retained still stands). A request-only tail is composed for each request, so it is never
- * read after the application it predates, and keeps the plain label.
+ * the estimate's age, the fact the agent lacks: it was taken before the staged queue applies. That is true whether or
+ * not the queue is ever applied, so no later event can falsify a row already stored, and it does not read as the
+ * application having failed; the current figure stays one `icm-cmd context-status` or the next status line away.
+ * Only the label changes: the figure, its formatter, cadence and carrier are unchanged. The test is the queue still
+ * standing when this composition stores its notice, after its own phase close (which can discard the queue); each
+ * composition decides for itself (a floor's `:floor` suffix is composed after the floor's queue-first application,
+ * and a queue the floor retained still stands). A request-only tail is composed for each request and keeps the
+ * plain label; a draft composed for it that a retry stores is labelled where the request driver captures it
+ * (`labelStagedQueueStatusLines`).
  */
 export const CONTEXT_STATUS_LABEL = "ICM · [context: "
-export const STAGED_QUEUE_STATUS_LABEL = "ICM · [context, staged queue not applied: "
+export const STAGED_QUEUE_STATUS_LABEL = "ICM · [context before staged queue applies: "
 export const labelStagedQueueStatus = (status: string): string =>
     status.startsWith(CONTEXT_STATUS_LABEL)
         ? STAGED_QUEUE_STATUS_LABEL + status.slice(CONTEXT_STATUS_LABEL.length)
         : status
+/** The same label on every status line of a composed notice text (one line per notice part). */
+export const labelStagedQueueStatusLines = (text: string): string =>
+    text.split("\n").map(labelStagedQueueStatus).join("\n")
 
 // Build context status string. Uses displayPct (display ceiling: limit.input || contextLimit)
 // for model-facing text, but thresholdPct (usableCapacity) for threshold comparisons.
@@ -1882,8 +1887,10 @@ export const insertManagementContext = (
     // list of selected notice types: reset disclosure and accounting qualifiers added by other
     // streams flow through exactly the same U1/U2 order without special cases.
     if (storedDelivery) {
-        // CP-ctx-094 C-2: a figure stored while a staged queue still stands (after this preparation's own phase
-        // close, which can discard it) says it does not include that queue (`labelStagedQueueStatus`).
+        // CP-ctx-094 C-2: a figure stored while a staged queue still stands (after this composition's own phase
+        // close, which can discard it) says it does not include that queue (`labelStagedQueueStatus`). A draft
+        // composed for request-only delivery that a retry then stores is labelled where it is captured
+        // (`host/v2/request-driver.ts`).
         if (statusText && state.stagedOps.length > 0) {
             const labelled = labelStagedQueueStatus(statusText)
             for (const parts of [u1Parts, u2Parts]) {

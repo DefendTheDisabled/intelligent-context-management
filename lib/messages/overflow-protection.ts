@@ -284,9 +284,7 @@ export function presentedPartContribution(
     }
 }
 
-/** `part: "reading"` answers the base itself, before the independent charges below: the reading as debited, which
- * CP-ctx-094 C-1 caps the reading's own output by (a debit can have spent part of it). */
-function getProjectionBase(state: SessionState, appliedCallOffCharge = 0, part: "projection" | "reading" = "projection"): number | null {
+function getProjectionBase(state: SessionState, appliedCallOffCharge = 0): number | null {
     // CP-ctx-058 §5.2 — THE LEGACY TWIN IS GONE FROM THIS CALCULATION, and that retirement is the
     // whole point of the landing. This read used to be:
     //
@@ -388,7 +386,6 @@ function getProjectionBase(state: SessionState, appliedCallOffCharge = 0, part: 
     // and that refusal could never fire. The unbound path reads the scalar exactly as before.
     const base = transaction ? transaction.base : state.contextAwareness.lastTokenCount
     if (base === null) return null
-    if (part === "reading") return base
     // Independent charges, clamped separately, because they are produced by passes that
     // see different things. `growthCharge` is the survival pass's compression-undo term;
     // `suppressionCharge` is F-17's render-time term, which that pass structurally cannot see
@@ -628,16 +625,14 @@ export function extractOverflowPresentedToolContent(
     state: SessionState,
     part: CanonicalToolPart,
     active: ActiveOutput | undefined,
-    /** CP-ctx-094 C-1: `input: false` for the reading row's own call, as in `extractToolContent`. */
-    options: { input?: boolean } = {},
 ): string[] {
     if (part.state?.status !== "completed" || typeof part.callID !== "string") {
-        return extractToolContent(part, options)
+        return extractToolContent(part)
     }
     const output = resolveOverflowPresentedToolOutput(state, part.callID, active)
     return output === null
-        ? extractToolContent(part, options)
-        : extractToolContent({ ...part, state: { ...part.state, output } }, options)
+        ? extractToolContent(part)
+        : extractToolContent({ ...part, state: { ...part.state, output } })
 }
 
 /**
@@ -893,9 +888,9 @@ export function projectOverflow(
     compressionOmittedMessageIds: ReadonlySet<string>,
     counter?: OverflowTokenCounter,
     appliedCalls: { survivalSource?: RawMessageIndex; offCharge?: number; actualPresentation?: boolean; anchorIndex?: number; prefixTexts?: readonly string[]
-        /** CP-ctx-094 C-1: how much of the anchor reading's visible output the base still holds once its debits are
-         * taken (the reading's output, capped by the debited base); 0 declines the omission. The v2 kernel passes it
-         * explicitly. Absent, the anchor message's own `tokens.output`, capped by this projection's reading base. */
+        /** CP-ctx-094 C-1: how much of the anchor reading's visible output covers the reading step's own call inputs.
+         * Only a caller that can establish it passes it (the v2 kernel, for an undebited base); absent or 0, the
+         * inputs keep their earlier charge. Never inferred from a message's own usage. */
         anchorOutputInBase?: number } = {},
 ): OverflowProjection | null {
     observeAppliedCallFirstTransform(state, config)
@@ -928,7 +923,6 @@ export function projectOverflow(
         appliedCalls.anchorIndex,
         appliedCalls.prefixTexts,
         appliedCalls.anchorOutputInBase,
-        getProjectionBase(state, 0, "reading") ?? 0,
     )
     // CP-ctx-074 R-69: v2 prices labels and the allow tail already present in
     // the canonical request. Only their two v1 stand-ins disappear; framing,
@@ -1070,7 +1064,6 @@ function estimateCurrentProjection(
     anchorIndex?: number,
     prefixTexts: readonly string[] = [],
     anchorOutputInBase?: number,
-    readingBase = Infinity,
 ): ProjectionComponents {
     const anchorIdx = anchorIndex ?? resolveOverflowAnchorIndex(state, messages)
     const {
@@ -1085,7 +1078,6 @@ function estimateCurrentProjection(
         counter,
         prefixTexts,
         anchorOutputInBase,
-        readingBase,
     )
     const messageIdTags = estimateMessageIdTagBudget(
         state,
@@ -1132,10 +1124,8 @@ function estimatePostReadingGrowthForOverflow(
     // (no O value is written), so the map was always null and every covered-part arm below it was
     // never taken; they are removed, and every other line of the walk is unchanged.
     prefixTexts: readonly string[] = [],
-    /** CP-ctx-094 C-1: the anchor reading's visible output the base still holds (`projectOverflow`). Absent, the
-     * anchor message's own `tokens.output`, capped by `readingBase`. */
+    /** CP-ctx-094 C-1: the anchor reading's visible output that covers its step's call inputs (`projectOverflow`). */
     anchorOutputInBase?: number,
-    readingBase = Infinity,
 ): { tokens: number; imageMediaTokens: number; toolCount: number } {
     // R88's no-reading v2 caller supplies current system/tool-definition text.
     // It belongs to this SAME joined batch, not a separately priced marginal or
@@ -1156,7 +1146,7 @@ function estimatePostReadingGrowthForOverflow(
         const includeAllParts = anchorIdx === -1 || i > anchorIdx
         // CP-ctx-094 C-1: whether the reading's output covers its own step's call inputs (below).
         const coverage = includeAllParts ? null : anchorInputCoverage(msg, (texts) => tryCountBatch(counter, texts),
-            anchorOutputInBase ?? outputInBase((msg.info as any).tokens?.output, readingBase))
+            anchorOutputInBase)
         uncoveredAnchorInput += coverage?.uncovered ?? 0
         let countedThisMessage = false
         // CP-ctx-067 §B1: the reading anchor's R is already inside the base/carry.
@@ -1184,11 +1174,12 @@ function estimatePostReadingGrowthForOverflow(
             // Two conditions, each with its own evidence. The step evidence must place the part in the measured
             // step ("post"); v2's counting view gives every reading row that evidence (canonical-counting.ts: one
             // row is one step), and a message without it keeps its earlier charge, as L9-R1 below declines there.
-            // And the output the base still holds after its debits must be able to hold the inputs
-            // (`anchorInputCoverage`, `outputInBase`): the inputs are dropped from the batch and any part that output
-            // cannot hold is charged back, so an input-only or partly metered reading, or one a debit has eaten into,
-            // keeps its inputs charged. Earlier-step parts ("pre") stay skipped whole, inputs and results, as before.
-            // Non-anchor messages are unchanged.
+            // And the reading's output must be able to hold the inputs (`anchorInputCoverage`), on a base that is
+            // still that reading, undebited: only then does the caller pass the output (`anchorOutputInBase`). The
+            // inputs are dropped from the batch and any part the output cannot hold is charged back, so an input-only
+            // or partly metered reading keeps its inputs charged, and after a removal or application since the reading
+            // (a net base) every input keeps its earlier charge. Earlier-step parts ("pre") stay skipped whole, inputs
+            // and results, as before. Non-anchor messages are unchanged.
             const contribution = presentedPartContribution(p, { input: !(side === "post" && coverage?.covered) })
             if (!contribution) continue
             // CP-ctx-058 L9-R1 — AT THE ANCHOR MESSAGE, ONLY ITS FINAL STEP LIES OUTSIDE THE READING.
@@ -1259,11 +1250,11 @@ function estimatePostReadingGrowthForOverflow(
  * input is no evidence that it holds the calls. The output is the visible output in the reading's own count (Core's `tokens.output`), never reasoning,
  * which `readingCount` does not include. A count above the provider's makes `uncovered` larger, never smaller.
  *
- * `outputTokens` is the output the BASE still holds (`outputInBase`), not the raw reading's: a removal debit taken from
- * the base before this walk (a credit for removed earlier content, an accepted application's pre-reading delta) can
- * exceed the reading's input side when a local price exceeds the provider's measured input, and then it has spent
- * part of the output too. Debits are taken from the input side first; only the excess reaches the output, so what
- * the base still holds of it is `min(output, base)`. Raw output there would cover inputs a debit already removed.
+ * `outputTokens` is passed only where the base is the reading's own measurement, undebited (the v2 kernel). After a
+ * removal credit or an application's pre-reading delta, the base is a NET figure: a removal priced above the
+ * reading's measured input can spend output, while a newly added summary refills the total without refilling the
+ * output that held the retained call, so no amount of the original output can be established from the net base. The
+ * caller then passes nothing and the inputs keep their earlier charge.
  */
 export function anchorInputCoverage(
     msg: WithParts,
@@ -1283,8 +1274,8 @@ export function anchorInputCoverage(
     return { covered: true, uncovered: Math.max(0, countedInputs.value - room) }
 }
 
-/** CP-ctx-094 C-1: the reading's visible output that a base debited to `base` still holds (`anchorInputCoverage`).
- * No numeric output, or no numeric base, holds none. */
+/** CP-ctx-094 C-1: the reading's visible output that a base of `base` holds, at most (`anchorInputCoverage`). No
+ * numeric output, or no numeric base, holds none. A bound for an undebited base only; a net base proves nothing. */
 export function outputInBase(output: number | undefined, base: number | null | undefined): number {
     if (typeof output !== "number" || !(output > 0) || typeof base !== "number" || Number.isNaN(base)) return 0
     return Math.max(0, Math.min(output, base))

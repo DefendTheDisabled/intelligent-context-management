@@ -513,8 +513,8 @@ for (const reject of ["both", "commit"] as const) test(`post-floor ${reject === 
             await h.driver.hooks.prepared({ ...again.prepared, floor: { mode: "prepare", accepted: "commit" } })
             assert.equal(h.state.stagedOps[0], op, "a misleading prepared report is not proof")
         } else {
-            // CP-ctx-094 C-2: the fallback retained the queue, so the post-floor figure says it is not applied in it.
-            fullCarrier(suffix!.text, /ICM · \[context, staged queue not applied:/)
+            // CP-ctx-094 C-2: the fallback retained the queue, so the post-floor figure says it was taken before it applies.
+            fullCarrier(suffix!.text, /ICM · \[context before staged queue applies:/)
             assert.equal(h.services.floorFacts(SESSION)!.acceptedReceipts[0].tier0Applied, false)
             assert.doesNotMatch(suffix!.text, /Your queued management/)
         }

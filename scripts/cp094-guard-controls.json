@@ -29,29 +29,7 @@
     "tests": [
       "tests/host-v2-cp094-post-application-figures.test.ts"
     ],
-    "pattern": "^(INVARIANT: the same request projects|covered vs input-only vs partly metered)",
-    "expect": "killed"
-  },
-  {
-    "id": "CP094-C1-hold-charges-anchor-input",
-    "file": "lib/state/post-management-baseline.ts",
-    "from": "{ input: !(atAnchor && coverage?.covered && anchorPartSide(msg, part) === \"post\") },",
-    "to": "{},",
-    "tests": [
-      "tests/host-v2-cp094-post-application-figures.test.ts"
-    ],
-    "pattern": "^covered vs input-only vs no step evidence",
-    "expect": "killed"
-  },
-  {
-    "id": "CP094-C1-hold-drops-every-input",
-    "file": "lib/state/post-management-baseline.ts",
-    "from": "{ input: !(atAnchor && coverage?.covered && anchorPartSide(msg, part) === \"post\") },",
-    "to": "{ input: false },",
-    "tests": [
-      "tests/host-v2-cp094-post-application-figures.test.ts"
-    ],
-    "pattern": "^covered vs input-only vs no step evidence",
+    "pattern": "^(INVARIANT: the same request projects|covered vs no bound vs zero vs partial)",
     "expect": "killed"
   },
   {
@@ -110,17 +88,6 @@
     "expect": "killed"
   },
   {
-    "id": "CP094-C1-v2-projection-raw-output",
-    "file": "lib/host/v2/accounting.ts",
-    "from": "? outputInBase(reading.tokens.output, transaction.base - restoredInBase) : 0",
-    "to": "? reading.tokens.output : 0",
-    "tests": [
-      "tests/host-v2-cp094-post-application-figures.test.ts"
-    ],
-    "pattern": "^B1 DEBIT CONTRAST",
-    "expect": "killed"
-  },
-  {
     "id": "CP094-C1-v2-projection-without-output",
     "file": "lib/host/v2/accounting.ts",
     "from": "prep.fullViewRequired, view.anchorIndex, outputHeld)",
@@ -129,61 +96,6 @@
       "tests/host-v2-cp094-post-application-figures.test.ts"
     ],
     "pattern": "^INVARIANT: the same request projects",
-    "expect": "killed"
-  },
-  {
-    "id": "CP094-C1-v2-hold-raw-output",
-    "file": "lib/host/v2/accounting.ts",
-    "from": "after.anchorIndex, outputInBase(reading.tokens.output, base))",
-    "to": "after.anchorIndex, reading.tokens.output)",
-    "tests": [
-      "tests/host-v2-cp094-post-application-figures.test.ts"
-    ],
-    "pattern": "^B1 DEBIT CONTRAST",
-    "expect": "killed"
-  },
-  {
-    "id": "CP094-C1-v2-hold-without-output",
-    "file": "lib/host/v2/accounting.ts",
-    "from": "after.anchorIndex, outputInBase(reading.tokens.output, base))",
-    "to": "after.anchorIndex)",
-    "tests": [
-      "tests/host-v2-cp094-post-application-figures.test.ts"
-    ],
-    "pattern": "^B1 DEBIT CONTRAST",
-    "expect": "killed"
-  },
-  {
-    "id": "CP094-C1-helper-uncapped",
-    "file": "lib/messages/overflow-protection.ts",
-    "from": "return Math.max(0, Math.min(output, base))",
-    "to": "return output",
-    "tests": [
-      "tests/host-v2-cp094-post-application-figures.test.ts"
-    ],
-    "pattern": "^(B1 DEBIT CONTRAST|UNIT: outputInBase|a base debited below)",
-    "expect": "killed"
-  },
-  {
-    "id": "CP094-C1-walk-fallback-uncapped",
-    "file": "lib/messages/overflow-protection.ts",
-    "from": "anchorOutputInBase ?? outputInBase((msg.info as any).tokens?.output, readingBase))",
-    "to": "anchorOutputInBase ?? (msg.info as any).tokens?.output)",
-    "tests": [
-      "tests/host-v2-cp094-post-application-figures.test.ts"
-    ],
-    "pattern": "^a base debited below",
-    "expect": "killed"
-  },
-  {
-    "id": "CP094-C1-guard-ignores-debit",
-    "file": "lib/tools/guarded-queue-accounting.ts",
-    "from": "outputInBase(anchor.info.tokens.output, base - preDebit)",
-    "to": "outputInBase(anchor.info.tokens.output, base)",
-    "tests": [
-      "tests/host-v2-cp094-post-application-figures.test.ts"
-    ],
-    "pattern": "^the prepared guard",
     "expect": "killed"
   },
   {
@@ -228,6 +140,74 @@
       "tests/host-v2-cp094-post-application-figures.test.ts"
     ],
     "pattern": "^(POSITIVE \\(3117|UNIT: only the label changes)",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C1-v2-net-base-covered",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "const outputHeld = !change && !held && !heldBase && !sinceReading && typeof transaction?.base === \"number\"",
+    "to": "const outputHeld = typeof transaction?.base === \"number\"",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^B1 (NET BASE|TRIGGER)",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C1-v2-without-since-reading",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "const outputHeld = !change && !held && !heldBase && !sinceReading && typeof transaction?.base === \"number\"",
+    "to": "const outputHeld = !change && !held && !heldBase && typeof transaction?.base === \"number\"",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^B1 (NET BASE|TRIGGER)",
+    "expect": "survived",
+    "note": "Independent sufficient condition: on the exercised paths a commit since the reading always comes with a held count, so the others still decline."
+  },
+  {
+    "id": "CP094-C1-v2-without-held",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "const outputHeld = !change && !held && !heldBase && !sinceReading && typeof transaction?.base === \"number\"",
+    "to": "const outputHeld = !change && !sinceReading && typeof transaction?.base === \"number\"",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^B1 (NET BASE|TRIGGER)",
+    "expect": "survived",
+    "note": "Independent sufficient condition: on the exercised paths a held count always comes with a commit since the reading."
+  },
+  {
+    "id": "CP094-C1-v2-without-change",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "const outputHeld = !change && !held && !heldBase && !sinceReading && typeof transaction?.base === \"number\"",
+    "to": "const outputHeld = !held && !heldBase && !sinceReading && typeof transaction?.base === \"number\"",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^B1 FLOOR",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-flip-stored-plain",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "text: queueStood ? labelStagedQueueStatusLines(tailText.join(\"\\n\")) : tailText.join(\"\\n\"),",
+    "to": "text: tailText.join(\"\\n\"),",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^r3 S1 CARRIER FLIP",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-lines-whole-text",
+    "file": "lib/messages/inject.ts",
+    "from": "text.split(\"\\n\").map(labelStagedQueueStatus).join(\"\\n\")",
+    "to": "labelStagedQueueStatus(text)",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^(UNIT: only the label changes|r3 S1 CARRIER FLIP)",
     "expect": "killed"
   }
 ]

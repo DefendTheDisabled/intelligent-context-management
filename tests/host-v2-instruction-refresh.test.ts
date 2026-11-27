@@ -281,9 +281,7 @@ describe("CP-ctx-080 I13: the request after a refresh is priced as assembled, in
             const frame = h.services.accounting.getFrame(h.sid)!
             assert.equal(h.logs.filter((log) => /record read refused|capture failed/.test(log.message)).length, 0, "management stayed available")
             return { figure: next.projection.figure, counter: frame.counter.kind, base: frame.projection!.components.baseTokens,
-                // CP-ctx-094 C-1: the execute call's input is inside the execute row's own reading (10,300); only its
-                // result is growth, so the twins' growth differs by their results alone.
-                texts: [result], selected }
+                texts: [result, JSON.stringify(args)], selected }
         } finally { await h.close() }
     }
 

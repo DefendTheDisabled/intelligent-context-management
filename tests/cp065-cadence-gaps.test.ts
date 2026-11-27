@@ -494,9 +494,9 @@ describe("CP065 §12.1 ICM cadence gaps", () => {
             )
             assert.equal(publication.notices.length, crossing ? 1 : 0)
             const text = publication.notices.map((n) => n.text).join("\n")
-            // CP-ctx-094 C-2: the prune staged above still stands, so the figure says it is not applied in it.
+            // CP-ctx-094 C-2: the prune staged above still stands, so the figure says it was taken before it applies.
             assert.equal(
-                (text.match(/\[context, staged queue not applied:/g) ?? []).length,
+                (text.match(/\[context before staged queue applies:/g) ?? []).length,
                 crossing ? 1 : 0,
                 "only the threshold event earns a figure",
             )
