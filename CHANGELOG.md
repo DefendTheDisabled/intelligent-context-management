@@ -28,10 +28,13 @@ The system prompt, tool descriptions, schemas and configuration are unchanged.
   application or removal since the reading, and in the post-application estimate, inputs keep their earlier
   charge. A reading that reports no output, or too little, also keeps it. Results are still counted, and everything
   after the reading is unchanged.
-- **The overflow directive names the applied queue's figure** as `~X tokens net removed`, `~X tokens net added` or
-  `no net change`, where it printed a bare `~X` (and `~-X` for a queue that added content). Where Core normalized
-  the floor's commit, the figure is what the accepted queue changed, whose sign can differ from the proposal's;
-  where that is unknown, no figure is stated.
+- **The overflow directive says what the applied queue recovered**: `~X tokens recovered`, or `no capacity
+  recovered` when the queue grew the context or left it unchanged, where it printed a bare `~X` (and `~-X` for a
+  queue that added content). The figure is the capacity ICM credits, the relief the floor measured to size its
+  withholding, not the raw content change: on Anthropic-family and unknown routes removed reasoning earns no
+  credit (CP-ctx-084), so a queue whose only net removal was reasoning recovered none. Where Core normalized the
+  floor's commit, the figure is what the accepted queue recovered, whose sign can differ from the proposal's; where
+  that is unknown, no figure is stated.
 
 ## [3.1.0-trial.3] - trial build, not released
 

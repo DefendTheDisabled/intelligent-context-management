@@ -1195,7 +1195,9 @@ export interface SessionState {
      *  survives applyOverflowProtection so inject can render the queue-applied directive variant. */
     overflowQueueAppliedThisStep?: {
         opCount: number
-        /** The queue's net content change (before minus after); `null` when the accepted amount is unknown (CP-ctx-094 C-4). */
+        /** The capacity the applied queue recovered, as ICM credits it (positive = recovered; zero or negative = none,
+         *  the queue grew the context or left it unchanged); `null` when unknown (CP-ctx-094 C-4). Not the raw content
+         *  change: removed reasoning earns no credit on Anthropic-family and unknown routes (CP-ctx-084). */
         totalDelta: number | null
         guardedRemoval?: boolean
         /**

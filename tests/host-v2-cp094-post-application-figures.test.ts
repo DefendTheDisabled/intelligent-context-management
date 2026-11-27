@@ -19,6 +19,7 @@ import { createTestSessionState } from "./ordinary-epoch-fixture.js"
 import { buildOverflowDirectiveText, outputInBase, projectOverflow } from "../lib/messages/overflow-protection.js"
 import { CONTEXT_STATUS_LABEL, STAGED_QUEUE_STATUS_LABEL, formatContextFigure, labelStagedQueueStatus, labelStagedQueueStatusLines } from "../lib/messages/inject.js"
 import { createExecuteTool } from "../lib/tools/execute.js"
+import { acceptedQueueRecovered } from "../lib/host/v2/floor.js"
 import { defaultConfig, deepCloneConfig, resolveEnrolledContextAwarenessPolicy } from "../lib/config.js"
 import { withLegacyProtection } from "./legacy-protection-fixture.js"
 import { activeOrdinaryCounter, countBody } from "../lib/state/ordinary-accounting.js"
@@ -549,18 +550,33 @@ function directiveState(totalDelta: number | null) {
     return { state, config }
 }
 
-describe("CP-ctx-094 C-4 (CP-ctx-085 D-11) — the applied queue's figure is a named net change", () => {
+describe("CP-ctx-094 C-4 (CP-ctx-085 D-11) - the applied queue's figure is the capacity it recovered", () => {
     for (const delivery of ["allow", "refuse"] as const) {
-        it(`${delivery}: removed, added, unchanged and unknown each render their phrase; no bare or negative count`, () => {
-            const cases: [number | null, string][] = [[12_000, "(2 operations, ~12K tokens net removed) was applied first"],
-                [-5_000, "(2 operations, ~5K tokens net added) was applied first"], [0, "(2 operations, no net change) was applied first"],
+        it(`${delivery}: recovered, none (growth or unchanged) and unknown each render their phrase; no bare or negative count`, () => {
+            const cases: [number | null, string][] = [[12_000, "(2 operations, ~12K tokens recovered) was applied first"],
+                [-5_000, "(2 operations, no capacity recovered) was applied first"], [0, "(2 operations, no capacity recovered) was applied first"],
                 [null, "(2 operations) was applied first"]]
             for (const [delta, phrase] of cases) {
                 const { state, config } = directiveState(delta)
                 const text = buildOverflowDirectiveText(state, config, delivery)
                 assert.ok(text.includes(phrase), `${delta}: ${text}`)
                 assert.ok(!/~-/.test(text), "no negative count")
+                assert.ok(!/\bnet (removed|added|change)\b/.test(text), "no net phrase")
+                if (delta !== null && delta <= 0) assert.ok(!/~\S+ tokens recovered/.test(text), "growth or no change states no count")
             }
         })
     }
+    it("a normalized commit's accepted figure: raw change at or below zero on every route; positive only where reasoning is credited", () => {
+        const delta = (total: number) => ({ management: { total, epoch: null } }) as any
+        // Credit can only omit removed reasoning, so a raw change of zero or less is credited at zero or less anywhere.
+        assert.equal(acceptedQueueRecovered(delta(-30), true), -30)
+        assert.equal(acceptedQueueRecovered(delta(0), true), 0)
+        assert.equal(acceptedQueueRecovered(delta(-30), false), -30)
+        // A route that credits reasoning: the raw change is the credited one.
+        assert.equal(acceptedQueueRecovered(delta(500), false), 500)
+        // A route that omits reasoning credit: a positive raw change may hold uncredited reasoning, so it is unknown.
+        assert.equal(acceptedQueueRecovered(delta(500), true), null)
+        assert.equal(acceptedQueueRecovered(null, false), null)
+        assert.equal(acceptedQueueRecovered(delta(Number.NaN), false), null)
+    })
 })

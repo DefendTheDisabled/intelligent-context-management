@@ -44,50 +44,6 @@
     "expect": "killed"
   },
   {
-    "id": "CP094-C4-zero-reads-removed",
-    "file": "lib/messages/overflow-protection.ts",
-    "from": ": queueApplied.totalDelta > 0 ?",
-    "to": ": queueApplied.totalDelta >= 0 ?",
-    "tests": [
-      "tests/host-v2-cp094-post-application-figures.test.ts"
-    ],
-    "pattern": "^(allow|refuse): removed, added",
-    "expect": "killed"
-  },
-  {
-    "id": "CP094-C4-negative-count",
-    "file": "lib/messages/overflow-protection.ts",
-    "from": "~${formatTokenCount(-queueApplied.totalDelta)} tokens net added",
-    "to": "~${formatTokenCount(queueApplied.totalDelta)} tokens net added",
-    "tests": [
-      "tests/host-v2-cp094-post-application-figures.test.ts"
-    ],
-    "pattern": "^(allow|refuse): removed, added",
-    "expect": "killed"
-  },
-  {
-    "id": "CP094-C4-unknown-as-zero",
-    "file": "lib/messages/overflow-protection.ts",
-    "from": ": queueApplied.totalDelta === null ? queueOps",
-    "to": ": false ? queueOps",
-    "tests": [
-      "tests/host-v2-cp094-post-application-figures.test.ts"
-    ],
-    "pattern": "^(allow|refuse): removed, added",
-    "expect": "killed"
-  },
-  {
-    "id": "CP094-C4-normalized-reports-proposal",
-    "file": "lib/host/v2/floor.ts",
-    "from": "...(actual ? { totalDelta: acceptedQueueTotal(decodeAccountingDelta(actual.delta)) } : {}) }",
-    "to": "}",
-    "tests": [
-      "tests/host-v2-floor.test.ts"
-    ],
-    "pattern": "^CP-ctx-094 C-4",
-    "expect": "killed"
-  },
-  {
     "id": "CP094-C1-v2-projection-without-output",
     "file": "lib/host/v2/accounting.ts",
     "from": "prep.fullViewRequired, view.anchorIndex, outputHeld)",
@@ -239,6 +195,72 @@
       "tests/host-v2-cp094-post-application-figures.test.ts"
     ],
     "pattern": "^(UNIT: only the label changes|r3 S1 CARRIER FLIP)",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C4-zero-reads-recovered",
+    "file": "lib/messages/overflow-protection.ts",
+    "from": ": queueApplied.totalDelta > 0 ?",
+    "to": ": queueApplied.totalDelta >= 0 ?",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^(allow|refuse): recovered, none",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C4-growth-as-count",
+    "file": "lib/messages/overflow-protection.ts",
+    "from": ": queueApplied.totalDelta > 0 ?",
+    "to": ": queueApplied.totalDelta !== 0 ?",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^(allow|refuse): recovered, none",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C4-unknown-as-zero",
+    "file": "lib/messages/overflow-protection.ts",
+    "from": ": queueApplied.totalDelta === null ? queueOps",
+    "to": ": false ? queueOps",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^(allow|refuse): recovered, none",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C4-floor-reports-raw",
+    "file": "lib/host/v2/floor.ts",
+    "from": "queueApplied: { opCount: appliedCount!, totalDelta: measured,",
+    "to": "queueApplied: { opCount: appliedCount!, totalDelta: valued!.effects.totalDelta,",
+    "tests": [
+      "tests/host-v2-reasoning-credit.test.ts"
+    ],
+    "pattern": "^CP-ctx-094 C-4 Anthropic",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C4-normalized-reports-proposal",
+    "file": "lib/host/v2/floor.ts",
+    "from": "...(actual ? { totalDelta: acceptedQueueRecovered(decodeAccountingDelta(actual.delta), batch.omitsReasoningCredit !== false) } : {}) }",
+    "to": "}",
+    "tests": [
+      "tests/host-v2-floor.test.ts"
+    ],
+    "pattern": "^CP-ctx-094 C-4",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C4-normalized-positive-on-policy-route",
+    "file": "lib/host/v2/floor.ts",
+    "from": "return total <= 0 || !omitsReasoningCredit ? total : null",
+    "to": "return total",
+    "tests": [
+      "tests/host-v2-cp094-post-application-figures.test.ts"
+    ],
+    "pattern": "^a normalized commit's accepted figure",
     "expect": "killed"
   }
 ]

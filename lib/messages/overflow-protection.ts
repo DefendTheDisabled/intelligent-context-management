@@ -740,16 +740,16 @@ export function buildOverflowDirectiveText(
     const remainderThen = stagedRemainder
         ? `leaving ${stagedRemainder} operation${stagedRemainder === 1 ? "" : "s"} staged.`
         : "leaving nothing staged."
-    // CP-ctx-094 C-4 (CP-ctx-085 D-11): the applied queue's figure is its estimated NET content change, signed, with
-    // its unit, and named as such, as the operator's execute receipt names it (CP-ctx-085 C-5). It is not freed input
-    // or headroom; the projected margin below states that. A bare `~X` read as relief and showed a net addition as a
-    // negative count. Where the accepted amount is unknown (`null`), no figure is stated.
+    // CP-ctx-094 C-4 (CP-ctx-085 D-11): the applied queue's figure is the capacity it recovered, in the directive's own
+    // term (`recover capacity`), as ICM credits it (`overflowQueueAppliedThisStep.totalDelta`). A queue that recovered
+    // none - its replacements were as long as or longer than what they replaced, or the removed content earns no credit
+    // on this route - says so in words rather than as a count. A bare `~X` read as relief and showed growth as a
+    // negative count. Where the amount is unknown (`null`), no figure is stated.
     const queueOps = queueApplied ? `${queueApplied.opCount} operation${queueApplied.opCount === 1 ? "" : "s"}` : ""
     const queueChange = !queueApplied ? ""
         : queueApplied.totalDelta === null ? queueOps
-        : queueApplied.totalDelta > 0 ? `${queueOps}, ~${formatTokenCount(queueApplied.totalDelta)} tokens net removed`
-        : queueApplied.totalDelta < 0 ? `${queueOps}, ~${formatTokenCount(-queueApplied.totalDelta)} tokens net added`
-        : `${queueOps}, no net change`
+        : queueApplied.totalDelta > 0 ? `${queueOps}, ~${formatTokenCount(queueApplied.totalDelta)} tokens recovered`
+        : `${queueOps}, no capacity recovered`
     const queueAppliedLine = queueApplied
         ? stored
             ? `Your queued management (${queueChange}) was applied first, ${remainderThen}${queueApplied.completedReset ? " The staged reset queue applied and reset elevation closed before re-projection; overflow recovery continued from the transformed view." : ""}${queueApplied.guardedRemoval ? `\n\n${REMOVAL_GUARD_QUALIFIER}` : ""}`

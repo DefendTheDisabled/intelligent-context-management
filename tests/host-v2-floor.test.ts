@@ -2085,18 +2085,19 @@ test("R81 actual management-only correction retains older WH and disables only t
     assert.deepEqual((await t.core.domain.view(SESSION, { presented: false, bodies: true, boundary: "latest" })).records, before)
 })
 
-test("CP-ctx-094 C-4: a normalized floor commit reports the ACCEPTED queue's net change, whose sign can differ from the proposal's", async () => {
+test("CP-ctx-094 C-4: a normalized floor commit reports what the ACCEPTED queue recovered, whose sign can differ from the proposal's", async () => {
     const { t, floor, counter, offered, accepted, storedView } = await normalizedAcceptedFixture(true)
     const proposed = decodeAccountingDelta(offered.commit!.delta, counter.profileId)!
     assert.ok(proposed.management!.total > 0, "premise: the proposal removed content")
     await floor.preRender({ ...t.f(), revision: storedView.revision })
     const receipt = floor.facts(SESSION)?.acceptedReceipts.find((entry) => entry.revision === accepted.revision)
     assert.ok(receipt?.queueApplied, "the accepted floor commit applied the queue")
-    // The accepted correction's management-only total (R81 above: -30), not the proposal's, nor the mixed batch's.
+    // The accepted correction's management-only change (R81 above: -30), not the proposal's, nor the mixed batch's,
+    // which counts withholding. A change of zero or less is a credited change of zero or less on every route.
     assert.equal(receipt!.queueApplied!.totalDelta, -30)
     const text = buildOverflowDirectiveText(t.slot.policy!, t.c, "refuse")
-    assert.match(text, /\(1 operation, ~30 tokens net added\) was applied first/)
-    assert.doesNotMatch(text, /net removed/)
+    assert.match(text, /\(1 operation, no capacity recovered\) was applied first/)
+    assert.doesNotMatch(text, /tokens recovered/)
 })
 
 test("R81 cold BEFORE Y must lower unsupported credited removal before publication", async () => {
