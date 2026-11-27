@@ -189,6 +189,13 @@ export function ownApplicationDecline(
         const by = created.get(edge.by)
         if (!by || !unreadShape(by.kind, by.meta) || edge.ids.some((older) => !unreadKind(byID.get(older)))) return "supersession"
     }
+    // Raw dependence (review r3 #1): a region record's decode re-classifies the transcript's async callbacks
+    // (records/read.ts readRecordHistory), so a callback arriving at the same context revision can change or refuse it
+    // with no record written. Decline when any record the selection reads, in the read or in the batch, is one.
+    const region = (meta: unknown) => !!(meta as { region?: unknown } | undefined)?.region
+    if (transition.view.records.some((entry) => !unreadKind(entry) && region(entry.meta ?? (entry.record as { meta?: unknown } | undefined)?.meta)) ||
+        transition.records.some((record) => !unreadShape(record.kind, record.meta) && region(record.meta)))
+        return "region records"
     // Shared rows: the decoder relates records through the rows they land on (an omission of a row an older compression
     // selected changes that compression's readback, records/read.ts R81b). A new record the selection reads must land
     // on no row any existing record it reads lands on, retired ones included (the history decode certifies those too).
@@ -504,17 +511,19 @@ export function createIcmV2RestoreSelection(options: Options) {
                 }
                 next.operation?.finish()
                 if (!enabled) return
-                // CP-ctx-096: whether this preparation is the first use of a proof an own application advanced.
+                // CP-ctx-096: whether this selection runs under a proof an own application advanced. The debug line below
+                // counts selections completed and published under that mark (records-current, or full when the proof
+                // missed); it is not a count of selections a consumer took.
                 const marked = !!(slot && warm.get(slot)?.application)
                 const quick = await quiet(facts, slot)
                 if (quick !== undefined && quick !== RECORDS_CURRENT) testObserver?.path?.(facts.sessionID, facts, "quiet")
                 const trace: { path?: "records-current" | "full" } = {}
                 const value = quick !== undefined && quick !== RECORDS_CURRENT ? quick
                     : await derive(options, facts, slot, current, prepared, quick === RECORDS_CURRENT && !needsRecordCheck, true, trace)
-                if (marked) options.logger.forSession(facts.sessionID).debug("ICM restore selection first use after ICM's own application",
-                    { path: quick !== undefined && quick !== RECORDS_CURRENT ? "quiet" : trace.path ?? "none", revision: facts.revision })
                 current()
                 next.value = value
+                if (marked) options.logger.forSession(facts.sessionID).debug("ICM restore selection completed under an application mark",
+                    { path: quick !== undefined && quick !== RECORDS_CURRENT ? "quiet" : trace.path ?? "none", revision: facts.revision })
                 } finally { next.operation?.finish() }
             })()
             return next.job

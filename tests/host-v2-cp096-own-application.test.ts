@@ -52,15 +52,21 @@ async function observeSelection(h: Fixture, run: () => Promise<unknown>) {
     try { await run() } finally { h.services.prepareRestoreSelection = original; setRestoreSelectionObserverForTests(undefined) }
     return { paths, selected, history }
 }
-/** ICM's generated record IDs (`icm_<uuid>_<n>` for management records, `icm_applied_<uuid>` for applied-call records,
- * and the carrier message IDs Core derives from them, `ctx_icm_<uuid>_<n>`) embed a per-run UUID. Only those generated
- * UUIDs are relabelled, by first appearance in one mapping per run, so a generated ID that changes identity within a
- * run still differs; every other byte, including a UUID that is literal content, compares exactly. */
-const canonical = (text: string, seen = new Map<string, string>()) =>
-    text.replace(/(?<=icm_|icm_applied_)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?=_\d|")/g, (uuid) => {
+const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g
+/** The UUIDs a run minted: those inside its records' own `id` fields, a typed identity position (ICM mints
+ * `icm_<uuid>_<n>`, `icm_applied_<uuid>` and the like with `randomUUID`, which a fixture cannot make deterministic). */
+const minted = (records: readonly { id: string }[]) => new Set(records.flatMap((record) => record.id.match(UUID) ?? []))
+/** Review r3 #2: relabel only UUIDs this run minted, by first appearance in one mapping per run, wherever they appear (a
+ * record's ID, a carrier message ID Core derives from it, or content quoting one). A minted ID that changes identity
+ * within a run still differs; every other byte compares exactly, including text shaped like a generated ID whose UUID
+ * this run did not mint. */
+const canonical = (text: string, ids: ReadonlySet<string>, seen = new Map<string, string>()) =>
+    text.replace(UUID, (uuid) => {
+        if (!ids.has(uuid)) return uuid
         if (!seen.has(uuid)) seen.set(uuid, `uuid${seen.size}`)
         return seen.get(uuid)!
     })
+const runIds = async (h: Fixture) => minted((await h.context.view(h.sid, { presented: false })).records)
 /** The first difference between two serialized requests, with a short window, so a failure stays readable. */
 const firstDifference = (a: string, b: string) => {
     let at = 0
@@ -145,8 +151,8 @@ test("CP-096: execute's installation keeps the records proved; the next preparat
 
 test("CP-096 calibration: without the advance the same preparation derives in full, takes the same selection and sends the same bytes", async () => {
     const on = await applied()
-    let onRequest: string, onTaken: Taken[]
-    try { onRequest = JSON.stringify(on.step.request); onTaken = on.seen.selected } finally { await on.h.close() }
+    let onRequest: string, onTaken: Taken[], onIds: Set<string>
+    try { onRequest = JSON.stringify(on.step.request); onTaken = on.seen.selected; onIds = await runIds(on.h) } finally { await on.h.close() }
     setOwnApplicationAdvanceForTests(false)
     let off: Awaited<ReturnType<typeof applied>>
     try { off = await applied() } finally { setOwnApplicationAdvanceForTests(true) }
@@ -156,7 +162,9 @@ test("CP-096 calibration: without the advance the same preparation derives in fu
         assert.ok(off.seen.history > 0)
         assert.ok(onTaken.length > 0, "the post-execute preparation's consumer took a selection")
         assert.deepEqual(onTaken, off.seen.selected, "the selection the consumer took, with and without the advance")
-        assert.equal(firstDifference(canonical(JSON.stringify(off.step.request)), canonical(onRequest)), undefined, "byte-identical prepared request (per-run carrier UUIDs relabelled)")
+        assert.ok(onIds.size > 0, "calibration: the run minted record IDs")
+        assert.equal(firstDifference(canonical(JSON.stringify(off.step.request), await runIds(off.h)), canonical(onRequest, onIds)), undefined,
+            "byte-identical prepared request (only each run's minted UUIDs relabelled)")
     } finally { await off.h.close() }
 })
 
@@ -420,7 +428,7 @@ async function scripted() {
     const uuids = new Map<string, string>()
     const measure = async (k: string) => {
         const seen = await observeSelection(h, async () => { last = await h.prepare(k) })
-        trace.push({ k, request: canonical(JSON.stringify({ system: last.event.system, messages: last.request.messages }), uuids), paths: seen.paths, selected: seen.selected })
+        trace.push({ k, request: JSON.stringify({ system: last.event.system, messages: last.request.messages }), paths: seen.paths, selected: seen.selected })
         return last
     }
     const outcomes: string[] = []
@@ -457,8 +465,11 @@ async function scripted() {
         await measure(`msg_e_next${index}`); await h.complete(`msg_e_next${index}`, 10500 + index)
     }
     const view = await h.context.view(h.sid, { presented: false, bodies: true })
-    // Every field of every record, with one UUID mapping over the whole list.
-    const records = canonical(JSON.stringify(view.records), uuids)
+    // One mapping of this run's minted UUIDs over every request, in order, then every field of every record.
+    const ids = minted(view.records)
+    assert.ok(ids.size > 0, "calibration: the run minted record IDs")
+    for (const entry of trace) entry.request = canonical(entry.request, ids, uuids)
+    const records = canonical(JSON.stringify(view.records), ids, uuids)
     const pairs = view.records.filter((entry: any) => !entry.retired && !entry.masked && entry.meta?.kind === "applied-call" && entry.record?.field === "tool.output").length
     // The final selection against a full re-derivation (only at the end: the reference drops the proof).
     if (!ownApplicationAdvanceOff()) await reference(h, last.f)
@@ -495,19 +506,25 @@ test("CP-096 equivalence: a seven-application split-row script takes the same se
     assert.equal(on.records, off.records, "the same records, every field")
 })
 
-test("CP-096 instrument: the comparison relabels generated IDs consistently and nothing else", () => {
-    const a = "11111111-1111-4111-8111-111111111111", b = "22222222-2222-4222-8222-222222222222", c = "33333333-3333-4333-8333-333333333333"
+test("CP-096 instrument: the comparison relabels this run's minted IDs consistently and nothing else", () => {
+    const a = "11111111-1111-4111-8111-111111111111", b = "22222222-2222-4222-8222-222222222222", c = "33333333-3333-4333-8333-333333333333",
+        d = "44444444-4444-4444-8444-444444444444"
+    const set = (...uuids: string[]) => new Set(uuids)
     const g = (uuid: string, n = 1) => `icm_${uuid}_${String(n).padStart(16, "0")}`
     const list = (x: string, y: string) => JSON.stringify([{ id: g(x), supersedes: [] }, { id: g(y), supersedes: [g(x)] }])
-    assert.equal(canonical(list(a, b)), canonical(list(c, a)), "the same structure under other per-run UUIDs compares equal")
-    assert.notEqual(canonical(list(a, b)), canonical(JSON.stringify([{ id: g(a), supersedes: [] }, { id: g(b), supersedes: [g(b)] }])), "an edge to another record differs")
-    assert.notEqual(canonical(list(a, b)), canonical(JSON.stringify([{ id: g(a), supersedes: [] }, { id: g(a), supersedes: [g(a)] }])), "two records collapsing to one identity differs")
-    // Review r2 #2: a literal UUID in content is not an identity.
+    assert.deepEqual(minted([{ id: g(a) }, { id: `icm_applied_${b}` }, { id: "cp096_foreign_input" }]), set(a, b), "minted UUIDs come from record IDs only")
+    assert.equal(canonical(list(a, b), set(a, b)), canonical(list(c, a), set(c, a)), "the same structure under other minted UUIDs compares equal")
+    assert.notEqual(canonical(list(a, b), set(a, b)), canonical(JSON.stringify([{ id: g(a), supersedes: [] }, { id: g(b), supersedes: [g(b)] }]), set(a, b)), "an edge to another record differs")
+    assert.notEqual(canonical(list(a, b), set(a, b)), canonical(JSON.stringify([{ id: g(a), supersedes: [] }, { id: g(a), supersedes: [g(a)] }]), set(a)), "two records collapsing to one identity differs")
+    // Review r2 #2 and r3 #2: content is compared exactly unless it quotes an ID this run minted.
     const request = (carrierUuid: string, literal: string) => JSON.stringify({ messages: [{ id: `ctx_${g(carrierUuid)}`, text: "[Compressed conversation section]" },
         { id: "msg_user", text: `Look up order ${literal} in the ledger.` }] })
-    assert.equal(canonical(request(a, c)), canonical(request(b, c)), "a carrier message ID under another per-run UUID compares equal")
-    assert.notEqual(canonical(request(a, c)), canonical(request(a, b)), "a changed UUID in ordinary text differs")
-    assert.notEqual(canonical(request(a, c)), canonical(request(b, a)), "even when its new value is another run's generated UUID")
+    assert.equal(canonical(request(a, c), set(a)), canonical(request(b, c), set(b)), "a carrier message ID under another minted UUID compares equal")
+    assert.notEqual(canonical(request(a, c), set(a)), canonical(request(b, d), set(b)), "a changed UUID in ordinary text differs")
+    assert.notEqual(canonical(request(a, c), set(a)), canonical(request(b, a), set(b)), "even when its new value is another run's minted UUID")
+    assert.notEqual(canonical(request(a, g(c)), set(a)), canonical(request(b, g(d)), set(b)), "text shaped exactly like a generated ID, not minted by the run, compares exactly")
+    assert.equal(canonical(request(a, g(a)), set(a)), canonical(request(b, g(b)), set(b)), "content quoting the run's own minted ID relabels with it")
+    assert.notEqual(canonical(request(a, g(a)), set(a, c)), canonical(request(b, g(d)), set(b, d)), "content quoting another minted record differs")
 })
 
 test("CP-096: the operator's sweep is declined (its installer is not the explicit one), and the next preparation derives in full", async () => {
@@ -533,7 +550,8 @@ test("CP-096: the operator's sweep is declined (its installer is not the explici
 const proof = { presentation: 10, revision: 12 }
 const slot = { latestViewRevision: 12, policy: { renderSuppressedBlockIds: new Set<number>() } }
 // Rows m1..m20 at seq 1..20. Existing records, as Core's view entries (kind, targets, body, meta):
-//   old_carrier: an exact compression anchored at m4 that directly selected rows 2-4; old_omit its omission of 2-3;
+//   old_carrier: an exact compression anchored at m5 that directly selected rows 2-4; old_omit its omission of 2-3,
+//   so row 4 is the R81b kept row, covered only by the carrier's direct selection;
 //   old_prune: a prune of an output in m6; old_ap/old_ap2: an applied-call chain on m8 (old_ap retired);
 //   old_wh: a withholding replacement on m9; masker: a withholding replacement that (unlike any the floor writes)
 //   supersedes old_prune, the review's constructed masking case; fake_wh: an omission tagged withholding.
@@ -542,7 +560,7 @@ type Entry = OwnApplicationTransition["view"]["records"][number]
 const entry = (id: string, createdSeq: number, kind: string, tag: string, body: object, targets: string[], extra: Partial<Entry> = {}): Entry =>
     ({ id, kind, createdSeq, meta: { kind: tag }, record: { id, kind, ...body }, targets, ...extra })
 const existing: Entry[] = [
-    entry("old_carrier", 4, "carrier", "exact-compress", { anchor: "m4" }, ["m4"], { meta: { kind: "exact-compress", direct: [[2, 4]] } }),
+    entry("old_carrier", 4, "carrier", "exact-compress", { anchor: "m5" }, ["m5"], { meta: { kind: "exact-compress", direct: [[2, 4]] } }),
     entry("old_omit", 4, "omit", "exact-compress", { intervals: [{ lo: 2, hi: 3 }] }, ["m2", "m3"]),
     entry("old_prune", 5, "replace", "tool", { target: { messageID: "m6", callID: "c6" } }, ["m6"]),
     entry("old_ap", 6, "replace", "applied-call", { target: { messageID: "m8", callID: "c8" } }, ["m8"], { retired: { rev: 9 } }),
@@ -571,6 +589,8 @@ test("CP-096 unit: a qualifying (additive, disjoint) transition advances", () =>
     assert.equal(ownApplicationDecline(proof, slot, transition({ records: [replace("new_ap", "m8", "applied-call")],
         supersede: [{ by: "new_ap", ids: ["old_ap2"] }] })), undefined, "an applied-call record superseding an applied-call record")
     assert.equal(ownApplicationDecline(proof, slot, transition({ operator: false })), undefined)
+    assert.equal(ownApplicationDecline(proof, slot, transition({ records: [{ ...replace("wh_region", "m19", "withholding"), meta: { kind: "withholding", region: { seq: 19 } } }] })),
+        undefined, "control: region metadata on a record the selection never reads")
 })
 
 test("CP-096 unit: every unproved transition declines with its own reason", () => {
@@ -594,8 +614,13 @@ test("CP-096 unit: every unproved transition declines with its own reason", () =
         ["supersession", [proof, slot, transition({ records: [replace("new_ap", "m2", "applied-call")], supersede: [{ by: "new_ap", ids: ["old_omit"] }] })]],
         ["supersession", [proof, slot, transition({ records: [{ ...omit("tagged", 16, 16), meta: { kind: "withholding" } }], supersede: [{ by: "tagged", ids: ["old_wh"] }] })]],
         ["supersession", [proof, slot, transition({ supersede: [{ by: "unknown", ids: ["old_ap"] }] })]],
-        // Shared rows: the review's R81b case first (a new omission of a row an older compression selected directly).
-        ["shared rows", [proof, slot, transition({ records: [carrier("b", "m5", [[4, 5]]), omit("b_omit", 4, 4)] })]],
+        // Region records (review r3 #1): their decode re-classifies raw callbacks, so any read one declines.
+        ["region records", [proof, slot, transition({ records: fresh, view: view([...existing, entry("old_region", 3, "replace", "region",
+            { target: { messageID: "m18", callID: "c18" } }, ["m18"], { meta: { kind: "region", region: { seq: 18 } } })]) })]],
+        ["region records", [proof, slot, transition({ records: [{ ...replace("new_region", "m19", "region"), meta: { kind: "region", region: { seq: 19 } } }] })]],
+        // Shared rows: the review's R81b case first. A new omission of row 4, which the old carrier kept (its direct
+        // selection, not its anchor or its omission, covers it), under a carrier anchored on an untouched row.
+        ["shared rows", [proof, slot, transition({ records: [carrier("b", "m17", [[4, 4]]), omit("b_omit", 4, 4)] })]],
         ["shared rows", [proof, slot, transition({ records: [omit("over_prune", 6, 6)] })]],
         ["shared rows", [proof, slot, transition({ records: [replace("same_row", "m6")] })]],
         ["shared rows", [proof, slot, transition({ records: [carrier("anchored_inside", "m3", [[11, 11]])] })]],
