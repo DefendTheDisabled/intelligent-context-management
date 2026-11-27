@@ -36,6 +36,11 @@ The system prompt, tool descriptions, schemas and configuration are unchanged.
   proposal's. Removed reasoning earns no credit on Anthropic-family and unknown routes (CP-ctx-084), and a debit a
   reading contradicts earns none on any route, so such a queue recovered none. Where the figure is unknown, none is
   stated. The closed-phase action line after a completed reset no longer says the queue recovered capacity.
+- **The execute receipt in the TUI uses the same words.** The user-only receipt of an execute-management states what
+  the application recovered as ICM credits it, `~X tokens recovered` or `no capacity recovered`, in its title and
+  body, in place of CP-ctx-085's `~X net removed`, `~X net added` or `no net change`: the removal guard's credited
+  change where the application installed one, else the raw total its context count was credited with; no amount
+  where that is unknown. Its session total is unchanged. (`lib/ui/notification.ts`)
 - **The overflow floor no longer counts restored call inputs as queue relief.** The floor sizes its need on the
   projection plus the call inputs the change above left out of it; when a queue removed the reading's own row, the
   queue's after-figure started from the projection without them, so those inputs read as relief and withholding

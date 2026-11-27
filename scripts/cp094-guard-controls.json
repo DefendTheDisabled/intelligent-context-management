@@ -295,5 +295,71 @@
     ],
     "pattern": "^(UNIT: only the label changes|r3 S1 CARRIER FLIP)",
     "expect": "killed"
+  },
+  {
+    "id": "CP094-receipt-raw-not-credited",
+    "file": "lib/ui/notification.ts",
+    "from": "const value = applied.removalGuard ? applied.removalGuard.preDelta + applied.removalGuard.postDelta : applied.totalDelta",
+    "to": "const value = applied.totalDelta",
+    "tests": [
+      "tests/host-v2-qat-notes.test.ts"
+    ],
+    "pattern": "^CP-ctx-094 \\(CP-ctx-085 T-R1\\)",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-receipt-zero-reads-recovered",
+    "file": "lib/ui/notification.ts",
+    "from": "recovered > 0 ? `~${formatTokenCount(recovered)} recovered`",
+    "to": "recovered >= 0 ? `~${formatTokenCount(recovered)} recovered`",
+    "tests": [
+      "tests/host-v2-qat-notes.test.ts"
+    ],
+    "pattern": "^CP-ctx-094 \\(CP-ctx-085 T-R1\\)",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-receipt-growth-as-count",
+    "file": "lib/ui/notification.ts",
+    "from": "recovered > 0 ? `~${formatTokenCount(recovered)} recovered`",
+    "to": "recovered !== 0 ? `~${formatTokenCount(recovered)} recovered`",
+    "tests": [
+      "tests/host-v2-qat-notes.test.ts"
+    ],
+    "pattern": "^CP-ctx-094 \\(CP-ctx-085 T-R1\\)",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-receipt-unknown-as-none",
+    "file": "lib/ui/notification.ts",
+    "from": "const net = recovered === null ? null",
+    "to": "const net = false ? null",
+    "tests": [
+      "tests/host-v2-qat-notes.test.ts"
+    ],
+    "pattern": "^CP-ctx-094 \\(CP-ctx-085 T-R1\\)",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-receipt-net-phrase-v1-parity",
+    "file": "lib/ui/notification.ts",
+    "from": "recovered > 0 ? `~${formatTokenCount(recovered)} recovered`",
+    "to": "recovered > 0 ? `~${formatTokenCount(recovered, false)} net removed`",
+    "tests": [
+      "tests/host-v2-qat-notes.test.ts"
+    ],
+    "pattern": "^Q-AT stage and execute receipts",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-receipt-net-phrase-operator-report",
+    "file": "lib/ui/notification.ts",
+    "from": "recovered > 0 ? `~${formatTokenCount(recovered)} recovered`",
+    "to": "recovered > 0 ? `~${formatTokenCount(recovered, false)} net removed`",
+    "tests": [
+      "tests/tool-staging.test.ts"
+    ],
+    "pattern": "^applies the queued records, folds stats once, arms the execute-step baseline",
+    "expect": "killed"
   }
 ]

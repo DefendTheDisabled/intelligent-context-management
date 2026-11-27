@@ -332,6 +332,16 @@ export async function sendDistillNotification(
     return true
 }
 
+/**
+ * CP-ctx-094: what an explicit application recovered as ICM credits it, for the operator's receipt: the removal guard's
+ * credited change where the application installed one (`preDelta + postDelta`, the amount its count fell by), else the
+ * raw total the count was credited with (`execute.ts` `postApplyTokenEstimate`). `null` when not a finite number.
+ */
+export function executeReceiptRecovered(applied: Pick<ApplyStagedQueueResult, "totalDelta" | "removalGuard">): number | null {
+    const value = applied.removalGuard ? applied.removalGuard.preDelta + applied.removalGuard.postDelta : applied.totalDelta
+    return typeof value === "number" && Number.isFinite(value) ? value : null
+}
+
 export async function sendExecuteNotification(
     client: any,
     logger: Logger,
@@ -363,17 +373,16 @@ export async function sendExecuteNotification(
         const after = group.reduce((sum, summary) => sum + summary.afterTokens, 0)
         return [`${toolName} ${group.length} (~${formatTokenCount(before, false)}→~${formatTokenCount(after, false)})`]
     })
-    // CP-ctx-085: the queue's estimated net content change, with its sign. It is not freed input or
-    // headroom: on Anthropic-family and unknown routes removed reasoning earns no removal credit
-    // (CP-ctx-084), and a summary larger than what it replaced is net growth.
-    const net =
-        applied.totalDelta > 0
-            ? `~${formatTokenCount(applied.totalDelta, false)} net removed`
-            : applied.totalDelta < 0
-              ? `~${formatTokenCount(-applied.totalDelta, false)} net added`
-              : "no net change"
+    // CP-ctx-094 (Sean, November 26): the operator reads what the agent's overflow directive says of an applied
+    // queue, in its words: the capacity ICM credited, `~X tokens recovered`, or `no capacity recovered` when it
+    // credited none (a summary longer than what it replaced, or removed reasoning on Anthropic-family and unknown
+    // routes, CP-ctx-084), and no amount when that is unknown. Replaces CP-ctx-085's signed net content change.
+    const recovered = executeReceiptRecovered(applied)
+    const net = recovered === null ? null
+        : recovered > 0 ? `~${formatTokenCount(recovered)} recovered`
+        : "no capacity recovered"
     const sessionTotalManaged = Math.max(0, state.stats.totalManageTokens)
-    let message = `Executed management queue — ${applied.opCount} ops: ${groups.join(" · ")} — ${net}; session total ~${formatTokenCount(sessionTotalManaged)} managed.`
+    let message = `Executed management queue — ${applied.opCount} ops: ${groups.join(" · ")}${net ? ` — ${net}` : ""}; session total ~${formatTokenCount(sessionTotalManaged)} managed.`
 
     if (continuityTokens !== null) {
         message += `\ncontinuity: ~${formatTokenCount(continuityTokens)}`
@@ -398,7 +407,7 @@ export async function sendExecuteNotification(
         return true
     }
 
-    const title = `ICM · Executed management queue: ${applied.opCount} ${applied.opCount === 1 ? "op" : "ops"}, ${net}`
+    const title = `ICM · Executed management queue: ${applied.opCount} ${applied.opCount === 1 ? "op" : "ops"}${net ? `, ${net}` : ""}`
     await sendIgnoredMessage(client, sessionId, message, params, logger, title)
     return true
 }
