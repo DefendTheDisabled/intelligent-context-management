@@ -87,8 +87,8 @@ const distillRefs = (f: Fixture, ids: string[]): Promise<unknown> =>
         f.callContext("body-author", "distill-call"),
     )
 
-/** Prune throws when no target validates; the error lists every per-ref reason. */
-async function pruneFailure(call: Promise<unknown>): Promise<string> {
+/** Prune and, since CP-ctx-087 C7, extract-distill throw when no target validates; the error lists every per-ref reason. */
+async function totalFailure(call: Promise<unknown>): Promise<string> {
     let failure = ""
     await assert.rejects(call, (error: any) => {
         failure = String(error?.message)
@@ -101,7 +101,7 @@ describe("CP-ctx-066 T2 — extract-distill and prune name the step hold", () =>
     it("CACHE MISS (the ref is mapped, its output uncached): prune names the hold", async () => {
         const f = build(4)
         const ref = heldRef(f)
-        const failure = await pruneFailure(f.body("prune", HELD))
+        const failure = await totalFailure(f.body("prune", HELD))
         assert.equal(
             f.state.manageableIdMap.get(ref),
             HELD,
@@ -119,7 +119,7 @@ describe("CP-ctx-066 T2 — extract-distill and prune name the step hold", () =>
     it("CACHE MISS: extract-distill names the hold", async () => {
         const f = build(4)
         const ref = heldRef(f)
-        const result = await f.body("extract-distill", HELD)
+        const result = await totalFailure(f.body("extract-distill", HELD))
         assert.equal(
             f.state.manageableIdMap.get(ref),
             HELD,
@@ -135,7 +135,7 @@ describe("CP-ctx-066 T2 — extract-distill and prune name the step hold", () =>
     it("MAP MISS (no map entry, as in production): prune names the hold, while a fragment naming no output keeps its refusal", async () => {
         const f = build(4)
         const { held, none } = await unmapped(f)
-        const failure = await pruneFailure(pruneRefs(f, [held, none]))
+        const failure = await totalFailure(pruneRefs(f, [held, none]))
         assert.equal(
             failure,
             [
@@ -150,7 +150,7 @@ describe("CP-ctx-066 T2 — extract-distill and prune name the step hold", () =>
     it("MAP MISS: extract-distill names the hold, while a fragment naming no output keeps its refusal", async () => {
         const f = build(4)
         const { held, none } = await unmapped(f)
-        const result = await distillRefs(f, [held, none])
+        const result = await totalFailure(distillRefs(f, [held, none]))
         assert.equal(
             result,
             [

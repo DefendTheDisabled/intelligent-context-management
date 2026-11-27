@@ -8,6 +8,34 @@ development session.
 
 ---
 
+## [Unreleased] - next model-visible cut: result accuracy (branch `agent/icm3-cut2-accuracy`)
+
+Three changes that make what an agent is told after a management call true to what happened. The direct
+agent-facing changes are in call results only; the system prompt, tool descriptions, schemas and notices are
+unchanged. Beside that, an extract-distill call whose targets all failed no longer sets `lastManagementTimestamp`
+(C7), and C3 adds a debug-log line.
+
+- **Extract-distill fails as an error when no target stages**, as prune and compress do; the diagnostic text is
+  unchanged, and the message keeps its `<icm-id>` under the Core build this release requires (errored-tool labels,
+  Core `07c901eb81` or later). A call that stages at least one target still completes and lists its failed targets.
+  As with a failed prune, the error's short text can afterwards be removed only by compress; prune can still scrub
+  the call's input (CP-ctx-087).
+- **A compress result counts what the call takes out of your view.** `Queued compress for message range …: N
+  message(s) (M tool call(s)) planned for summary replacement.` used to count the messages and tool calls in the
+  range that the call would remove, including those earlier compressions had already folded into a block. It now
+  counts only those still in the model's view when the call stages, as the user-only receipt has since 3.0.1, and
+  when the range holds earlier blocks it says what the call does to them, in the tool's own words: `… planned for
+  summary replacement; K earlier block(s) carried, J replaced.`, either part alone when the other is zero. The
+  `preserved within range` count likewise counts only individually preserved outputs in view. What an ordinary call
+  stages and applies is unchanged (CP-ctx-092).
+- **Compress's internal-fault refusal says what to do.** Seven guards that report an inconsistency inside ICM while
+  resolving a compress range, which no agent input reaches, carried legacy text, shared with DCP's current
+  compress, that named an internal step ("Failed to map boundary matches back to raw messages", "Failed to resolve
+  boundary IDs"). They now say that this is an internal ICM error and not the agent's IDs, that nothing staged, and
+  to retry once and otherwise continue without the compress and mention the error in the response. The two guards
+  that ran after the queue commit now run before it, so "staged nothing" holds at every site. With debug logging
+  on, the log records which step failed (`Compress refused - range resolution fault`, `site`) (CP-ctx-092).
+
 ## [3.1.0-trial.3] - trial build, not released
 
 The candidate for testing CP-ctx-090's display with its own prompts steering it, built for our own use. It rewords

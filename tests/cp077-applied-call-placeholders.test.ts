@@ -656,7 +656,12 @@ describe("CP077 E1 — application and presentation", () => {
             })
             const f = fixture()
             const target = f.outputRef("bodyBB")
-            const result = String(await distill(f, [{ id: target, distillation: value }]))
+            // CP-ctx-087 C7: its only target refused, the call fails as an error.
+            let result = ""
+            await assert.rejects(distill(f, [{ id: target, distillation: value }]), (error: any) => {
+                result = String(error?.message)
+                return true
+            })
             assert.ok(result.includes(`Failed: ${DISTILL_PLACEHOLDER_COPY_REFUSAL(target)}`), result)
             assert.ok(!result.includes("[this text") && !result.includes("[Applied"), result)
             assert.equal(f.state.stagedOps.length, 0)

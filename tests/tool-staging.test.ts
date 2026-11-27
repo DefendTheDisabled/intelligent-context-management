@@ -562,16 +562,19 @@ describe("extract-distill tool staging", () => {
         const capture = { prompts: [] as string[] }
         const tool = createDistillTool(context(state, makeClient(messages, capture), config)) as any
 
-        const invalid = await tool.execute(
-            { targets: [{ id: "missing-ref", distillation: "short" }] },
-            // `messageID` is required since staging began resolving its own §2.14 authored
-        // position (`resolveAuthoredKey(messages, toolCtx.messageID, …)`). Empty is the
-        // faithful value here: no message resolves, so the scan returns null and the intent
-        // carries no authored key — legitimate under Strain-1, which makes the key optional
-        // at the intent and required only at bind.
-        { sessionID: null as any, messageID: "" },
+        // CP-ctx-087 C7: a call whose every target fails throws, as prune's does.
+        await assert.rejects(
+            () => tool.execute(
+                { targets: [{ id: "missing-ref", distillation: "short" }] },
+                // `messageID` is required since staging began resolving its own §2.14 authored
+                // position (`resolveAuthoredKey(messages, toolCtx.messageID, …)`). Empty is the
+                // faithful value here: no message resolves, so the scan returns null and the intent
+                // carries no authored key — legitimate under Strain-1, which makes the key optional
+                // at the intent and required only at bind.
+                { sessionID: null as any, messageID: "" },
+            ),
+            /Extract-distill failed for all targets:/,
         )
-        assert.match(invalid, /Extract-distill failed for all targets:/)
         assert.equal(state.stagedOps.length, 0)
 
         await assert.rejects(
@@ -584,9 +587,10 @@ describe("extract-distill tool staging", () => {
             /Missing targets/,
         )
 
-        const { result } = await runDistill(state, messages, config, "msg0001-task01")
-
-        assert.match(result, /Extract-distill failed for all targets:/)
+        await assert.rejects(
+            () => runDistill(state, messages, config, "msg0001-task01"),
+            /Extract-distill failed for all targets:/,
+        )
         assert.equal(state.stagedOps.length, 0)
         assert.deepEqual(state.outputAuthority.outputs.revisions, {}, "no replacement authority")
         assert.deepEqual(state.outputAuthority.records, [], "no compression authority")
@@ -1417,16 +1421,19 @@ describe("CP-042 observable retry state", () => {
         const allTool = createDistillTool(
             context(allFailed, makeClient(messages, allCapture), makeConfig()),
         ) as any
-        const allResult = await allTool.execute(
-            { targets: [{ id: "msg9999-badref", distillation: "x" }] },
-            // `messageID` is required since staging began resolving its own §2.14 authored
-        // position (`resolveAuthoredKey(messages, toolCtx.messageID, …)`). Empty is the
-        // faithful value here: no message resolves, so the scan returns null and the intent
-        // carries no authored key — legitimate under Strain-1, which makes the key optional
-        // at the intent and required only at bind.
-        { sessionID: null as any, messageID: "" },
+        // CP-ctx-087 C7: the all-target failure throws; the retry flag is set by the catch.
+        await assert.rejects(
+            () => allTool.execute(
+                { targets: [{ id: "msg9999-badref", distillation: "x" }] },
+                // `messageID` is required since staging began resolving its own §2.14 authored
+                // position (`resolveAuthoredKey(messages, toolCtx.messageID, …)`). Empty is the
+                // faithful value here: no message resolves, so the scan returns null and the intent
+                // carries no authored key — legitimate under Strain-1, which makes the key optional
+                // at the intent and required only at bind.
+                { sessionID: null as any, messageID: "" },
+            ),
+            /failed for all targets/,
         )
-        assert.match(allResult, /failed for all targets/)
         assert.equal(allFailed.turnHasUnresolvedManagementRetry, true)
         assert.equal(allFailed.managementActivityGeneration, 0)
 

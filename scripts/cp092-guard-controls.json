@@ -1,0 +1,189 @@
+[
+    {
+        "id": "CP092-M1-raw-counts",
+        "file": "lib/tools/compress.ts",
+        "from": "${receiptMessageIds.length} message(s) (${receiptToolIds.length} tool call(s))",
+        "to": "${manageableMessageIds.length} message(s) (${manageableToolIds.length} tool call(s))",
+        "tests": [
+            "tests/host-v2-receipt-counts.test.ts"
+        ],
+        "pattern": "^Sean's case",
+        "expect": "killed"
+    },
+    {
+        "id": "CP092-M1b-raw-counts-no-block",
+        "file": "lib/tools/compress.ts",
+        "from": "${receiptMessageIds.length} message(s) (${receiptToolIds.length} tool call(s))",
+        "to": "${manageableMessageIds.length} message(s) (${manageableToolIds.length} tool call(s))",
+        "tests": [
+            "tests/host-v2-receipt-counts.test.ts"
+        ],
+        "pattern": "^a range over an earlier compress's omission",
+        "expect": "killed"
+    },
+    {
+        "id": "CP092-M1c-raw-counts-control-agrees",
+        "file": "lib/tools/compress.ts",
+        "from": "${receiptMessageIds.length} message(s) (${receiptToolIds.length} tool call(s))",
+        "to": "${manageableMessageIds.length} message(s) (${manageableToolIds.length} tool call(s))",
+        "tests": [
+            "tests/host-v2-receipt-counts.test.ts"
+        ],
+        "pattern": "^control: ",
+        "expect": "survived"
+    },
+    {
+        "id": "CP092-M2-clause-always",
+        "file": "lib/tools/compress.ts",
+        "from": ": replacedBlocks > 0 ? `; ${replacedBlocks} earlier block(s) replaced`\n                : \"\"",
+        "to": ": replacedBlocks > 0 ? `; ${replacedBlocks} earlier block(s) replaced`\n                : \"; 0 earlier block(s) carried\"",
+        "tests": [
+            "tests/host-v2-receipt-counts.test.ts"
+        ],
+        "pattern": "^control: ",
+        "expect": "killed"
+    },
+    {
+        "id": "CP092-M3-clause-dropped",
+        "file": "lib/tools/compress.ts",
+        "from": "planned for summary replacement${blockClause}.`",
+        "to": "planned for summary replacement.`",
+        "tests": [
+            "tests/host-v2-receipt-counts.test.ts"
+        ],
+        "pattern": "^T-92e",
+        "expect": "killed"
+    },
+    {
+        "id": "CP092-M9-dispositions-inverted",
+        "file": "lib/tools/compress.ts",
+        "from": "injected.consumedBlockIds.filter((id) => carriedBlockIds.has(id))",
+        "to": "injected.consumedBlockIds.filter((id) => !carriedBlockIds.has(id))",
+        "tests": [
+            "tests/host-v2-receipt-counts.test.ts"
+        ],
+        "pattern": "^Sean's case",
+        "expect": "killed"
+    },
+    {
+        "id": "CP092-M9b-dispositions-inverted-control",
+        "file": "lib/tools/compress.ts",
+        "from": "injected.consumedBlockIds.filter((id) => carriedBlockIds.has(id))",
+        "to": "injected.consumedBlockIds.filter((id) => !carriedBlockIds.has(id))",
+        "tests": [
+            "tests/host-v2-receipt-counts.test.ts"
+        ],
+        "pattern": "^control: ",
+        "expect": "survived"
+    },
+    {
+        "id": "CP092-M10-mixed-drops-replaced",
+        "file": "lib/tools/compress.ts",
+        "from": "`; ${carriedBlocks} earlier block(s) carried, ${replacedBlocks} replaced`",
+        "to": "`; ${carriedBlocks} earlier block(s) carried`",
+        "tests": [
+            "tests/host-v2-receipt-counts.test.ts"
+        ],
+        "pattern": "^T-92j",
+        "expect": "killed"
+    },
+    {
+        "id": "CP092-M11-replaced-only-says-carried",
+        "file": "lib/tools/compress.ts",
+        "from": ": replacedBlocks > 0 ? `; ${replacedBlocks} earlier block(s) replaced`",
+        "to": ": replacedBlocks > 0 ? `; ${replacedBlocks} earlier block(s) carried`",
+        "tests": [
+            "tests/host-v2-receipt-counts.test.ts"
+        ],
+        "pattern": "^T-92j",
+        "expect": "killed"
+    },
+    {
+        "id": "CP092-M4-preserved-raw",
+        "file": "lib/tools/compress.ts",
+        "from": "if (receiptPreservedCount > 0) {\n                compressResult += ` ${receiptPreservedCount} tool output(s) preserved within range.`",
+        "to": "if (protectedToolIds.size > 0) {\n                compressResult += ` ${protectedToolIds.size} tool output(s) preserved within range.`",
+        "tests": [
+            "tests/host-v2-receipt-counts.test.ts"
+        ],
+        "pattern": "^T-92f",
+        "expect": "killed"
+    },
+    {
+        "id": "CP092-M4b-preserved-raw-zero",
+        "file": "lib/tools/compress.ts",
+        "from": "if (receiptPreservedCount > 0) {\n                compressResult += ` ${receiptPreservedCount} tool output(s) preserved within range.`",
+        "to": "if (protectedToolIds.size > 0) {\n                compressResult += ` ${protectedToolIds.size} tool output(s) preserved within range.`",
+        "tests": [
+            "tests/host-v2-receipt-counts.test.ts"
+        ],
+        "pattern": "^T-92f zero",
+        "expect": "killed"
+    },
+    {
+        "id": "CP092-M5-range-site-old-text",
+        "file": "lib/tools/compress-utils.ts",
+        "from": "throw new RangeResolutionFaultError(\"range-messages\")",
+        "to": "throw new Error(\n            \"Failed to map boundary matches back to raw messages. Choose boundaries that include original conversation messages.\",\n        )",
+        "tests": [
+            "tests/cp092-range-fault-text.test.ts"
+        ],
+        "pattern": "^T-92g: a resolved range that holds no message",
+        "expect": "killed"
+    },
+    {
+        "id": "CP092-M5b-range-site-old-text-control",
+        "file": "lib/tools/compress-utils.ts",
+        "from": "throw new RangeResolutionFaultError(\"range-messages\")",
+        "to": "throw new Error(\n            \"Failed to map boundary matches back to raw messages. Choose boundaries that include original conversation messages.\",\n        )",
+        "tests": [
+            "tests/cp092-range-fault-text.test.ts"
+        ],
+        "pattern": "^T-92g control:",
+        "expect": "survived"
+    },
+    {
+        "id": "CP092-M6-anchor-plain-error",
+        "file": "lib/tools/compress-utils.ts",
+        "from": "        if (!startReference.anchorMessageId) {\n            throw new RangeResolutionFaultError(\"anchor-message-id\")",
+        "to": "        if (!startReference.anchorMessageId) {\n            throw new Error(RANGE_RESOLUTION_FAULT_REFUSAL)",
+        "tests": [
+            "tests/cp092-range-fault-text.test.ts"
+        ],
+        "pattern": "^T-92g: a reference without its message ID",
+        "expect": "killed"
+    },
+    {
+        "id": "CP092-M7-no-site-log",
+        "file": "lib/tools/compress.ts",
+        "from": "                if (error instanceof RangeResolutionFaultError) {",
+        "to": "                if (false && error instanceof RangeResolutionFaultError) {",
+        "tests": [
+            "tests/cp092-range-fault-text.test.ts"
+        ],
+        "pattern": "^T-92h",
+        "expect": "killed"
+    },
+    {
+        "id": "CP092-M8-boundary-guard-after-staging",
+        "file": "lib/tools/compress.ts",
+        "from": "            const rawEndResult = {\n                messageId: getBoundaryMessageId(endReference),\n                messageIndex: endReference.rawIndex,\n            }\n            // CP-ctx-065: an empty execute may close the phase while this call awaits validation.\n            // Recheck immediately before the synchronous queue commit, not only at tool entry.\n            if (!state.contextAwareness.managementPhaseActive) {\n                throw new Error(PHASE_GATE_REFUSAL)\n            }\n            const staged = stageOperation(state, stagedInput)\n            policyView.retainQueueBasis()",
+        "to": "            // CP-ctx-065: an empty execute may close the phase while this call awaits validation.\n            // Recheck immediately before the synchronous queue commit, not only at tool entry.\n            if (!state.contextAwareness.managementPhaseActive) {\n                throw new Error(PHASE_GATE_REFUSAL)\n            }\n            const staged = stageOperation(state, stagedInput)\n            policyView.retainQueueBasis()\n            const rawEndResult = {\n                messageId: getBoundaryMessageId(endReference),\n                messageIndex: endReference.rawIndex,\n            }",
+        "tests": [
+            "tests/cp092-range-fault-text.test.ts"
+        ],
+        "pattern": "^T-92i \\(inconsistent view\\)",
+        "expect": "killed"
+    },
+    {
+        "id": "CP092-M8b-boundary-guard-after-staging-control",
+        "file": "lib/tools/compress.ts",
+        "from": "            const rawEndResult = {\n                messageId: getBoundaryMessageId(endReference),\n                messageIndex: endReference.rawIndex,\n            }\n            // CP-ctx-065: an empty execute may close the phase while this call awaits validation.\n            // Recheck immediately before the synchronous queue commit, not only at tool entry.\n            if (!state.contextAwareness.managementPhaseActive) {\n                throw new Error(PHASE_GATE_REFUSAL)\n            }\n            const staged = stageOperation(state, stagedInput)\n            policyView.retainQueueBasis()",
+        "to": "            // CP-ctx-065: an empty execute may close the phase while this call awaits validation.\n            // Recheck immediately before the synchronous queue commit, not only at tool entry.\n            if (!state.contextAwareness.managementPhaseActive) {\n                throw new Error(PHASE_GATE_REFUSAL)\n            }\n            const staged = stageOperation(state, stagedInput)\n            policyView.retainQueueBasis()\n            const rawEndResult = {\n                messageId: getBoundaryMessageId(endReference),\n                messageIndex: endReference.rawIndex,\n            }",
+        "tests": [
+            "tests/cp092-range-fault-text.test.ts"
+        ],
+        "pattern": "^T-92i \\(control: valid range\\)",
+        "expect": "survived"
+    }
+]
