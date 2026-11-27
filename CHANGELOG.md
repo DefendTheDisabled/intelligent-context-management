@@ -106,6 +106,7 @@ tools (acf-opencode Core `07c901eb81` or later). `icm-cmd version` reports 3.1.0
 ### For maintainers
 
 - The C0 contract is re-pinned to Core `c9bb925cd7` (CP-ctx-095's branch); the A1 fixture changes only its C0 source note.
+
 ## [3.1.0-trial.3] - trial build, not released
 
 The candidate for testing CP-ctx-090's display with its own prompts steering it, built for our own use. It rewords
