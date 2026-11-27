@@ -453,14 +453,17 @@ export function createIcmV2Accounting(options: {
             const managed = original.management ? (managementAfter === after ? priced : price(managementAfter)) : undefined
             // CP-ctx-094 C-4, in memory only: the queue-only change as its own removal guard credits it.
             const managementCredited = managed && (cut.revision === undefined ? Math.min(0, managed.guard.preDelta) : managed.guard.preDelta) + managed.guard.postDelta
-            return { delta, management: original.management && { ...original.management, total: managed!.delta.raw.total }, managementCredited,
+            // CP-ctx-094 C-5, in memory only: the whole revision's change as its removal guard credits it.
+            const credited = (cut.revision === undefined ? Math.min(0, priced.guard.preDelta) : priced.guard.preDelta) + priced.guard.postDelta
+            return { delta, management: original.management && { ...original.management, total: managed!.delta.raw.total }, managementCredited, credited,
                 scope: { ...cut, pre: delta.pre, post: delta.post, removal: priced.removal,
                 beforePost: priced.before.post, restoration: delta.restoration } }
         })
         check(current)
         return { delta: { ...values[0].delta, counter: counter.kind, body: body ?? undefined, management: values[0].management,
             inputTransitions: original.inputTransitions, scopes: values.map((value) => value.scope), ...(degraded.length ? { degraded } : {}) },
-            inputPrices, before, beforeBasis: pair[0], rendered: rendered[1], guard, managementCredited: values[0].managementCredited }
+            inputPrices, before, beforeBasis: pair[0], rendered: rendered[1], guard, managementCredited: values[0].managementCredited,
+            credited: values[0].credited }
     }
     const reprice = async (slot: RecordsSession, prep: Preparation, shown: CountingView, counter: OverflowTokenCounter, current?: () => boolean) => {
         const reading = prep.facts.reading, facts = slot.accounting!
@@ -1117,6 +1120,10 @@ export function createIcmV2Accounting(options: {
         if (installed) {
             savedCount = installed.adjustment.count
             effects = { ...effects, removalGuard: installed.adjustment,
+                // CP-ctx-094 C-5: what the installed count credits, as the removal guard admitted it. The
+                // adjustment above partitions the RAW total (`restoration-pricing.ts` composeReadingDelta), so its
+                // pre/post sum is not this; a contradicted removal credits nothing however much it removed.
+                ...(typeof observations[0]?.credited === "number" ? { creditedRelief: observations[0].credited } : {}),
                 ...(input.finished.purpose === "withholding-recovery" ? { acceptedInstallation: installed } : {}) }
         }
         // N-5: every caller's projected state already ran v1's install, which credits the estimate and
@@ -1349,6 +1356,9 @@ export function createIcmV2Accounting(options: {
                     // CP-ctx-094 C-4: what the accepted queue alone recovered, as its own guard credits it (the
                     // installation's guard above covers the whole revision, withholding included).
                     ...(typeof primary.managementCredited === "number" ? { acceptedQueueCredited: primary.managementCredited } : {}),
+                    // CP-ctx-094 C-5: where a count was installed, the accepted queue's credited change (the
+                    // revision's, when it carries no separate management pricing).
+                    ...(installed ? { creditedRelief: typeof primary.managementCredited === "number" ? primary.managementCredited : primary.credited } : {}),
                     acceptedInstallation: installed,
                     acceptedProducts: { outputAuthority: rendered.afterState.outputAuthority, manage: rendered.afterState.manage,
                         accumulationAnchor: accumulationAnchor ?? undefined } } }

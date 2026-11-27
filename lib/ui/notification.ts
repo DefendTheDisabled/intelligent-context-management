@@ -333,12 +333,13 @@ export async function sendDistillNotification(
 }
 
 /**
- * CP-ctx-094: what an explicit application recovered as ICM credits it, for the operator's receipt: the removal guard's
- * credited change where the application installed one (`preDelta + postDelta`, the amount its count fell by), else the
- * raw total the count was credited with (`execute.ts` `postApplyTokenEstimate`). `null` when not a finite number.
+ * CP-ctx-094 C-5: what an explicit application recovered as ICM credits it, for the operator's receipt: what the
+ * execute credited the count with (`creditedRelief`, set at `tools/execute.ts` install): on v2 the installed
+ * adjustment's guarded credit, as the valuation states it (never that adjustment's pre/post pair, which partitions
+ * the raw total: r10 review B2). `null` - the receipt then states no amount - where nothing was credited (no count).
  */
-export function executeReceiptRecovered(applied: Pick<ApplyStagedQueueResult, "totalDelta" | "removalGuard">): number | null {
-    const value = applied.removalGuard ? applied.removalGuard.preDelta + applied.removalGuard.postDelta : applied.totalDelta
+export function executeReceiptRecovered(applied: Pick<ApplyStagedQueueResult, "creditedRelief">): number | null {
+    const value = applied.creditedRelief
     return typeof value === "number" && Number.isFinite(value) ? value : null
 }
 

@@ -231,17 +231,6 @@
     "expect": "killed"
   },
   {
-    "id": "CP094-receipt-raw-not-credited",
-    "file": "lib/ui/notification.ts",
-    "from": "const value = applied.removalGuard ? applied.removalGuard.preDelta + applied.removalGuard.postDelta : applied.totalDelta",
-    "to": "const value = applied.totalDelta",
-    "tests": [
-      "tests/host-v2-qat-notes.test.ts"
-    ],
-    "pattern": "^CP-ctx-094 \\(CP-ctx-085 T-R1\\)",
-    "expect": "killed"
-  },
-  {
     "id": "CP094-receipt-zero-reads-recovered",
     "file": "lib/ui/notification.ts",
     "from": "recovered > 0 ? `~${formatTokenCount(recovered)} recovered`",
@@ -297,91 +286,47 @@
     "expect": "killed"
   },
   {
-    "id": "CP094-C2-no-withhold",
-    "file": "lib/host/v2/request-driver.ts",
-    "from": "await postApplication?.withhold(facts.sessionID, entry, policy.managementAppliedSinceNotice, projected)",
-    "to": "void projected",
+    "id": "CP094-C5-credit-from-raw-partition",
+    "file": "lib/host/v2/accounting.ts",
+    "from": "...(typeof observations[0]?.credited === \"number\" ? { creditedRelief: observations[0].credited } : {}),",
+    "to": "...(typeof observations[0]?.credited === \"number\" ? { creditedRelief: installed.adjustment.preDelta + installed.adjustment.postDelta } : {}),",
     "tests": [
       "tests/host-v2-cp094-post-application-figures.test.ts"
     ],
-    "pattern": "^POSITIVE \\(3117",
+    "pattern": "^CONTRADICTED",
     "expect": "killed"
   },
   {
-    "id": "CP094-C2-ignores-application-hint",
-    "file": "lib/host/v2/post-application-status.ts",
-    "from": "if (!item || !applied) return undefined",
-    "to": "if (!item) return undefined",
+    "id": "CP094-C5-receipt-raw-total",
+    "file": "lib/tools/execute.ts",
+    "from": ": applied.creditedRelief !== undefined ? applied.creditedRelief",
+    "to": ": applied.creditedRelief !== undefined ? applied.totalDelta",
     "tests": [
       "tests/host-v2-cp094-post-application-figures.test.ts"
     ],
-    "pattern": "^(CONTROL \\(staging only\\)|NOT APPLIED)",
+    "pattern": "^CONTRADICTED",
     "expect": "killed"
   },
   {
-    "id": "CP094-C2-no-application-check",
-    "file": "lib/host/v2/post-application-status.ts",
-    "from": "if (!applications.some((c) => view.records.some((record) => record.createdSeq === c.revision)))",
-    "to": "if (false)",
+    "id": "CP094-C5-no-count-credits-raw",
+    "file": "lib/tools/execute.ts",
+    "from": ": state.contextAwareness.lastTokenCount !== null ? applied.totalDelta : undefined",
+    "to": ": applied.totalDelta",
     "tests": [
       "tests/host-v2-cp094-post-application-figures.test.ts"
     ],
-    "pattern": "^CONTROL \\(no application by the row",
+    "pattern": "^NO READING",
     "expect": "killed"
   },
   {
-    "id": "CP094-C2-any-notice",
-    "file": "lib/host/v2/post-application-status.ts",
-    "from": "lines.every((line) => line.startsWith(CONTEXT_STATUS_PREFIX))",
-    "to": "lines.some((line) => line.startsWith(CONTEXT_STATUS_PREFIX))",
+    "id": "CP094-C5-unknown-falls-back-to-raw",
+    "file": "lib/ui/notification.ts",
+    "from": "const value = applied.creditedRelief\n",
+    "to": "const value = applied.creditedRelief ?? (applied as any).totalDelta\n",
     "tests": [
-      "tests/host-v2-cp094-post-application-figures.test.ts"
+      "tests/host-v2-qat-notes.test.ts"
     ],
-    "pattern": "^(CONTROL \\(notice with more than a figure\\)|UNIT: status-only)",
-    "expect": "killed"
-  },
-  {
-    "id": "CP094-C2-already-read-ignored",
-    "file": "lib/host/v2/post-application-status.ts",
-    "from": "if (view.rows.some((row) => row.type === \"assistant\" && row.seq > notice.seq)) return \"already read\"",
-    "to": "if (false) return \"already read\"",
-    "tests": [
-      "tests/host-v2-cp094-post-application-figures.test.ts"
-    ],
-    "pattern": "^CONTROL \\(already read\\)",
-    "expect": "killed"
-  },
-  {
-    "id": "CP094-C2-loaded-ignored",
-    "file": "lib/host/v2/post-application-status.ts",
-    "from": "if (loaded()) return \"request already loaded\"",
-    "to": "if (false) return \"request already loaded\"",
-    "tests": [
-      "tests/host-v2-cp094-post-application-figures.test.ts"
-    ],
-    "pattern": "^LOADED:",
-    "expect": "killed"
-  },
-  {
-    "id": "CP094-C2-late-not-restored",
-    "file": "lib/host/v2/post-application-status.ts",
-    "from": "if (item.presented === \"after\") return undefined",
-    "to": "if (item.presented) return undefined",
-    "tests": [
-      "tests/host-v2-cp094-post-application-figures.test.ts"
-    ],
-    "pattern": "^LATE:",
-    "expect": "killed"
-  },
-  {
-    "id": "CP094-C2-presented-inverted",
-    "file": "lib/host/v2/post-application-status.ts",
-    "from": "item.presented = revision < item.revision ? \"before\" : \"after\"",
-    "to": "item.presented = revision <= item.revision ? \"before\" : \"after\"",
-    "tests": [
-      "tests/host-v2-cp094-post-application-figures.test.ts"
-    ],
-    "pattern": "^POSITIVE: loaded after the omission",
+    "pattern": "^CP-ctx-094 \\(CP-ctx-085 T-R1\\)",
     "expect": "killed"
   }
 ]

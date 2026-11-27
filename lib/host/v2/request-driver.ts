@@ -13,8 +13,7 @@ import { insertManagementContext, settleUnwoundOnPathA, type UnwoundTerminalDisp
 import { storePreparedNotice, type PreparedIcmNotice } from "../../messages/stored-notices"
 import { observePreparedPopulation } from "./policy-view"
 import type { IcmV2OwnerSession } from "./owner"
-import type { ContextDomain, OwnerHooks, PreRenderFacts, View } from "./owner-contract"
-import { createPostApplicationStatus } from "./post-application-status"
+import type { OwnerHooks, PreRenderFacts, View } from "./owner-contract"
 import type { createAppliedCallReconciler } from "./applied-calls"
 import { observeManagementTools } from "./management-capabilities"
 import { rearmStoredNoticeKeys } from "../../state/notice-delivery"
@@ -149,13 +148,7 @@ export function createIcmV2RequestDriver(options: {
         /** The terminal response as this row's context hook saw it, for a capture run later (F5). */
         terminalAt?: IcmV2TerminalAt,
     ) => Promise<IcmV2PolicyRender>
-    accounting: Pick<OwnerHooks, "project" | "floor" | "prepared"> & Partial<Pick<OwnerHooks, "preRender">> & {
-        /** Accounting's observation of ICM's own accepted commit (CP-ctx-094 C-2's omission). */
-        observeCommit?: (sessionID: string, batch: Parameters<ContextDomain["commit"]>[1],
-            result: Awaited<ReturnType<ContextDomain["commit"]>>, authorSeq: number) => void
-    }
-    /** CP-ctx-094 C-2: Core's view and commit, to withhold a status figure an application made stale. Absent, nothing is withheld. */
-    core?: Pick<ContextDomain, "view" | "commit">
+    accounting: Pick<OwnerHooks, "project" | "floor" | "prepared"> & Partial<Pick<OwnerHooks, "preRender">>
     /** Already proved by floor.preRender, never proposals, a figure, or prepared.floor. */
     floorFacts?: (sessionID: string) => FloorFacts | undefined
     /** N-2: the row whose own tier-zero failure the floor settled (v1's settlement consumes its exit). */
@@ -221,11 +214,6 @@ export function createIcmV2RequestDriver(options: {
         options.config.snapshots === "off" ? undefined : samplePhase(state, "row-capture")
     const absentLogged = new Set<Session.ID>()
     const logger = (id: Session.ID) => options.logger.forSession(id)
-    const postApplication = options.core && createPostApplicationStatus({
-        core: options.core,
-        observeCommit: options.accounting.observeCommit && ((...args) => options.accounting.observeCommit!(...args)),
-        log: (id, message, details) => logger(id).debug(message, details),
-    })
     const floorProposal = (batch: Awaited<ReturnType<OwnerHooks["floor"]>>["commit"]) =>
         batch && { base: batch.base, records: batch.records.map((record) => record.id), retired: [...(batch.retire ?? [])] }
     // XR-5: proposals, never acceptance evidence. Only whether each of the last two returns
@@ -300,14 +288,11 @@ export function createIcmV2RequestDriver(options: {
             noticeRows.set(entry, rows)
             return existing ? "existing" : "stored"
         }
-        const result = await storePreparedNotice(policy, notice, logger(id))
+        await storePreparedNotice(policy, notice, logger(id))
         if (!current(id, entry, policy)) return
         // At most five cadence dependencies, including the two open lifetimes.
         // Lifecycle's targeted deletion/re-arm wiring remains an assembly gate.
         const rows = noticeRows.get(entry)
-        // CP-ctx-094 C-2: the row this notice became, read before the cadence trim below drops its receipt.
-        if (notice?.key) postApplication?.noticeStored(entry, notice.key, notice.text,
-            result === "stored" || result === "existing" ? rows?.get(notice.key)?.id : undefined)
         if (rows) retainNoticeReceiptRows(rows, policy.noticeDelivery)
     }
     const capture = async (
@@ -693,10 +678,6 @@ export function createIcmV2RequestDriver(options: {
             if (!entry || factsBySession.get(facts.sessionID) !== facts) return
             const policy = entry.policy!
             entry.boundary = facts.model
-            // CP-ctx-094 C-2: taken before any await, so a projection Core runs meanwhile is seen.
-            const projected = postApplication?.mark(entry) ?? 0
-            await postApplication?.restoreLate(facts.sessionID, entry)
-            if (!current(facts.sessionID, entry, policy)) return
             await options.accounting.preRender?.(facts)
             if (!current(facts.sessionID, entry, policy)) return
             // A preparation Core stopped waiting for, already overtaken by the next one: the newer preparation owns the
@@ -719,15 +700,10 @@ export function createIcmV2RequestDriver(options: {
                     "ICM applied-call preparation failed; existing input may remain. See the session log.",
                 )
             }
-            // CP-ctx-094 C-2: last, after this preparation's own accounting and applied-call writes, so the
-            // omission is the one commit accounting observes here; never throws.
-            if (!current(facts.sessionID, entry, policy) || factsBySession.get(facts.sessionID) !== facts) return
-            await postApplication?.withhold(facts.sessionID, entry, policy.managementAppliedSinceNotice, projected)
         },
         async project(input) {
             const entry = entryFor(input.sessionID)
             const policy = entry?.policy
-            if (entry) postApplication?.presented(entry, input.revision)
             if (entry) {
                 const pending = new Map<string, string>()
                 for (const lifetime of [entry.policy!.noticeDelivery.checkpoint, entry.policy!.noticeDelivery.management]) {

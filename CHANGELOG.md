@@ -13,18 +13,6 @@ development session.
 Changes to the context figures and text an agent reads right after a management application (CP-ctx-094).
 The system prompt, tool descriptions, schemas and configuration are unchanged.
 
-- **A status figure an application made stale is no longer shown after it.** Under stored notice delivery a status
-  figure is first read at the next model call, after the response it was prepared for, so when that response ran an
-  `execute-management` that applied a queue, the figure the agent read just after the execute result described the
-  context before the application (in a 3.0.2 field check, 36 of 260 applications, a median 169.9K too high). At the
-  next preparation, before Core loads the history, ICM now omits that notice from the agent's view with a Core
-  record, when the notice is nothing but status lines, the response's own call committed the application, and no
-  reply has been generated since it. The next status follows one request later, as usual; `icm-cmd
-  context-status` gives the current figure meanwhile. Staging steps, an execute that applied nothing, notices with
-  other content and request-only delivery are unchanged. The omission is the carrier-less one every ICM 3.x build
-  reads, so no record kind or saved field is new; if Core loaded the request before it landed, the next preparation
-  retires it, so the history matches what the agent read. After a service restart between the execute and the next
-  preparation the figure is shown, as before.
 - **The projection no longer counts the latest measured step's tool-call inputs twice.** The provider's reading
   counts the calls a step generated as visible output; ICM also counted their inputs as new content. Status
   figures, the overflow trigger and capacity entry were too high by those inputs (a compress summary or a file
@@ -43,9 +31,10 @@ The system prompt, tool descriptions, schemas and configuration are unchanged.
   stated. The closed-phase action line after a completed reset no longer says the queue recovered capacity.
 - **The execute receipt in the TUI uses the same words.** The user-only receipt of an execute-management states what
   the application recovered as ICM credits it, `~X tokens recovered` or `no capacity recovered`, in its title and
-  body, in place of CP-ctx-085's `~X net removed`, `~X net added` or `no net change`: the removal guard's credited
-  change where the application installed one, else the raw total its context count was credited with; no amount
-  where that is unknown. Its session total is unchanged. (`lib/ui/notification.ts`)
+  body, in place of CP-ctx-085's `~X net removed`, `~X net added` or `no net change`: what the execute credited the
+  context count with - on OpenCode v2 the removal guard's credited change for the count it installed, so a removal
+  the reading contradicts recovers none however much content it removed; no amount where no count was credited.
+  Its session total is unchanged. (`lib/ui/notification.ts`, `lib/tools/execute.ts`)
 - **The overflow floor no longer counts restored call inputs as queue relief.** The floor sizes its need on the
   projection plus the call inputs the change above left out of it; when a queue removed the reading's own row, the
   queue's after-figure started from the projection without them, so those inputs read as relief and withholding

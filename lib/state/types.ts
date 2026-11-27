@@ -2796,6 +2796,13 @@ export interface AppliedEffectsRecord extends StagedApplicationEffects {
     readonly acceptedStatsEpoch?: string
     /** CP-ctx-094 C-4, in memory only: an accepted correction's queue-only change as its own removal guard credits it. */
     readonly acceptedQueueCredited?: number
+    /**
+     * CP-ctx-094 C-5, in memory only: what this application recovered as its removal guard credits it - the change
+     * in the count it installed. Absent where no count was installed from the valuation (no provider reading, or a
+     * route without one): the operator's receipt then states no amount. Not `removalGuard`'s pre/post sum, which
+     * partitions the raw total.
+     */
+    readonly creditedRelief?: number
     readonly acceptedInstallation?: import("../host/v2/accounting-contract").AccountingInstallation
     readonly perIntentBefore?: ReadonlyMap<number, number>
     readonly removalAccounting?: import("../accounting/removal-guard").ScopedRemovalAccounting

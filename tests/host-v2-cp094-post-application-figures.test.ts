@@ -7,9 +7,7 @@
  *      invariants: the same request projects the same whether its reading reports the call as output or not; after
  *      any application or credited removal since the reading the input keeps its earlier charge, whatever summary
  *      was added (r2/r3 review B1); the post-application HOLD is unchanged.
- * C-2  under stored delivery the figure a preparation stores is first read after that request's response; when the
- *      response applied a queue it describes the context before the application (SAMS context-management:3117). That
- *      status-only notice is now withheld by a Core omission at the next preparation, before Core loads the history.
+ * C-2  (not in this cut: CP-ctx-094 r11 D-1 - withholding the stale figure needs a Core seam to withdraw a waiting notice.)
  * C-4  (CP-ctx-085 D-11) the overflow directive states what the applied queue recovered, as ICM credits it, or that it
  *      recovered none, and nothing where that is unknown (host-v2-floor.test.ts R81; host-v2-reasoning-credit.test.ts).
  */
@@ -18,10 +16,11 @@ import assert from "node:assert/strict"
 import { createA3Fixture, model as CLAUDE, tool } from "./host-v2-a3-phaseb-fixture"
 import { createTestSessionState } from "./ordinary-epoch-fixture.js"
 import { buildOverflowDirectiveText, outputInBase, projectOverflow } from "../lib/messages/overflow-protection.js"
-import { createPostApplicationStatus, isStatusOnlyNotice, preparationKeyRow } from "../lib/host/v2/post-application-status.js"
 import { createExecuteTool } from "../lib/tools/execute.js"
 import { createCompressTool } from "../lib/tools/compress.js"
 import { acceptedQueueRecovered } from "../lib/host/v2/floor.js"
+import { guardRemovalApplication } from "../lib/accounting/removal-guard.js"
+import { formatTokenCount } from "../lib/ui/utils.js"
 import { defaultConfig, deepCloneConfig, resolveEnrolledContextAwarenessPolicy } from "../lib/config.js"
 import { withLegacyProtection } from "./legacy-protection-fixture.js"
 import { activeOrdinaryCounter, countBody } from "../lib/state/ordinary-accounting.js"
@@ -36,28 +35,8 @@ const at = (h: Fixture) => (h.core.drive.snapshot().clock + 1) * 100
 type Fixture = Awaited<ReturnType<typeof createA3Fixture>>
 
 // ================================================================
-// C-2 — the status figure an application made stale is withheld
+// Shared: an execute-management call on a real fixture row
 // ================================================================
-
-const STATUS = "ICM · [context: "
-const WITHHELD = "Post-application status withheld"
-/** Whether any request message carries this exact text (its JSON form, newlines included). */
-const carries = (messages: any[], text: string) => messages.some((m) => textOf(m).includes(JSON.stringify(text).slice(1, -1)))
-const postApplicationLogs = (h: Fixture, from = 0) => h.logs.slice(from).filter((l) => /^Post-application status/.test(l.message))
-
-/** A staged queue, then a new turn: the next preparation stores a status figure (3117's trigger). */
-async function stagedTurn(carrier: "allow" | "refuse", stage = true) {
-    const h = await createA3Fixture({ carrier })
-    h.state().contextAwareness.activated = true
-    await h.prepare("msg_warm"); await h.complete("msg_warm", 40100)
-    h.state().contextAwareness.managementPhaseActive = true
-    if (stage) {
-        const staged = await h.stage(SUMMARY)
-        await h.complete("msg_stage", 40400, [tool("call_stage", "staged", "compress", staged.args)])
-    }
-    h.append({ id: "msg_user2", type: "user", text: "continue please" })
-    return h
-}
 
 async function executeAt(h: Fixture, model: any = CLAUDE, id = "msg_execute", call = "call_execute") {
     h.append({ id, type: "assistant", agent: "build", model,
@@ -66,242 +45,6 @@ async function executeAt(h: Fixture, model: any = CLAUDE, id = "msg_execute", ca
     return createExecuteTool(h.toolContext).execute({} as any, h.invocation(id, call))
         .then(String, (error) => assert.fail(`execute-management threw: ${error}`))
 }
-
-/** The request after `msg_execute`: whether the figure stored at `msg_execute`'s preparation is in it. */
-async function afterResponse(h: Fixture, step: Awaited<ReturnType<Fixture["prepare"]>>, content: any[]) {
-    await h.complete("msg_execute", undefined, content, { tokens: tokens(step.projection.figure, 100) })
-    const prep = h.writes.find((w) => w.key === "prep:msg_execute")
-    assert.ok(prep && prep.text.startsWith(STATUS), `premise: a status-only figure was stored at the executing request: ${prep?.text}`)
-    const from = h.logs.length
-    const next = await h.prepare("msg_after")
-    const messages = next.request.messages as any[]
-    return { prep, next, messages, shown: carries(messages, prep!.text), from }
-}
-
-describe("CP-ctx-094 C-2 — a status figure stored before an application that its own response applied is withheld", () => {
-    it("POSITIVE (3117's shape): the figure is kept out of the next request by a Core omission; the next figure follows one request later; nothing already sent changes", async () => {
-        const h = await stagedTurn("refuse")
-        try {
-            const step = await h.prepare("msg_execute")
-            const result = await executeAt(h)
-            assert.match(result, /^Executed: 1 op, /)
-            const { prep, next, messages, shown, from } = await afterResponse(h, step, [tool("call_execute", result, "execute-management", {})])
-            assert.ok(messages.some((m) => textOf(m).includes("Executed: 1 op")), "the execute result is in view")
-            assert.equal(shown, false, `the pre-application figure is withheld: ${prep!.text}`)
-            const logs = postApplicationLogs(h, from)
-            assert.deepEqual(logs.map((l) => l.message), [WITHHELD], JSON.stringify(logs))
-            const omission = h.commits.find((c: any) => c.records?.some((r: any) => r.kind === "omit" && r.meta?.kind === "floor")) as any
-            assert.equal(omission.author.kind, "preparation")
-            assert.deepEqual(omission.records.map((r: any) => [r.kind, r.meta]), [["omit", { v: 2, kind: "floor" }]],
-                "the carrier-less omission every ICM build reads, not a new record kind")
-            assert.ok(step.projection.figure > next.projection.figure, "premise: it described the request before the application")
-            // The next preparation's own figure is stored now and first read one request later (1964), plain.
-            const after = h.writes.find((w) => w.key === "prep:msg_after")
-            assert.ok(after && after.text.includes(STATUS), `the next figure is stored as usual: ${after?.text}`)
-            await h.complete("msg_after", next.projection.figure + 50)
-            const later = await h.prepare("msg_later")
-            const laterMessages = later.request.messages as any[]
-            assert.ok(carries(laterMessages, after!.text), "the fresh figure arrives at the following request")
-            assert.ok(!carries(laterMessages, prep!.text), "the omission is durable")
-            // Nothing presented before changes: the earlier request is a prefix of the later one.
-            for (const [index, message] of messages.entries())
-                assert.equal(textOf(laterMessages[index]), textOf(message), `message ${index} of the request after the execute is unchanged`)
-        } finally { await h.close() }
-    })
-
-    it("ROBUST: the withheld row stays numbered but unseen, and a later compress whose range spans it stages and applies", async () => {
-        const h = await stagedTurn("refuse")
-        try {
-            const step = await h.prepare("msg_execute")
-            const result = await executeAt(h)
-            const { prep, next } = await afterResponse(h, step, [tool("call_execute", result, "execute-management", {})])
-            await h.complete("msg_after", next.projection.figure + 50)
-            h.append({ id: "msg_user3", type: "user", text: "now compress" })
-            const view = await h.core.domain.view(h.sid as any, { presented: false })
-            const hidden = view.rows.find((row: any) => h.inbox.get("prep:msg_execute")?.id === row.id)
-            assert.ok(hidden && hidden.ordinal !== undefined, `premise: the withheld row keeps its ordinal: ${prep!.text}`)
-            const ref = (id: string) => `msg${String(view.rows.find((row: any) => row.id === id)!.ordinal).padStart(4, "0")}`
-            h.state().contextAwareness.managementPhaseActive = true
-            const args = { topic: "span", content: { startId: ref("msg_warm"), endId: ref("msg_after"), summary: SUMMARY } }
-            await h.prepare("msg_span")
-            h.append({ id: "msg_span", type: "assistant", agent: "build", model: CLAUDE, content: [tool("call_span", "staged", "compress", args)],
-                finish: "tool-calls" })
-            const staged = String(await createCompressTool(h.toolContext).execute(args as any, h.invocation("msg_span", "call_span")))
-            assert.match(staged, /^Queued compress for message range/, staged)
-            await h.complete("msg_span", 50_000, [tool("call_span", staged, "compress", args)])
-            const s2 = await h.prepare("msg_x2")
-            const applied = await executeAt(h, CLAUDE, "msg_x2", "call_x2")
-            assert.match(applied, /^Executed: 1 op, /, applied)
-            await h.complete("msg_x2", undefined, [tool("call_x2", applied, "execute-management", {})], { tokens: tokens(s2.projection.figure, 100) })
-            const last = await h.prepare("msg_y")
-            assert.ok(!last.rows.some((row: any) => row.message.id === hidden!.id), "still unseen")
-            assert.ok(last.rows.some((row: any) => row.message.id === "msg_user2"), "the protected user message the range spans is kept")
-        } finally { await h.close() }
-    })
-
-    it("CONTROL (staging only): a figure stored while a queue stands, read after a response that did not apply, is shown and costs no read", async () => {
-        const h = await stagedTurn("refuse")
-        try {
-            const step = await h.prepare("msg_execute")
-            const { shown, from } = await afterResponse(h, step, [tool("call_read", "evidence text", "read", { path: "a.ts" })])
-            assert.equal(shown, true, "the figure is true: nothing applied")
-            assert.equal(h.state().stagedOps.length, 1, "premise: the queue still stands")
-            assert.deepEqual(postApplicationLogs(h, from), [], "no application, so the withholding step does not run")
-        } finally { await h.close() }
-    })
-
-    it("CONTROL (empty queue): an execute with nothing staged applies nothing; the figure is shown", async () => {
-        const h = await stagedTurn("refuse")
-        try {
-            const step = await h.prepare("msg_execute")
-            h.state().stagedOps.length = 0 // the queue is gone by the time the response executes
-            const result = await executeAt(h)
-            assert.doesNotMatch(result, /^Executed: /, `premise: nothing applied: ${result}`)
-            const { shown, from } = await afterResponse(h, step, [tool("call_execute", result, "execute-management", {})])
-            assert.equal(shown, true)
-            assert.deepEqual(postApplicationLogs(h, from), [])
-        } finally { await h.close() }
-    })
-
-    it("CONTROL (no application by the row, however flagged): only a Core commit by the response's own call counts", async () => {
-        const h = await stagedTurn("refuse")
-        try {
-            const step = await h.prepare("msg_execute")
-            h.state().stagedOps.length = 0
-            const result = await executeAt(h)
-            h.state().managementAppliedSinceNotice = true // the in-memory hint alone
-            const { shown, from } = await afterResponse(h, step, [tool("call_execute", result, "execute-management", {})])
-            assert.equal(shown, true)
-            assert.deepEqual(postApplicationLogs(h, from).map((l) => [l.message, l.data?.reason]),
-                [["Post-application status kept", "no application by its row"]])
-        } finally { await h.close() }
-    })
-
-    it("CONTROL (notice with more than a figure): a notice carrying anything besides status lines is kept whole", async () => {
-        const h = await stagedTurn("refuse")
-        try {
-            h.state().noticeDelivery.phaseLine = "an earlier phase line" // the phase line is restated beside the figure
-            const step = await h.prepare("msg_execute")
-            const result = await executeAt(h)
-            assert.match(result, /^Executed: 1 op, /)
-            await h.complete("msg_execute", undefined, [tool("call_execute", result, "execute-management", {})],
-                { tokens: tokens(step.projection.figure, 100) })
-            const prep = h.writes.find((w) => w.key === "prep:msg_execute")
-            assert.ok(prep && /MANAGEMENT PHASE/.test(prep.text) && prep.text.includes(STATUS), `premise: phase line and figure: ${prep?.text}`)
-            const from = h.logs.length
-            const next = await h.prepare("msg_after")
-            assert.ok(carries(next.request.messages as any[], prep!.text), "kept whole")
-            assert.deepEqual(postApplicationLogs(h, from), [])
-        } finally { await h.close() }
-    })
-
-    it("CONTROL (already read): a reply generated after the notice means it was presented; it is never removed then", async () => {
-        const h = await stagedTurn("refuse")
-        try {
-            const step = await h.prepare("msg_execute")
-            const result = await executeAt(h)
-            await h.complete("msg_execute", undefined, [tool("call_execute", result, "execute-management", {})],
-                { tokens: tokens(step.projection.figure, 100) })
-            h.promote()
-            h.append({ id: "msg_reply", type: "assistant", agent: "build", model: CLAUDE, content: [{ type: "text", text: "noted" }],
-                time: { created: at(h), completed: at(h) + 1 }, finish: "stop" })
-            const prep = h.writes.find((w) => w.key === "prep:msg_execute")!
-            const from = h.logs.length
-            const next = await h.prepare("msg_after")
-            assert.ok(carries(next.request.messages as any[], prep.text))
-            assert.deepEqual(postApplicationLogs(h, from).map((l) => [l.message, l.data?.reason]),
-                [["Post-application status kept", "already read"]])
-        } finally { await h.close() }
-    })
-
-    it("CONTROL: under request-only (allow) delivery nothing is stored, so nothing is withheld", async () => {
-        const h = await stagedTurn("allow")
-        try {
-            const step = await h.prepare("msg_execute")
-            assert.ok(JSON.stringify(step.tail).includes(STATUS))
-            const result = await executeAt(h)
-            await h.complete("msg_execute", undefined, [tool("call_execute", result, "execute-management", {})],
-                { tokens: tokens(step.projection.figure, 100) })
-            const from = h.logs.length
-            await h.prepare("msg_after")
-            assert.ok(!h.writes.some((w) => w.key === "prep:msg_execute"), "nothing stored under allow")
-            assert.deepEqual(postApplicationLogs(h, from), [])
-        } finally { await h.close() }
-    })
-
-    it("UNIT: status-only notices and preparation keys", () => {
-        const plain = "ICM · [context: ~42.4K/958.0K tokens (~4%) | ~915.6K before model input limit, ICM-derived estimate]"
-        const advisory = "ICM · [context: ~800K/1.0M tokens (~80%) — context approaching the advisory threshold. Consider whether your current context allocation serves your goals.]"
-        assert.equal(isStatusOnlyNotice(plain), true)
-        assert.equal(isStatusOnlyNotice(`${advisory}\n`), true)
-        for (const mixed of [`ICM · MANAGEMENT PHASE · cycle 1\n${plain}`, `${plain}\n<context-topology>`, "", "ICM · WORK PHASE"])
-            assert.equal(isStatusOnlyNotice(mixed), false, mixed)
-        assert.equal(preparationKeyRow("prep:msg_a"), "msg_a")
-        assert.equal(preparationKeyRow("prep:msg_a:floor"), "msg_a")
-        for (const other of ["reset:msg_a", "prep:", "prep:msg_a:other"]) assert.equal(preparationKeyRow(other), undefined, other)
-    })
-})
-
-describe("CP-ctx-094 C-2 — Core loading a request before the omission lands", () => {
-    /** A Core stand-in: one notice row after its row, one application by its call. */
-    function fakeCore() {
-        let revision = 10
-        const records: any[] = [{ id: "app", kind: "replace", targets: [], createdSeq: 10, supersedes: [], masked: false }]
-        const commits: any[] = []
-        const view = async () => ({ revision, rows: [
-            { seq: 1, id: "msg_a", type: "assistant", keepOnly: false },
-            { seq: 2, id: "msg_note", type: "synthetic", keepOnly: false },
-        ], records: records.map((r) => ({ ...r })), commits: [{ revision: 10, authorKind: "tool-call", authorMessageID: "msg_a", authorSeq: 1, deltaStale: false }],
-        template: null }) as any
-        const commit = async (_id: unknown, batch: any) => {
-            commits.push(batch)
-            revision++
-            for (const record of batch.records) records.push({ ...record, targets: ["msg_note"], createdSeq: revision, supersedes: [], masked: false })
-            for (const id of batch.retire ?? []) records.find((r) => r.id === id).retired = { reason: "owner", rev: revision }
-            return { ok: true, revision } as any
-        }
-        return { core: { view, commit }, commits, records, revision: () => revision }
-    }
-    const SID = "ses_fake" as any
-    const setup = () => {
-        const fake = fakeCore(), entry = {}, logs: string[] = []
-        const status = createPostApplicationStatus({ core: fake.core as any, log: (_id, message) => logs.push(message) })
-        status.noticeStored(entry, "prep:msg_a", "ICM · [context: ~1K/2K tokens (~50%)]", "msg_note")
-        return { fake, entry, logs, status }
-    }
-
-    it("POSITIVE: loaded after the omission, nothing is restored", async () => {
-        const { fake, entry, status } = setup()
-        const mark = status.mark(entry)
-        assert.equal(await status.withhold(SID, entry, true, mark), "withheld")
-        status.presented(entry, fake.revision())
-        assert.equal(await status.restoreLate(SID, entry), undefined)
-        assert.equal(fake.commits.length, 1)
-    })
-
-    it("LATE: a request loaded from an earlier revision read the row; the next preparation retires the omission", async () => {
-        const { fake, entry, status } = setup()
-        assert.equal(await status.withhold(SID, entry, true, status.mark(entry)), "withheld")
-        status.presented(entry, fake.revision() - 1)
-        assert.equal(await status.restoreLate(SID, entry), "restored")
-        assert.deepEqual(fake.commits.at(-1).retire, [fake.commits[0].records[0].id])
-        assert.equal(await status.restoreLate(SID, entry), undefined, "once")
-    })
-
-    it("LOADED: Core projected this request before the step ran; the row is kept", async () => {
-        const { fake, entry, status } = setup()
-        const mark = status.mark(entry)
-        status.presented(entry, fake.revision())
-        assert.equal(await status.withhold(SID, entry, true, mark), "kept")
-        assert.equal(fake.commits.length, 0)
-    })
-
-    it("NOT APPLIED: without the application hint the step does nothing", async () => {
-        const { fake, entry, status } = setup()
-        assert.equal(await status.withhold(SID, entry, false, status.mark(entry)), undefined)
-        assert.equal(fake.commits.length, 0)
-    })
-})
 
 
 // ================================================================
@@ -712,5 +455,65 @@ describe("CP-ctx-094 C-4 (CP-ctx-085 D-11) - the applied queue's figure is the c
         assert.equal(acceptedQueueRecovered(2_375), 2_375)
         assert.equal(acceptedQueueRecovered(undefined), null)
         assert.equal(acceptedQueueRecovered(Number.NaN), null)
+    })
+})
+
+// ================================================================
+// C-5 - the operator's execute receipt states what the installed count credits (r10 review B2)
+// ================================================================
+
+/** A real compress staged and executed; `meter` is the reading the queue is valued against (80: contradicted). */
+async function receiptScene(reading: boolean, meter: number) {
+    const h = await createA3Fixture({ carrier: "refuse", change: (config) => {
+        config.manageNotification = "detailed"; config.manageNotificationType = "chat" } })
+    const notes: any[] = []
+    ;(h.toolContext.client as any).session.note = async (note: any) => { notes.push(note); return { id: "msg_operator_note" } }
+    h.state().contextAwareness.activated = true
+    await h.prepare("msg_warm"); await h.complete("msg_warm", 40100)
+    h.state().contextAwareness.managementPhaseActive = true
+    const staged = await h.stage(SUMMARY)
+    await h.complete("msg_stage", meter, [tool("call_stage", "staged", "compress", staged.args)])
+    h.append({ id: "msg_turn", type: "user", text: "continue please" })
+    await h.prepare("msg_execute", 0, reading ? {} : { reading: null })
+    const before = h.state().contextAwareness.lastTokenCount
+    const result = await executeAt(h)
+    assert.match(result, /^Executed: 1 op/)
+    const commit = h.commits.findLast((c: any) => c.author?.kind === "tool-call") as any
+    const scope = commit?.delta?.scopes?.[0]
+    // Independent of the producer: the removal guard over the commit's own recorded removal, from the count it began at.
+    let credit: number | null = null
+    if (before !== null && scope?.removal) {
+        const guard = guardRemovalApplication(before, scope.beforePost, scope.removal)
+        credit = guard.preDelta + guard.postDelta
+    }
+    return { h, notes, before, raw: commit?.delta?.total as number | undefined, credit }
+}
+
+describe("CP-ctx-094 C-5 - the operator's execute receipt states the count's credited change, from real executes", () => {
+    it("HEALTHY reading: the receipt states the credited amount", async () => {
+        const { h, notes, credit } = await receiptScene(true, 40400)
+        try {
+            assert.ok(credit !== null && credit > 0, `premise: the guard credits the removal: ${credit}`)
+            assert.equal(notes.at(-1)?.title, `ICM · Executed management queue: 1 op, ~${formatTokenCount(credit!)} recovered`)
+            assert.ok(notes.at(-1)?.body.includes(` — ~${formatTokenCount(credit!)} recovered; session total `), notes.at(-1)?.body)
+        } finally { await h.close() }
+    })
+    it("CONTRADICTED reading (80 tokens): the raw removal is positive, the credit is not; the receipt recovers none", async () => {
+        const { h, notes, raw, credit } = await receiptScene(true, 80)
+        try {
+            assert.ok(typeof raw === "number" && raw > 0, `premise: the queue removed content: ${raw}`)
+            assert.ok(credit !== null && credit <= 0, `premise: the guard denied the removal: ${credit}`)
+            assert.equal(notes.at(-1)?.title, "ICM · Executed management queue: 1 op, no capacity recovered")
+            assert.ok(!notes.at(-1)?.body.includes(`~${formatTokenCount(raw!)} recovered`), "never the raw removal")
+        } finally { await h.close() }
+    })
+    it("NO READING: no count exists, so nothing is credited and the receipt states no amount", async () => {
+        const { h, notes, before } = await receiptScene(false, 40400)
+        try {
+            assert.equal(before, null, "premise: no count before the execute")
+            assert.equal(h.state().contextAwareness.lastTokenCount, null, "premise: none after it either")
+            assert.equal(notes.at(-1)?.title, "ICM · Executed management queue: 1 op")
+            assert.ok(!/recovered/.test(notes.at(-1)?.body ?? ""), notes.at(-1)?.body)
+        } finally { await h.close() }
     })
 })

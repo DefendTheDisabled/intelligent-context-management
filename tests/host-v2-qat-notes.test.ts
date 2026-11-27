@@ -251,7 +251,8 @@ async function v1Producers() {
 test("Q-AT stage and execute receipts: each producer writes one titled note with pinned v1's chat text; without a writer, v1's chat path", { skip: v1OracleSkip() }, async () => {
     const v1 = await v1Producers()
     const metadata = () => new Map([["call_a", { tool: "read", parameters: { filePath: "src/a.ts" }, step: 1 }]])
-    const applied = { opCount: 2, totalDelta: 1900, perOpSummaries: [
+    // CP-ctx-094 C-5: v2's receipt states the installed count's credited change; v1's, its raw total. Equal here.
+    const applied = { opCount: 2, totalDelta: 1900, creditedRelief: 1900, perOpSummaries: [
         { tool: "prune", beforeTokens: 1200, afterTokens: 0 }, { tool: "compress", beforeTokens: 900, afterTokens: 200 }] }
     const producers = (lib: any, config: any, state: any) => ({
         prune: (client: any) => lib.sendPruneNotification(client, logger, config, state, SESSION, ["call_a"], metadata(), 2100, undefined, {}, process.cwd()),
@@ -277,8 +278,8 @@ test("Q-AT stage and execute receipts: each producer writes one titled note with
         assert.equal(notes.length, 1, `${name}: one note`)
         assert.equal(notes[0].sessionID, SESSION)
         // CP-ctx-085, CP-ctx-094: the execute receipt's one intended difference from pinned v1 is its total, now
-        // what the application recovered as ICM credits it (here, with no removal guard, the raw total the count
-        // was credited with). Every other byte, and every other producer, keeps v1's text.
+        // what the application recovered as ICM credits it (here equal to v1's raw total). Every other byte, and
+        // every other producer, keeps v1's text.
         const recovered = /total ~(\S+) recovered;/g
         const spans = name === "execute" ? [...expected[0].matchAll(recovered)] : []
         if (name === "execute") assert.equal(spans.length, 1, "pinned v1's execute body states its total once")
@@ -303,18 +304,21 @@ test("Q-AT stage and execute receipts: each producer writes one titled note with
 })
 test("CP-ctx-094 (CP-ctx-085 T-R1): the execute receipt states what the application recovered as ICM credits it, on the note, chat and toast channels", async () => {
     const guard = (preDelta: number, postDelta: number) => ({ preDelta, postDelta, preCount: 0, postCount: 0, count: 0, withheldCredit: false, degraded: false })
-    const cases: { totalDelta: number; removalGuard?: object; phrase: string | null }[] = [
-        { totalDelta: 1900, phrase: "~1.9K tokens recovered" },
-        { totalDelta: 0, phrase: "no capacity recovered" },
-        { totalDelta: -31, phrase: "no capacity recovered" },
-        // With a removal guard, its credit, not the raw total: here it credits less than the raw removal.
-        { totalDelta: 1900, removalGuard: guard(450, 50), phrase: "~500 tokens recovered" },
-        { totalDelta: 1900, removalGuard: guard(-30, 0), phrase: "no capacity recovered" },
-        // Unknown: no amount, the rest of the receipt unchanged.
-        { totalDelta: Number.NaN, phrase: null },
+    const cases: { totalDelta: number; creditedRelief?: number; removalGuard?: object; phrase: string | null }[] = [
+        { totalDelta: 1900, creditedRelief: 1900, phrase: "~1.9K tokens recovered" },
+        { totalDelta: 1900, creditedRelief: 0, phrase: "no capacity recovered" },
+        { totalDelta: -31, creditedRelief: -31, phrase: "no capacity recovered" },
+        // The installed count's credit, not the raw total: here it credits less than the raw removal, or nothing.
+        { totalDelta: 1900, creditedRelief: 500, removalGuard: guard(450, 1450), phrase: "~500 tokens recovered" },
+        { totalDelta: 2057, creditedRelief: -38, removalGuard: guard(-38, 2095), phrase: "no capacity recovered" },
+        // Unknown (no count installed from the valuation, or not a number): no amount, the rest unchanged; the
+        // installed adjustment's raw partition and the raw total never stand in for it (r10 review B2).
+        { totalDelta: 1900, phrase: null },
+        { totalDelta: 2057, removalGuard: guard(-38, 2095), phrase: null },
+        { totalDelta: 1900, creditedRelief: Number.NaN, phrase: null },
     ]
-    for (const { totalDelta, removalGuard, phrase } of cases) {
-        const applied = { opCount: 1, totalDelta, ...(removalGuard ? { removalGuard } : {}),
+    for (const { totalDelta, creditedRelief, removalGuard, phrase } of cases) {
+        const applied = { opCount: 1, totalDelta, ...(creditedRelief === undefined ? {} : { creditedRelief }), ...(removalGuard ? { removalGuard } : {}),
             perOpSummaries: [{ tool: "compress", beforeTokens: 0, afterTokens: 31 }] } as any
         const config = deepCloneConfig(defaultConfig)
         const notes: any[] = [], prompts: string[] = [], toasts: any[] = []
