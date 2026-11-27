@@ -261,7 +261,7 @@ export function createIcmV2RequestDriver(options: {
             absentToastShown = true
             try {
                 await options.warn(
-                    `ICM requires acf-main-v2's notice stack (missing ${missing}). Using stored notices.`,
+                    `ICM requires the notice stack of acf-opencode v2.2.5-acf.1 or later (missing ${missing}). Using stored notices.`,
                 )
             } catch (error) {
                 logger(id).error("Notice stack operator warning failed", { error: String(error) })

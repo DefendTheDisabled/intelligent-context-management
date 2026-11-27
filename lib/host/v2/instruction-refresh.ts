@@ -23,7 +23,7 @@ export const INSTRUCTION_REFRESH_DESCRIPTION =
 
 /** I-1: the activation report on an ACF host without the seam (one entry per activation). */
 export const INSTRUCTION_REFRESH_ABSENT =
-    "ICM: instruction refresh is unavailable; this OpenCode build has no session.refreshInstructions (acf-main-v2 42a5a07612 or later). Without this OpenCode patch, instruction changes keep arriving as separate updates and agents cannot consolidate them."
+    "ICM: instruction refresh is unavailable; this OpenCode build has no session.refreshInstructions (acf-opencode v2.2.5-acf.1 or later). Without this OpenCode patch, instruction changes keep arriving as separate updates and agents cannot consolidate them."
 
 type RefreshSeam = (input: { sessionID: string }) => Promise<{ status?: unknown; retired?: unknown } | undefined>
 
