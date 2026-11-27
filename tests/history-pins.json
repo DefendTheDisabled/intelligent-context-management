@@ -193,9 +193,9 @@
             "sites": { "tests/instruments/icm3-a1-spec.ts": ["b4d32ba57533f7199adafdb9a931022b9ca6a148"] }
         },
         {
-            "commit": "314114bdcd210d48940d59bc0c3a8cd0e6a6b362",
+            "commit": "8209fc08d9b96d842bfbb3b64ad652d943ebd867",
             "use": "CP-ctx-091's base: the prompt sources and renders before its fences, read by its contract test",
-            "sites": { "tests/cp091-prompt-contract.test.ts": ["314114bd"] }
+            "sites": { "tests/cp091-prompt-contract.test.ts": ["8209fc08"] }
         }
     ]
 }
