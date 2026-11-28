@@ -379,6 +379,28 @@ describe("CP-ctx-099 cache anchor: staged, dispatched, pending (§8 items 3-5)",
         assert.equal(run([change(13, "msg1")]), undefined, "a newer change in the floor's receipt view (moved presentation)")
         assert.equal(run([change(13, "msg8")]), "ctx_k5", "a newer change after the anchor")
     })
+    it("r3 M02: a later application clears an earlier pending anchor when a change since that anchor's application reaches it", () => {
+        const s = scene(), ops = [prune(1, ["c6"])]
+        const after = (target: string) => {
+            const anchors = createCacheAnchors<object>(), slot = {}
+            anchors.project(slot, facts(s, "a", 10), ops, s.basis)
+            anchors.prepared(slot, facts(s, "a", 10))
+            anchors.applied(slot, 12, 6, quiet)
+            anchors.applied(slot, 14, 6, { ...quiet, records: [{ id: "x13", kind: "replace", createdSeq: 13, targets: [target] }] })
+            return anchors.inspect(slot)!.pending?.anchor.row
+        }
+        assert.equal(after("msg7"), "ctx_k5", "control: the change since lies after the anchor")
+        assert.equal(after("msg2"), undefined, "a change at revision 13, between the two applications, before the anchor")
+    })
+    it("a normalized application's footprint is unknown, so it clears an earlier pending anchor and arms nothing", () => {
+        const s = scene(), anchors = createCacheAnchors<object>(), slot = {}, ops = [prune(1, ["c6"])]
+        anchors.project(slot, facts(s, "a", 10), ops, s.basis)
+        anchors.prepared(slot, facts(s, "a", 10))
+        anchors.applied(slot, 12, 6, quiet)
+        anchors.ownApplication(slot, { view: quiet, revision: 13, records: [{ id: "w", kind: "replace", target: { messageID: "msg7" } }],
+            supersede: [], retire: [], closure: [], normalized: true, opCount: 1 } as any)
+        assert.equal(anchors.inspect(slot)!.pending, undefined)
+    })
     it("r3 M02: no pending anchor on a render older than its application; a row the request no longer carries clears it", () => {
         const s = scene(), anchors = createCacheAnchors<object>(), slot = {}, ops = [prune(1, ["c6"])]
         anchors.project(slot, facts(s, "a", 10), ops, s.basis)

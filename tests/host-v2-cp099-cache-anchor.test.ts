@@ -80,6 +80,28 @@ test("CP-ctx-099 S02: an execute that replaces an earlier block arms the anchor 
     } finally { await h.close() }
 })
 
+// Review r3 M04: a state-only commit accounting did not observe, between the application and the next request, makes that
+// request's accounting refresh. The refresh sets recordRevision to the head, but the record watermark stays at the last
+// record change, so the pending anchor still serves the request it exists for.
+test("CP-ctx-099 r3 M04: an unobserved state-only commit after execute keeps the pending anchor for the next request", async () => {
+    const h = await createA3Fixture({ apiFeatures: [CACHE_ANCHOR_FEATURE] })
+    try {
+        h.window(12000)
+        const anchorOf = (step: any) => (step.projection as any).cacheAnchor?.row ?? null
+        await h.prepare("msg_base")
+        await h.stage(SUMMARY, "msg0003")
+        const before = anchorOf(await h.prepare("msg_mid"))
+        assert.ok(before, "PREMISE: the staged anchor")
+        await h.execute()
+        const head = h.core.drive.snapshot().revision
+        const stateOnly = await h.core.domain.commit(h.sid as any, { base: head, author: { kind: "preparation" }, records: [] } as any)
+        assert.ok(stateOnly.ok, "PREMISE: a state-only commit at the head")
+        assert.equal(anchorOf(await h.prepare("msg_after")), before)
+        assert.ok(!h.logs.some((entry) => entry.message === "ICM cache anchor cleared" && (entry.data as any)?.reason === "intervening-commit"),
+            JSON.stringify(h.logs.filter((entry) => entry.message.startsWith("ICM cache anchor"))))
+    } finally { await h.close() }
+})
+
 // The floor path, after CP-ctx-094's "B1 FLOOR CONSISTENCY" scene: overflow protection's tier zero applies a staged
 // compress that alone reaches the recovery target, with no withholding.
 const BIG = Array.from({ length: 800 }, (_, i) => `line ${i} records measured evidence value ${i * 7919 % 10007}`).join("\n")
