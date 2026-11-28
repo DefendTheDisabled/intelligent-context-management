@@ -87,6 +87,8 @@ export interface IcmV2ComposedDriverServices extends IcmV2DriverServices {
     /** R77: await inside the already-captured restoration closure's lane, before running it. */
     prepareRestoreSelection(facts: PreRenderFacts): Promise<void>
     invalidateSelection(sessionID: Session.ID): void
+    /** CP-ctx-099 review r4 M01: discard the session's cache-anchor state at a lifecycle discontinuity. */
+    resetCacheAnchors(sessionID: Session.ID): void
     forget(sessionID: Session.ID): void
     dispose(): void
     /** Re-render the proven post-floor presentation, never spend another policy step. */
@@ -506,6 +508,10 @@ export function createIcmV2DriverServices(options: {
     // review r3 M04: the anchor service's record watermark. A slot with no accounting facts has none, so nothing it
     // retained is provably current: Infinity declines.
     const anchorWatermark = (slot: { accounting?: { recordChangeRevision?: number } | null }) => slot.accounting?.recordChangeRevision ?? Infinity
+    // review r4 M01: a lifecycle discontinuity discards all of the session's anchor state. Never throws.
+    const resetCacheAnchors = (id: string) => {
+        try { const slot = options.getSlot(id as Session.ID); if (slot) cacheAnchors.reset(slot, logger.forSession(id)) } catch {}
+    }
 
     const applied: IcmV2Accounting["applied"] = (...args) => {
         kernel.applied(...args)
@@ -884,7 +890,10 @@ export function createIcmV2DriverServices(options: {
             restoreSelection.invalidate(id)
             // S2: every lifecycle event drops the session's stored-row index (design section 11.3).
             rows?.drop(id, "lifecycle")
+            // CP-ctx-099 review r4 M01: and its cache-anchor evidence.
+            resetCacheAnchors(id)
         },
+        resetCacheAnchors,
         beginContext,
         forget(id) {
             advancedOwn.delete(id)

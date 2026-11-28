@@ -456,6 +456,44 @@ describe("CP-ctx-099 cache anchor: staged, dispatched, pending (§8 items 3-5)",
         assert.equal(anchors.project(slot, facts(s, "c", 14), ops, s.basis, undefined, 11), undefined, "a record changed after the read")
         assert.equal(anchors.project(slot, facts(s, "d", 14), ops, s.basis, undefined, Infinity), undefined, "no watermark: the driver's Infinity")
     })
+    it("r4 M01: a lifecycle reset discards every anchor state and fences an in-flight render", () => {
+        const s = scene(), anchors = createCacheAnchors<object>(), slot = {}, ops = [prune(1, ["c6"])]
+        anchors.project(slot, facts(s, "a", 10), ops, s.basis)
+        anchors.prepared(slot, facts(s, "a", 10))
+        anchors.applied(slot, 12, 6, quiet)
+        assert.equal(anchors.inspect(slot)!.pending?.anchor.row, "ctx_k5", "PREMISE: armed")
+        const ticket = anchors.begin(slot)
+        anchors.reset(slot)
+        assert.equal(anchors.inspect(slot), undefined, "nothing left")
+        assert.equal(anchors.project(slot, facts(s, "b", 12), [], null, undefined, undefined, ticket), undefined, "the render begun before the reset")
+        assert.equal(anchors.project(slot, facts(s, "c", 12), [], null), undefined, "no pending anchor")
+    })
+    it("r4 S01: an older render without the row leaves the pending anchor; a current render then carries it", () => {
+        const s = scene(), anchors = createCacheAnchors<object>(), slot = {}, ops = [prune(1, ["c6"])]
+        anchors.project(slot, facts(s, "a", 10), ops, s.basis)
+        anchors.prepared(slot, facts(s, "a", 10))
+        anchors.applied(slot, 12, 6, quiet)
+        const gone = scene(); gone.messages.splice(3, 1)
+        assert.equal(anchors.project(slot, facts(gone, "late", 11), [], null), undefined, "an older render lacking the row")
+        assert.equal(anchors.inspect(slot)!.pending?.anchor.row, "ctx_k5", "kept")
+        assert.equal(anchors.project(slot, facts(s, "b", 12), [], null), "ctx_k5")
+    })
+    it("r4 S01: an anchor armed past a later change is discarded by the next project once the watermark passes it", () => {
+        const s = scene(), anchors = createCacheAnchors<object>(), slot = {}, ops = [prune(1, ["c6"])]
+        anchors.project(slot, facts(s, "a", 10), ops, s.basis)
+        anchors.prepared(slot, facts(s, "a", 10))
+        anchors.floorApplied(slot, 12, { view: { ...quiet, records: [{ id: "x13", kind: "replace", createdSeq: 13, targets: ["msg8"] }] },
+            records: [{ id: "o", kind: "omit", intervals: [{ lo: 6, hi: 7 }] }], supersede: [], retire: [], closure: [], normalized: false } as any)
+        assert.equal(anchors.inspect(slot)!.pending?.anchor.row, "ctx_k5", "armed: the change at 13 lies after the anchor")
+        assert.equal(anchors.project(slot, facts(s, "b", 13), [], null, undefined, 13), undefined, "conservative: the watermark passed 12")
+    })
+    it("r4 S02: the stored bound holds no closure over its basis", () => {
+        const s = scene(), anchors = createCacheAnchors<object>(), slot = {}
+        assert.equal(anchors.project(slot, facts(s, "a", 10), [prune(1, ["c6"])], s.basis), "ctx_k5")
+        const bound = anchors.inspect(slot)!.bound as Record<string, unknown>
+        assert.deepEqual(Object.keys(bound).sort(), ["basis", "earliest", "key"])
+        assert.ok(Object.values(bound).every((value) => typeof value !== "function"))
+    })
     it("an internal error yields no anchor and the answer path continues", () => {
         const anchors = createCacheAnchors<object>(), slot = {}
         const broken = { assistantMessageID: "a", attempt: 0, revision: 1, request: { messages: null as any }, sources: new Map() }

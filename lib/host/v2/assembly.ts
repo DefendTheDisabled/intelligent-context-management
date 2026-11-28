@@ -53,6 +53,7 @@ export interface IcmV2DriverServices {
     /** Complete a pending own application before CP-077 or any other later writer. */
     settle?: (facts: PreRenderFacts) => Promise<void>
     invalidateSelection?: (sessionID: Session.ID) => void
+    resetCacheAnchors?: (sessionID: Session.ID) => void
     resetDelivery?: {
         lifecycle: (event: LifecycleEvent, view: View, state: SessionState) => Promise<unknown>
     }
@@ -209,8 +210,9 @@ export async function assembleIcmV2Driver(
             }
             if (event.type === "fork") return driver.fork(event)
         },
-        // The typed lifecycle observer above owns the reason.
-        invalidatePlaceholders: () => {},
+        // The typed lifecycle observer above owns the reason. CP-ctx-099 review r4 M01: a reconcile publication, the
+        // missed-event repair included, also discards the session's cache-anchor state.
+        invalidatePlaceholders: (sessionID) => services.resetCacheAnchors?.(sessionID),
         queueDropped: services.queueDropped,
         // The Core hook frame and pure owns predicate already exist. Native
         // registrations follow the handshake, never a temporary false owns answer.

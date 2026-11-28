@@ -245,9 +245,10 @@ export interface RenderTicket { readonly slot: object; readonly token: object }
 type Arming = "arm" | "no-operation" | "normalized"
 
 interface SessionAnchors {
-    /** The bound for the current queue, from one basis known current when it was computed (D5; review r3 M04). */
-    bound?: { readonly key: string; readonly basis: WeakRef<object>; readonly earliest: number; readonly seqOf: (row: string) => number | undefined
-        readonly missed: () => boolean }
+    /** The bound for the current queue, from one basis known current when it was computed (D5; review r3 M04). Only the
+     * key, a weak basis reference and the earliest seq: the table is fetched again from its WeakMap with the supplied
+     * basis, so session state holds no closure over the basis (review r4 S02). */
+    bound?: { readonly key: string; readonly basis: WeakRef<object>; readonly earliest: number }
     staged?: Anchor
     /** The newest render's ticket token; `prepared` expires it (review r3 M01). */
     render?: object
@@ -287,18 +288,19 @@ export function createCacheAnchors<Slot extends object>() {
             state.bound = undefined
             once(state, log, "ICM cache anchor unavailable", { reason: "stale-basis", basis: basis.revision, watermark }); return undefined
         }
-        let bound = state.bound?.key === key && state.bound.basis.deref() === basis && !state.bound.missed() ? state.bound : undefined
+        // The table is cached per basis and rechecks a late index miss (review r2 M05, r3 M04).
+        const table = boundTable(basis)
+        if (!table) { state.bound = undefined; once(state, log, "ICM cache anchor unavailable", { reason: "index-miss", ops: ops.length }); return undefined }
+        let bound = state.bound?.key === key && state.bound.basis.deref() === basis ? state.bound : undefined
         if (!bound) {
             state.bound = undefined
-            const table = boundTable(basis)
-            if (!table) { once(state, log, "ICM cache anchor unavailable", { reason: "index-miss", ops: ops.length }); return undefined }
             const earliest = stagedBound(ops, table)
             if (earliest === "unbounded" || !Number.isFinite(earliest)) {
                 once(state, log, "ICM cache anchor unavailable", { reason: "unbounded", ops: ops.length }); return undefined
             }
-            bound = state.bound = { key, basis: new WeakRef(basis), earliest, seqOf: table.row, missed: table.missed }
+            bound = state.bound = { key, basis: new WeakRef(basis), earliest }
         }
-        const selected = selectAnchor(bound.earliest, input.request.messages, input.sources, bound.seqOf)
+        const selected = selectAnchor(bound.earliest, input.request.messages, input.sources, table.row)
         if (typeof selected === "string") { once(state, log, "ICM cache anchor unavailable", { reason: selected, earliest: bound.earliest }); return undefined }
         return selected
     }
@@ -382,6 +384,16 @@ export function createCacheAnchors<Slot extends object>() {
             try { applied(slot, revision, change.normalized ? undefined : footprint(change), change.view, change.normalized ? "normalized" : "arm", log) }
             catch (error) { log?.debug("ICM cache anchor not armed", { reason: "error", error: String(error) }) }
         },
+        /** A lifecycle discontinuity (a typed event, or a reconcile publication after a missed one): every anchor state of the
+         * session goes, the render ticket included. A revert deletes records, so the surviving-record watermark can fall and
+         * cannot see what was removed (review r4 M01). Never throws. */
+        reset(slot: Slot, log?: CacheAnchorLog) {
+            const state = entries.get(slot)
+            if (!state) return
+            entries.delete(slot)
+            if (state.pending || state.dispatched)
+                log?.debug("ICM cache anchor cleared", { reason: "lifecycle", ...(state.pending ? { row: state.pending.anchor.row } : {}) })
+        },
         /** Take this render's ticket before `project` awaits; a ticket a newer render or a preparation replaced publishes
          * nothing (review r3 M01). */
         begin(slot: Slot): RenderTicket {
@@ -415,8 +427,9 @@ export function createCacheAnchors<Slot extends object>() {
                 } else if (pending && pending.dispatches >= PENDING_DISPATCH_CAP) {
                     once(state, log, "ICM cache anchor cleared", { reason: "cap", row: pending.anchor.row, revision: pending.revision })
                     state.pending = undefined
-                } else if (pending && !inRequest(pending.anchor.row, input)) {
-                    // review r3 M02: a row the request no longer carries cannot hold the prefix it was armed for.
+                } else if (pending && input.revision >= pending.revision && !inRequest(pending.anchor.row, input)) {
+                    // review r3 M02: a row the request no longer carries cannot hold the prefix it was armed for. Only a render
+                    // at or after the application decides that; an older one is not this anchor's request (review r4 S01).
                     once(state, log, "ICM cache anchor cleared", { reason: "absent", row: pending.anchor.row, revision: pending.revision })
                     state.pending = undefined
                 }

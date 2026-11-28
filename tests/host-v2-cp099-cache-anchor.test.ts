@@ -102,6 +102,38 @@ test("CP-ctx-099 r3 M04: an unobserved state-only commit after execute keeps the
     } finally { await h.close() }
 })
 
+// Review r4 M01: a revert deletes the application's rows and records while the anchor row survives. The surviving-record
+// watermark cannot see the deletion, so the lifecycle reset is what keeps the stale anchor from going out.
+test("CP-ctx-099 r4 M01: reverting an applied execute discards its pending anchor, though the anchor row survives", async () => {
+    const run = async (revert: boolean) => {
+        const h = await createA3Fixture({ apiFeatures: [CACHE_ANCHOR_FEATURE] })
+        try {
+            h.window(12000)
+            const anchorOf = (step: any) => (step.projection as any).cacheAnchor?.row ?? null
+            await h.prepare("msg_base")
+            await h.stage(SUMMARY, "msg0003")
+            const before = anchorOf(await h.prepare("msg_mid"))
+            assert.ok(before, "PREMISE: the staged anchor")
+            await h.execute()
+            if (revert) {
+                const seq = h.core.drive.snapshot().rows.find((row: any) => (row.message?.id ?? row.id) === "msg_execute")?.seq
+                assert.ok(seq !== undefined, "PREMISE: the execute row")
+                await h.core.drive.revert(seq)
+            }
+            const after = await h.prepare("msg_after")
+            const rows = new Set([...after.sources.values()].map((source: any) => source.row))
+            return { before, anchor: anchorOf(after), kept: rows.has(before), logs: h.logs }
+        } finally { await h.close() }
+    }
+    const control = await run(false)
+    assert.equal(control.anchor, control.before, "control: without the revert the pending anchor goes out")
+    const reverted = await run(true)
+    assert.ok(reverted.kept, "PREMISE: the anchor row survives the revert")
+    assert.equal(reverted.anchor, null)
+    assert.ok(reverted.logs.some((entry) => entry.message === "ICM cache anchor cleared" && entry.data?.reason === "lifecycle"),
+        JSON.stringify(reverted.logs.filter((entry) => entry.message.startsWith("ICM cache anchor"))))
+})
+
 // The floor path, after CP-ctx-094's "B1 FLOOR CONSISTENCY" scene: overflow protection's tier zero applies a staged
 // compress that alone reaches the recovery target, with no withholding.
 const BIG = Array.from({ length: 800 }, (_, i) => `line ${i} records measured evidence value ${i * 7919 % 10007}`).join("\n")
