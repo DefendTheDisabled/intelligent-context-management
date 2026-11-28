@@ -297,6 +297,35 @@ describe("CP-ctx-099 cache anchor: staged, dispatched, pending (§8 items 3-5)",
         fresh.project(other, facts(s, "b", 10), ops, s.basis, undefined, 9)
         assert.equal(fresh.inspect(other)!.dispatched, undefined, "a record commit after the dispatch")
     })
+    it("r3 M04: a late index miss refuses the cached table even when the same basis is supplied again", () => {
+        let missed = false
+        const s = scene(); s.basis.indexed = { missed: () => missed, disable() {} }
+        const anchors = createCacheAnchors<object>(), slot = {}, ops = [prune(1, ["c6"])]
+        assert.equal(anchors.project(slot, facts(s, "a", 10), ops, s.basis), "ctx_k5")
+        missed = true
+        assert.equal(anchors.project(slot, facts(s, "b", 11), ops, s.basis), undefined)
+    })
+    it("r3 M02: the operator's sweep discards pending and dispatch evidence; a later application at or before a pending row discards it", () => {
+        const s = scene(), ops = [prune(1, ["c6"])]
+        const view = { revision: 20, rows: [1, 2, 3, 4, 6, 7, 8].map((seq) => ({ id: `msg${seq}`, seq })), records: [] }
+        const armed = () => {
+            const anchors = createCacheAnchors<object>(), slot = {}
+            anchors.project(slot, facts(s, "a", 10), ops, s.basis)
+            anchors.prepared(slot, facts(s, "a", 10))
+            anchors.applied(slot, 12, 6)
+            assert.equal(anchors.inspect(slot)!.pending?.anchor.row, "ctx_k5", "PREMISE: armed")
+            return { anchors, slot }
+        }
+        let { anchors, slot } = armed()
+        anchors.ownApplication(slot, { view, revision: 13, records: [], supersede: [], retire: [], closure: [], operator: true, normalized: false } as any)
+        assert.equal(anchors.inspect(slot)!.pending, undefined, "the sweep")
+        ;({ anchors, slot } = armed())
+        anchors.applied(slot, 13, 2)
+        assert.equal(anchors.inspect(slot)!.pending, undefined, "an application changing seq 2, before the pending anchor's seq 3")
+        ;({ anchors, slot } = armed())
+        anchors.applied(slot, 13, 7)
+        assert.equal(anchors.inspect(slot)!.pending?.anchor.row, "ctx_k5", "control: a later application after the anchor keeps it")
+    })
     it("an internal error yields no anchor and the answer path continues", () => {
         const anchors = createCacheAnchors<object>(), slot = {}
         const broken = { assistantMessageID: "a", attempt: 0, revision: 1, request: { messages: null as any }, sources: new Map() }

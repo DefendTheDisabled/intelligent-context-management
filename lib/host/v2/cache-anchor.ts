@@ -9,8 +9,8 @@
  * while it is marked on every request (the report's T1/T2, 2026-11-27). So ICM names, on every request while a queue
  * is staged and on the requests after an accepted application of it, the last row the application leaves unchanged.
  *
- * Content never changes: a marker changes nothing the model reads. The economics are conditional (CP-ctx-099 §0): a
- * declined or stale anchor costs about what the request costs without one, less the first-system-part entry Core moved.
+ * Content never changes: a marker changes nothing the model reads. One rule for cost (CP-ctx-099 §0): a declined anchor
+ * leaves Core's ordinary layout; an emitted one moves one marker slot and promises no particular read or billed write.
  * Every entry point here is total: an exception yields no anchor and a debug line.
  *
  * Process memory only, keyed by the session slot object. The staged queue does not survive a restart
@@ -95,7 +95,7 @@ const tables = new WeakMap<object, BoundTable | null>()
 /** The basis's table, built once per basis object. `null` when the basis read an unloaded leaf (S2): unusable. */
 export function boundTable(basis: BasisView): BoundTable | null {
     const known = tables.get(basis)
-    if (known !== undefined) return known
+    if (known !== undefined) return known && !known.missed() ? known : null
     const rows = new Map<string, number>()
     for (const row of basis.view.rows) rows.set(row.id, row.seq)
     const carriers = new Map<string, number>()
@@ -221,7 +221,7 @@ interface SessionAnchors {
     /** What the latest `project` declared, for the attempt it answered. */
     declared?: { readonly assistantMessageID: string; readonly attempt: number; readonly revision: number
         /** The answered request's message array: Core's fitted request keeps it, a re-render builds a new one (r2 M02). */
-        readonly messages: readonly Message[]; readonly key: string; readonly watermark?: number; readonly anchor: Anchor
+        readonly messages: WeakRef<readonly Message[]>; readonly key: string; readonly watermark?: number; readonly anchor: Anchor
         readonly source: "staged" | "pending" }
     /** The staged anchor that went out on a prepared request, for the queue it was computed from (D13; r2 M03), and the
      * record watermark it went out at. */
@@ -270,6 +270,12 @@ export function createCacheAnchors<Slot extends object>() {
         const anchor = state?.dispatched
         // Dispatch evidence is consumed by any application, armed or not (review r2 M03).
         if (state) state.dispatched = undefined
+        // A pending anchor survives a later application only where that application changed nothing at or before it
+        // (review r3 M02).
+        if (state?.pending && (lowest === undefined || lowest <= state.pending.anchor.seq)) {
+            once(state, log, "ICM cache anchor cleared", { reason: "later-application", row: state.pending.anchor.row, revision })
+            state.pending = undefined
+        }
         if (!state || !anchor) { if (state) once(state, log, "ICM cache anchor not armed", { reason: "not-dispatched", revision }); return }
         if (lowest === undefined) { once(state, log, "ICM cache anchor not armed", { reason: "unbounded", revision }); return }
         if (anchor.seq >= lowest) { once(state, log, "ICM cache anchor not armed", { reason: "footprint-earlier", revision, row: anchor.row, footprint: lowest }); return }
@@ -280,7 +286,11 @@ export function createCacheAnchors<Slot extends object>() {
     }
     const notArmed = (slot: Slot, revision: number, reason: "operator" | "withholding-only", log?: CacheAnchorLog) => {
         const state = entries.get(slot)
-        if (state) once(state, log, "ICM cache anchor not armed", { reason, revision })
+        if (!state) return
+        // The sweep's own selection can have changed any prefix: no dispatch or pending evidence survives it (review r3 M02).
+        state.dispatched = undefined
+        state.pending = undefined
+        once(state, log, "ICM cache anchor not armed", { reason, revision })
     }
     return {
         applied,
@@ -330,7 +340,7 @@ export function createCacheAnchors<Slot extends object>() {
                 const chosen = held && current ? (held.seq <= current.seq ? held : current) : held ?? current
                 const source = chosen && chosen === held ? "pending" as const : "staged" as const
                 state.declared = chosen ? { assistantMessageID: input.assistantMessageID, attempt: input.attempt, revision: input.revision,
-                    messages: input.request.messages, key: state.bound?.key ?? "", watermark, anchor: chosen, source } : undefined
+                    messages: new WeakRef(input.request.messages), key: state.bound?.key ?? "", watermark, anchor: chosen, source } : undefined
                 if (chosen) once(state, log, "ICM cache anchor proposed", { row: chosen.row, seq: chosen.seq, source, ops: ops.length })
                 return chosen?.row
             } catch (error) {
@@ -346,7 +356,7 @@ export function createCacheAnchors<Slot extends object>() {
             readonly request: { readonly messages: readonly Message[] } }, log?: CacheAnchorLog) {
             const state = entries.get(slot), declared = state?.declared
             if (!state || !declared || declared.assistantMessageID !== input.assistantMessageID || declared.attempt !== input.attempt ||
-                declared.revision !== input.revision || declared.messages !== input.request.messages) return
+                declared.revision !== input.revision || declared.messages.deref() !== input.request.messages) return
             if (declared.source === "pending" && state.pending?.anchor === declared.anchor) state.pending.dispatches++
             else if (declared.source === "staged" && state.staged === declared.anchor) {
                 if (state.dispatched?.row !== declared.anchor.row) once(state, log, "ICM cache anchor dispatched", { row: declared.anchor.row, attempt: input.attempt })
