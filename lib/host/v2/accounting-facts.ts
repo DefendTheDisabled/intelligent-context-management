@@ -33,6 +33,10 @@ export interface AccountingFacts {
     presentationRevision?: number
     /** Record/suppression authority; an explained label-only commit does not change it. */
     recordRevision?: number
+    /** CP-ctx-099: the latest revision at which a record was created or retired, from the view this was refreshed
+     * from and the record commits observed since. Unlike `recordRevision`, a refresh never raises it past the last
+     * record change, so a state-only commit leaves it. */
+    recordChangeRevision?: number
     commits: Map<number, AccountingCommitFact>
     carriers: Map<string, CarrierFact>
     retired: Set<string>
@@ -111,6 +115,7 @@ export function refreshAccountingFacts(slot: AccountingSlot, view: View): void {
         enrolledSeq: view.enrolledSeq,
         presentationRevision: view.revision,
         recordRevision: view.revision,
+        recordChangeRevision: view.records.reduce((latest, record) => Math.max(latest, record.createdSeq, record.retired?.rev ?? 0), 0),
         fork: view.fork,
         commits,
         carriers: new Map(view.records.flatMap((record) => record.kind === "carrier" &&

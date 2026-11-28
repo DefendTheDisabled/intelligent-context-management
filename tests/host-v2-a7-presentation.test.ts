@@ -16,6 +16,7 @@ import { readPolicyView, type RecordsSession } from "../lib/host/v2/policy-view"
 import { mapRows, type StoredRow } from "../lib/host/v2/evidence"
 import { authoredAt } from "../lib/host/v2/records/read"
 import { compileRecordChange } from "../lib/host/v2/records/compile"
+import { footprint } from "../lib/host/v2/cache-anchor"
 import { renderApplicationViews, applicationPrice, applicationPartition } from "../lib/host/v2/application-accounting"
 import { resolveStepOverflowCounter } from "../lib/messages/overflow-protection"
 import type { CoreAuthor, CoreRecord, CoreView } from "../lib/host/v2/records/types"
@@ -217,6 +218,10 @@ test("T-COMP A7 compiler supersedes every live same-key predecessor", async () =
     const compiled = compileRecordChange(policy.basis, { graph, regions: policy.basis.policyGraph.regions, state: t.slot.ownerState!, delta: {} }, by)
     const body = compiled.records.find((record) => record.kind === "replace" && record.field === "tool.output")!
     assert.deepEqual(new Set(compiled.supersede.find((edge) => edge.by === body.id)?.ids), new Set(["d", "w"]))
+    // CP-ctx-099 review r3 S02: the cache anchor's footprint places this real supersession at the body's row, not unbounded.
+    const bodySeq = policy.basis.view.rows.find((row) => row.id === target.messageID)!.seq
+    assert.equal(footprint({ view: policy.basis.view, records: compiled.records, supersede: compiled.supersede,
+        retire: compiled.retire ?? [], closure: [] }), bodySeq)
     await commit(core, compiled.records, compiled.retire, by, SESSION, { supersede: compiled.supersede, units: compiled.units })
     const actual = await compare(core, t, "all predecessors superseded")
     assert.ok(actual.policy.messages.some((message) => message.parts.some((part) => part.type === "tool" &&

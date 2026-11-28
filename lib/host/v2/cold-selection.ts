@@ -82,6 +82,8 @@ export interface OwnApplicationTransition {
     readonly closure: readonly string[]
     /** Block suppression of the application's own after-render (its valuation); absent when it was not valued. */
     readonly suppressed?: ReadonlySet<number>
+    /** execute-management's count of queued operations that applied (CP-ctx-099 r3 M03); absent for the sweep. */
+    readonly opCount?: number
 }
 type OwnApplicationRecord = { readonly id: string; readonly kind?: string; readonly createdSeq: number; readonly retired?: { readonly rev: number }
     readonly supersedes?: readonly string[]; readonly targets?: readonly string[]; readonly meta?: unknown; readonly record?: unknown }

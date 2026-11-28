@@ -24,7 +24,9 @@ export interface ManageToolContext {
     commitPolicyGraph: (input: ({ authorMessageID: string; callID: string; operator?: never } |
         { operator: true; authorMessageID?: never; callID?: never }) & { sessionID: string; projected: SessionState;
         basis?: import("../host/v2/policy-view").PolicyBasis; effects: import("../state/types").AppliedEffectsRecord }) => Promise<void | {
-            readonly effects: import("../state/types").AppliedEffectsRecord; beforeInstall?: () => void; installed?: () => void
+            readonly effects: import("../state/types").AppliedEffectsRecord; beforeInstall?: () => void
+            /** `opCount`: the queued operations that applied; execute-management passes it, the sweep does not. */
+            installed?: (applied?: { readonly opCount: number }) => void
             /** The install threw: leave the accepted application to recovery (never throws). */
             abandon?: () => void }>
     /**

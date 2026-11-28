@@ -1469,6 +1469,9 @@ export function createIcmV2Accounting(options: {
             if (!result.ok) return
             const slot = getSlot(sessionID)
             if (slot.queueBasis && slot.queueBasis.revision < result.revision && (batch.records.length || batch.retire?.length || batch.supersede?.length)) slot.queueBasis = null
+            // CP-ctx-099: a record change is a fact whether or not this observation can step the commit list.
+            if (slot.accounting && (batch.records.length || batch.retire?.length || batch.supersede?.length || result.closure?.length))
+                slot.accounting.recordChangeRevision = Math.max(slot.accounting.recordChangeRevision ?? 0, result.revision)
             if (batch.records.some((record) => record.kind === "carrier" && !carrierAnchors.has(record.id))) return
             observeAccountingCommit(slot, { ...batch, revision: result.revision, authorSeq, deltaStale: !!result.normalized?.length },
                 batch.records.flatMap((record) => record.kind === "carrier" && carrierAnchors.has(record.id) ?

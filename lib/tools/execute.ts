@@ -596,7 +596,8 @@ export function createExecuteTool(
                         if (completesReset) {
                             completeAppliedReset(state, now)
                         }
-                        accepted?.installed?.()
+                        // CP-ctx-099 r3 M03: an accepted commit whose queue all dropped is not the predicted application.
+                        accepted?.installed?.({ opCount: applied.opCount })
                         return { applied: receipt, approx, completedReset: completesReset }
                     },
                     abandon: ({ accepted }: ExplicitQueueCandidate) => accepted?.abandon?.(),

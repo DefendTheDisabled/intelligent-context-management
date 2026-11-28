@@ -369,8 +369,8 @@ export async function createA3Fixture(options: {
             else append(input)
             return input
         },
-        async stage(summary = "The primary evidence establishes the needed facts.", target = "msg0001", suffix = "") {
-            const args = { topic: "primary evidence", content: { startId: target, endId: target, summary } }
+        async stage(summary = "The primary evidence establishes the needed facts.", target = "msg0001", suffix = "", extra: Record<string, unknown> = {}) {
+            const args = { topic: "primary evidence", content: { startId: target, endId: target, summary }, ...extra }
             const id = `msg_stage${suffix}`, call = `call_stage${suffix}`
             await prepare(id) // the invoking row earns real prepared-model provenance before its tool runs
             append({ id, type: "assistant", agent: "build", model,

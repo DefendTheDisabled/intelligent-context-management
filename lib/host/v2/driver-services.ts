@@ -503,6 +503,9 @@ export function createIcmV2DriverServices(options: {
     const cacheAnchors = createCacheAnchors<object>()
     const anchorFeature = () => context.api?.features?.includes(CACHE_ANCHOR_FEATURE) === true
     const anchorSlot = (id: string) => { const slot = options.getSlot(id as Session.ID); return slot?.policy ? slot : undefined }
+    // review r3 M04: the anchor service's record watermark. A slot with no accounting facts has none, so nothing it
+    // retained is provably current: Infinity declines.
+    const anchorWatermark = (slot: { accounting?: { recordChangeRevision?: number } | null }) => slot.accounting?.recordChangeRevision ?? Infinity
 
     const applied: IcmV2Accounting["applied"] = (...args) => {
         kernel.applied(...args)
@@ -628,6 +631,10 @@ export function createIcmV2DriverServices(options: {
         const held = recoveryCandidates.get(input.sessionID)
         if (held && held.origin.attempt === undefined && held.origin.assistantMessageID === input.assistantMessageID)
             recoveryCandidates.set(input.sessionID, { ...held, origin: { assistantMessageID: held.origin.assistantMessageID, attempt: input.attempt } })
+        // CP-ctx-099 review r3 M01: this render's claim on the anchor state, taken before accounting awaits, so a late
+        // answer from a superseded render, a replaced slot or a reloaded policy publishes nothing.
+        let ticket: { readonly slot: object; readonly policy: unknown; readonly claim: ReturnType<typeof cacheAnchors.begin> } | undefined
+        if (anchorFeature()) try { const slot = anchorSlot(input.sessionID); if (slot) ticket = { slot, policy: slot.policy, claim: cacheAnchors.begin(slot) } } catch {}
         const result = await kernel.project(input)
         const frame = kernel.getFrame(input.sessionID)
         if (frame?.request === input.request && frame.projection) {
@@ -649,12 +656,13 @@ export function createIcmV2DriverServices(options: {
         }
         // CP-ctx-099 C2: added after the answer by any path, the counted-whole ones included; absent, the answer is
         // byte-equal to today's. The service is synchronous and total.
-        if (!anchorFeature()) return result
+        if (!anchorFeature() || !ticket) return result
         // Any anchor fault keeps the base answer (review r2 S02).
         try {
             const slot = anchorSlot(input.sessionID)
-            const row = slot && cacheAnchors.project(slot, input, slot.policy!.stagedOps, slot.queueBasis, logger.forSession(input.sessionID),
-                slot.accounting?.recordRevision)
+            if (slot !== ticket.slot || slot.policy !== ticket.policy) return result
+            const row = cacheAnchors.project(slot, input, slot.policy!.stagedOps, slot.queueBasis, logger.forSession(input.sessionID),
+                anchorWatermark(slot), ticket.claim)
             return row ? { ...result, cacheAnchor: { row } } satisfies AnchoredProjection : result
         } catch { return result }
     }
@@ -965,6 +973,13 @@ export function createIcmV2DriverServices(options: {
             kernel.applied(id, undefined, fact.revision, fact)
         },
         committed(id, base, revision, batch, view) {
+            // CP-ctx-099 review r3 M02: this write is not observed by accounting, so the record watermark may not see it
+            // before the next request; a cache anchor at or after what it changes is discarded here.
+            if (anchorFeature()) try {
+                const slot = anchorSlot(id)
+                if (slot) cacheAnchors.changed(slot, revision, { view, records: batch.records, retire: batch.retire ?? [],
+                    supersede: batch.supersede ?? [], closure: [] }, logger.forSession(id))
+            } catch {}
             // Cost fix D5: an accepted write made only of applied-call input replacements changes
             // nothing the restore selection derives (its counter and block suppression), so a warm
             // selection at `base` stays current at `revision` instead of re-deriving from full history

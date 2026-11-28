@@ -611,6 +611,26 @@ test("T-ACC labels: actual pre-anchor first-enrollment bytes; shorter/off never 
     assert.equal((await t.project([t.a, t.b, t.r], t.sources, { revision: off.revision, reading: covered })).figure, 10000)
 })
 
+test("CP-ctx-099 recordChangeRevision: a refresh takes the last record change, not the head; labels leave it; a record commit raises it", async () => {
+    const t = await setup(), meta = { v: ICM_RECORD_META_VERSION, kind: "applied-call" }
+    const born = await t.fake.domain.commit(SESSION, { base: t.f.revision, author: { kind: "operator" }, records: [{ id: "cp099-r", kind: "replace",
+        field: "tool.input", target: { messageID: id("body"), callID: "call_body" }, value: { text: "PH" }, meta }] })
+    assert.ok(born.ok)
+    const stateOnly = await t.fake.domain.commit(SESSION, { base: born.revision, author: { kind: "preparation" }, records: [] })
+    assert.ok(stateOnly.ok)
+    await t.accounting.preRender({ ...t.f, revision: stateOnly.revision })
+    assert.equal(t.slot.accounting!.recordRevision, stateOnly.revision, "PREMISE: the refresh's recordRevision is the head")
+    assert.equal(t.slot.accounting!.recordChangeRevision, born.revision, "the last record change, not the state-only head")
+    const labels = { base: stateOnly.revision, author: { kind: "preparation" as const }, records: [], labels: icmLabelTemplate(t.config) }
+    const labelled = await t.fake.domain.commit(SESSION, labels)
+    assert.ok(labelled.ok); t.accounting.observeCommit(SESSION, labels, labelled, 2)
+    assert.equal(t.slot.accounting!.recordChangeRevision, born.revision, "a label-only commit")
+    const retire = { base: labelled.revision, author: { kind: "operator" as const }, records: [], retire: ["cp099-r"] }
+    const retired = await t.fake.domain.commit(SESSION, retire)
+    assert.ok(retired.ok); t.accounting.observeCommit(SESSION, retire, retired, 2)
+    assert.equal(t.slot.accounting!.recordChangeRevision, retired.revision, "an observed retirement")
+})
+
 test("T-ACC prepared cut: usage arriving after application receives its own bound scope", async () => {
     const t = await setup({}, "a large source ".repeat(300))
     await t.project([t.a, t.b, t.r])

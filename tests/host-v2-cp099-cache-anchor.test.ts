@@ -54,6 +54,32 @@ test("CP-ctx-099: staged and first post-application requests carry the last row 
     assert.ok(messages.includes("ICM cache anchor cleared"))
 })
 
+// Review r3 S02: a real compress `replace` supersedes the earlier block's carrier and its linked omission; the compiled
+// records' footprint places them, so the second application arms like the first.
+test("CP-ctx-099 S02: an execute that replaces an earlier block arms the anchor before that block", async () => {
+    const h = await createA3Fixture({ apiFeatures: [CACHE_ANCHOR_FEATURE] })
+    try {
+        h.window(12000)
+        const anchorOf = (step: any) => (step.projection as any).cacheAnchor?.row ?? null
+        await h.prepare("msg_base")
+        const first = await h.stage(SUMMARY, "msg0003")
+        const before = await h.prepare("msg_mid")
+        await h.execute()
+        await h.prepare("msg_after"); await h.complete("msg_after", 9000)
+        const expected = anchorOf(before)
+        assert.ok(expected, `PREMISE: the first compress (anchor ${(first.operation as any).anchorMessageId}) declared a row`)
+        const second = await h.stage("A revised account of the same evidence and its rationale.", "b1", "2", { replace: ["b1"] })
+        assert.ok((second.operation as any).consumedBlockIds?.includes(1), `PREMISE: the second compress consumes b1: ${second.result}`)
+        assert.equal(anchorOf(await h.prepare("msg_mid2")), expected, "staged")
+        const executed = await h.execute("2")
+        const carriers = h.core.drive.snapshot().entries.filter((entry) => entry.record.kind === "carrier")
+        assert.ok(carriers.length >= 2, `PREMISE: the second compress applied: ${executed}`)
+        assert.equal(anchorOf(await h.prepare("msg_after2")), expected, "the first request after the replacing application")
+        const armed = h.logs.filter((entry) => entry.message === "ICM cache anchor armed")
+        assert.equal(armed.length, 2, JSON.stringify(h.logs.filter((entry) => entry.message.startsWith("ICM cache anchor"))))
+    } finally { await h.close() }
+})
+
 // The floor path, after CP-ctx-094's "B1 FLOOR CONSISTENCY" scene: overflow protection's tier zero applies a staged
 // compress that alone reaches the recovery target, with no withholding.
 const BIG = Array.from({ length: 800 }, (_, i) => `line ${i} records measured evidence value ${i * 7919 % 10007}`).join("\n")

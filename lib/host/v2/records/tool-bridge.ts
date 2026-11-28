@@ -289,7 +289,7 @@ export function recordsToolBridge(
                     operation.suspend()
                     throw new Error("ICM accepted application lost authority before live installation")
                 }
-            }, installed: () => {
+            }, installed: (applied?: { readonly opCount: number }) => {
                 operation.finish()
                 // P5-b: after the live installation, synchronously, with no await between: the accepted transition is
                 // this batch at the read's revision. The recovery coordinator proves the rest and never throws; a
@@ -306,7 +306,8 @@ export function recordsToolBridge(
                     options.ownApplication(input.sessionID as Session.ID, { view: basis.view, base: basis.revision, revision: result.revision,
                         operator: author.kind === "operator", normalized: !!result.normalized?.length || correctionRevision !== undefined,
                         records: compiled.records, supersede: compiled.supersede,
-                        retire: compiled.retire ?? [], closure: result.closure ?? [], suppressed: afterSuppressed })
+                        retire: compiled.retire ?? [], closure: result.closure ?? [], suppressed: afterSuppressed,
+                        ...(applied ? { opCount: applied.opCount } : {}) })
                 } catch (error) {
                     logger.forSession(input.sessionID).debug("ICM restore selection advance failed; the next preparation derives", { error: String(error) })
                 }
