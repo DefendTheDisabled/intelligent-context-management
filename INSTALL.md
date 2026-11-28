@@ -320,6 +320,6 @@ covers the edge cases).
 
 After uninstalling, you can delete ICM's own files: its `icm.jsonc` files; an old packet folder, once
 no configuration or plugin discovery can load it and no running OpenCode service still uses it; and its
-log folder, `$XDG_CONFIG_HOME/opencode/logs/icm` (by default `~/.config/opencode/logs/icm`), after
+log folder, `$XDG_DATA_HOME/opencode/log/icm` (by default `~/.local/share/opencode/log/icm`), after
 stopping any OpenCode service that writes to it. ICM's management records stay in OpenCode's session
 storage with the sessions they belong to.

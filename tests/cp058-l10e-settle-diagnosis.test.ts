@@ -50,13 +50,13 @@ import {
 } from "./cp058-l10e-bodyless-sibling.js"
 
 const createdHomes: string[] = []
-const ORIGINAL_XDG = process.env.XDG_CONFIG_HOME
+const ORIGINAL_XDG = process.env.XDG_DATA_HOME
 
-/** Point the real `Logger` at a fresh temp config home — it resolves the root in its ctor. */
+/** Point the real `Logger` at a fresh temp data home — it resolves the root in its ctor. */
 function freshHome(): string {
     const dir = mkdtempSync(join(tmpdir(), "icm-l10e-"))
     createdHomes.push(dir)
-    process.env.XDG_CONFIG_HOME = dir
+    process.env.XDG_DATA_HOME = dir
     // The process resolves its log root once (CP-ctx-072 D2); re-resolve here.
     resetLogRootForTests()
     return dir
@@ -65,7 +65,7 @@ function freshHome(): string {
 /** The unscoped logger's flat daily file — the same rule `getLogFilePath` applies. */
 function flatLogPath(home: string): string {
     const date = new Date().toISOString().split("T")[0]
-    return join(home, "opencode", "logs", "icm", "daily", `${date}.log`)
+    return join(home, "opencode", "log", "icm", "daily", `${date}.log`)
 }
 
 beforeEach(() => {
@@ -73,8 +73,8 @@ beforeEach(() => {
 })
 
 after(() => {
-    if (ORIGINAL_XDG === undefined) delete process.env.XDG_CONFIG_HOME
-    else process.env.XDG_CONFIG_HOME = ORIGINAL_XDG
+    if (ORIGINAL_XDG === undefined) delete process.env.XDG_DATA_HOME
+    else process.env.XDG_DATA_HOME = ORIGINAL_XDG
     for (const dir of createdHomes) {
         try {
             rmSync(dir, { recursive: true, force: true })

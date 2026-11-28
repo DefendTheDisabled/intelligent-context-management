@@ -1,6 +1,6 @@
 import { after, before, beforeEach, describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { appendFile, mkdir, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises"
 import { createHash } from "node:crypto"
 import { tmpdir } from "node:os"
@@ -13,17 +13,22 @@ import { readerShell, shellCredential } from "./ipc-test-credential.js"
  * CP-ctx-071 - debug-log retention (Part A) and `icm-cmd log-sweep` (Part B).
  *
  * ISOLATION: every case runs against a fresh root under this process's own temp folder
- * (`tests/xdg-isolate.mjs` gives each test process one). `XDG_CONFIG_HOME` is pointed there
- * too, BEFORE any module that resolves the log root is imported, because the preload isolates
- * `XDG_DATA_HOME` only and the log root derives from `XDG_CONFIG_HOME`. `assertIsolated` is
- * the guard: no case may touch a root outside the temp folder.
+ * (`tests/xdg-isolate.mjs` gives each test process one). `XDG_DATA_HOME` is pointed there
+ * too, BEFORE any module that resolves the log root is imported, because the process's own
+ * log root derives from `XDG_DATA_HOME` (CP-ctx-100: `<data>/opencode/log/icm`) and this
+ * file wants it inside `TEST_ROOT`. `XDG_CONFIG_HOME` is pointed there as well: the settings
+ * layering cases write `icm.jsonc` under it. `assertIsolated` is the guard: no case may touch
+ * a root outside the temp folder.
  */
 
 const TEST_ROOT = mkdtempSync(join(tmpdir(), "icm-cp071-"))
 const TEST_CONFIG_HOME = join(TEST_ROOT, "xdg-config")
+const TEST_DATA_HOME = join(TEST_ROOT, "xdg-data")
 const originalConfigHome = process.env.XDG_CONFIG_HOME
+const originalDataHome = process.env.XDG_DATA_HOME
 const originalConfigDir = process.env.OPENCODE_CONFIG_DIR
 process.env.XDG_CONFIG_HOME = TEST_CONFIG_HOME
+process.env.XDG_DATA_HOME = TEST_DATA_HOME
 delete process.env.OPENCODE_CONFIG_DIR
 mkdirSync(join(TEST_CONFIG_HOME, "opencode"), { recursive: true })
 
@@ -42,6 +47,8 @@ before(async () => {
 after(() => {
     if (originalConfigHome === undefined) delete process.env.XDG_CONFIG_HOME
     else process.env.XDG_CONFIG_HOME = originalConfigHome
+    if (originalDataHome === undefined) delete process.env.XDG_DATA_HOME
+    else process.env.XDG_DATA_HOME = originalDataHome
     if (originalConfigDir !== undefined) process.env.OPENCODE_CONFIG_DIR = originalConfigDir
     rmSync(TEST_ROOT, { recursive: true, force: true })
 })
@@ -569,6 +576,30 @@ describe("CP-ctx-071 B - icm-cmd log-sweep", () => {
         assert.deepEqual((await readdir(root)).sort(), entriesBefore)
     })
 
+    it("CP-ctx-100 T-6: --status names the new root, <data>/opencode/log/icm, and not the old one", async () => {
+        // No `logRoot`: the command reports this process's own root, which follows XDG_DATA_HOME.
+        const oldRoot = join(TEST_CONFIG_HOME, "opencode", "logs", "icm")
+        const status = await logSweep.handleLogSweep({
+            config: config(),
+            logger: quietLogger,
+            args: ["--status"],
+            clock: () => NOW,
+        })
+        assert.equal(status.success, true, status.message)
+        // The root exists now (resolving it creates it), so its canonical path can be computed.
+        const expected = realpathSync.native(join(TEST_DATA_HOME, "opencode", "log", "icm"))
+        assert.equal(
+            status.message.split("\n")[0],
+            `ICM log sweep status (log root ${expected})`,
+        )
+        assert.ok(!status.message.includes(oldRoot), "the old root is not named")
+        assert.equal(
+            existsSync(join(TEST_CONFIG_HOME, "opencode", "logs")),
+            false,
+            "and nothing was created there",
+        )
+    })
+
     it("reports another process's live sweep instead of running", async () => {
         const { root } = await freshRoot("cmd-held")
         await writeFile(
@@ -705,6 +736,11 @@ describe("CP-ctx-071 B - icm-cmd log-sweep", () => {
             const ownRoot = logPaths.resolveIcmLogRoot()
             assertIsolated(ownRoot)
             assert.ok(body.message.includes(ownRoot))
+            assert.equal(
+                ownRoot,
+                realpathSync.native(join(TEST_DATA_HOME, "opencode", "log", "icm")),
+                "it is the data-folder root (CP-ctx-100)",
+            )
         } finally {
             ;(globalThis as any).Bun = priorBun
         }
@@ -789,7 +825,8 @@ describe("CP-ctx-071 review fold-ins (Associate-GPT F1, F3, F5, F8)", () => {
     it("F8: both entry paths act only on this process's own root, never a sibling evidence root", async () => {
         const ownRoot = logPaths.resolveIcmLogRoot()
         assertIsolated(ownRoot)
-        const sibling = join(TEST_ROOT, "venue", "xdg", "config", "opencode", "logs", "icm")
+        // A benchmark venue's own root, in its own data home (CP-ctx-100 layout).
+        const sibling = join(TEST_ROOT, "venue", "xdg", "data", "opencode", "log", "icm")
         const siblingLog = join(sibling, "daily", "2026-10-01", "2026-10-01_ses_venue.log")
         const ownLog = join(ownRoot, "daily", "2026-10-01", "2026-10-01_ses_own.log")
         await mkdir(join(ownRoot, "context"), { recursive: true })

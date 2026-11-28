@@ -1042,13 +1042,13 @@ describe("CP-ctx-063 — the production path, end to end", () => {
 // ===========================================================================
 
 const createdLogHomes: string[] = []
-const ORIGINAL_XDG = process.env.XDG_CONFIG_HOME
+const ORIGINAL_XDG = process.env.XDG_DATA_HOME
 
-/** Point the Logger at a fresh temp config home — resolved in its constructor, so call first. */
+/** Point the Logger at a fresh temp data home — resolved in its constructor, so call first. */
 function freshLogHome(): string {
     const dir = mkdtempSync(join(tmpdir(), "icm-cp063-log-"))
     createdLogHomes.push(dir)
-    process.env.XDG_CONFIG_HOME = dir
+    process.env.XDG_DATA_HOME = dir
     // The process resolves its log root once (CP-ctx-072 D2); re-resolve here, since an
     // earlier test's silent Logger may already have resolved it under another home.
     resetLogRootForTests()
@@ -1056,8 +1056,8 @@ function freshLogHome(): string {
 }
 
 after(() => {
-    if (ORIGINAL_XDG === undefined) delete process.env.XDG_CONFIG_HOME
-    else process.env.XDG_CONFIG_HOME = ORIGINAL_XDG
+    if (ORIGINAL_XDG === undefined) delete process.env.XDG_DATA_HOME
+    else process.env.XDG_DATA_HOME = ORIGINAL_XDG
     for (const dir of createdLogHomes) {
         try {
             rmSync(dir, { recursive: true, force: true })
@@ -1077,7 +1077,7 @@ after(() => {
  */
 function readDailyLogLines(home: string): string[] {
     const date = new Date().toISOString().split("T")[0]
-    const p = join(home, "opencode", "logs", "icm", "daily", `${date}.log`)
+    const p = join(home, "opencode", "log", "icm", "daily", `${date}.log`)
     assert.ok(existsSync(p), `expected a daily log at ${p}`)
     return readFileSync(p, "utf8")
         .split("\n")

@@ -157,8 +157,8 @@ installation, or deliberately disable or remove it to choose compaction.
 The `icm-cmd` launcher selects Bun mode for its own run, whether OpenCode runs from Bun source or as
 a compiled executable; no `BUN_BE_BUN` setting or manual launcher setup is needed. For a local
 installation on Linux or another POSIX system, keep `:` out of the install path so the command-line
-tool's directory stays one `PATH` entry. Logs stay under `$XDG_CONFIG_HOME/opencode/logs/icm` (by default
-`~/.config/opencode/logs/icm`).
+tool's directory stays one `PATH` entry. Logs stay under `$XDG_DATA_HOME/opencode/log/icm` (by default
+`~/.local/share/opencode/log/icm`).
 
 If the default `icm.jsonc` template cannot be created, ICM prints one `[ICM]` warning naming its path
 and the error code, then continues with built-in defaults and any other settings files. A read-only

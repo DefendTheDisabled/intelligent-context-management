@@ -3,8 +3,7 @@
 import { spawn } from "node:child_process"
 import { createReadStream, createWriteStream } from "node:fs"
 import { lstat, mkdir, open, readdir, realpath, rm } from "node:fs/promises"
-import { homedir } from "node:os"
-import { isAbsolute, join, parse, relative, resolve } from "node:path"
+import { basename, dirname, isAbsolute, join, parse, relative, resolve } from "node:path"
 import { pipeline } from "node:stream/promises"
 import { fileURLToPath } from "node:url"
 import {
@@ -13,7 +12,7 @@ import {
     syncArchiveReaderFiles,
     verifySnapshotArchiveAgainstDetachedOriginals,
 } from "../lib/log-maintenance.js"
-import { ARCHIVE_SUFFIX, parseSnapshotName } from "../lib/log-paths.js"
+import { ARCHIVE_SUFFIX, configuredIcmLogFolder, parseSnapshotName } from "../lib/log-paths.js"
 
 const READER_FILENAME = "read-archive.mjs"
 const COPY_BUFFER_BYTES = 64 * 1024
@@ -62,8 +61,12 @@ export interface DryRunOptions {
     corpusRoot: string
     /** An absent or empty directory. Every write made by the command stays below it. */
     outputRoot: string
-    /** Test seam only. The CLI always derives this from the active XDG configuration. */
-    liveLogRoot?: string
+    /**
+     * Further live ICM log roots to refuse, each absolute (CP-ctx-100): the CLI's repeatable
+     * `--live-log-root`, for a home whose service serves another layout. They add to the root
+     * computed from this process's environment, which is always refused; they never replace it.
+     */
+    liveLogRoots?: readonly string[]
     report?: (line: string) => void
 }
 
@@ -104,14 +107,12 @@ function isSameOrInside(candidate: string, parent: string): boolean {
     const child = comparablePath(candidate)
     const ancestor = comparablePath(parent)
     const pathFromParent = relative(ancestor, child)
+    // Outside means exactly `..` or a leading `..` segment. A descendant whose own name starts
+    // with two dots, such as `..scratch`, is inside (CP-ctx-100 C2).
     return (
-        pathFromParent === "" || (!pathFromParent.startsWith("..") && !isAbsolute(pathFromParent))
+        pathFromParent === "" ||
+        (!/^\.\.(?:[\\/]|$)/.test(pathFromParent) && !isAbsolute(pathFromParent))
     )
-}
-
-function deriveLiveIcmLogRoot(): string {
-    const configHome = process.env.XDG_CONFIG_HOME || join(homedir(), ".config")
-    return resolve(configHome, "opencode", "logs", "icm")
 }
 
 function isErrno(error: unknown, code: string): boolean {
@@ -151,23 +152,74 @@ async function assertNoLinkedExistingComponents(target: string): Promise<void> {
     }
 }
 
+/**
+ * The real location of `target`, created nowhere: the longest existing ancestor resolved
+ * through every link and reparse point, with the not-yet-existing remainder appended.
+ */
+async function canonicalSpelling(target: string): Promise<string> {
+    const absolute = resolve(target)
+    const remainder: string[] = []
+    let current = absolute
+    for (;;) {
+        try {
+            return join(await realpath(current), ...remainder.reverse())
+        } catch (error) {
+            if (!isErrno(error, "ENOENT") && !isErrno(error, "ENOTDIR")) throw error
+        }
+        const parent = dirname(current)
+        if (parent === current) return absolute
+        remainder.push(basename(current))
+        current = parent
+    }
+}
+
+/**
+ * Every spelling of every live ICM log root this run refuses (CP-ctx-100 C2). The root this
+ * process's environment gives (`configuredIcmLogFolder`, the resolver ICM itself uses) is always
+ * among them; `--live-log-root` values add to it. Each root is refused both as configured and as
+ * its canonical path, so a corpus or output named through a linked parent's real target is
+ * refused too.
+ */
+async function guardedLiveRootSpellings(extra: readonly string[]): Promise<string[]> {
+    for (const root of extra) {
+        if (!isAbsolute(root)) throw new UsageError(`--live-log-root must be an absolute path: ${root}`)
+    }
+    let configured: string
+    try {
+        configured = configuredIcmLogFolder()
+    } catch (error) {
+        throw new SafetyRefusal(
+            `cannot determine this environment's live ICM log root: ${error instanceof Error ? error.message : String(error)}`,
+        )
+    }
+    const spellings: string[] = []
+    for (const root of [configured, ...extra]) {
+        spellings.push(resolve(root), await canonicalSpelling(root))
+    }
+    return spellings
+}
+
+function insideAny(candidate: string, roots: readonly string[]): boolean {
+    return roots.some((root) => isSameOrInside(candidate, root))
+}
+
 async function resolveAndGuardRoots(
     corpusRoot: string,
     outputRoot: string,
-    liveLogRoot: string,
+    liveRoots: readonly string[],
 ): Promise<{ corpusRoot: string; outputRoot: string }> {
     const corpusCandidate = resolve(corpusRoot)
     const outputCandidate = resolve(outputRoot)
-    const liveCandidate = resolve(liveLogRoot)
 
-    // This lexical check runs before lstat/realpath. Passing the real live root
-    // therefore refuses without even opening it.
-    if (isSameOrInside(corpusCandidate, liveCandidate)) {
+    // This lexical check runs before lstat/realpath of the corpus or output. Passing
+    // a live root, as configured or as its real path, therefore refuses without
+    // opening it.
+    if (insideAny(corpusCandidate, liveRoots)) {
         throw new SafetyRefusal(
             `corpus root is the live ICM log root or one of its descendants: ${corpusCandidate}`,
         )
     }
-    if (isSameOrInside(outputCandidate, liveCandidate)) {
+    if (insideAny(outputCandidate, liveRoots)) {
         throw new SafetyRefusal(
             `output root is the live ICM log root or one of its descendants: ${outputCandidate}`,
         )
@@ -192,7 +244,7 @@ async function resolveAndGuardRoots(
             `corpus root resolves through a link or reparse point: ${corpusCandidate}`,
         )
     }
-    if (isSameOrInside(canonicalCorpus, liveCandidate)) {
+    if (insideAny(canonicalCorpus, liveRoots)) {
         throw new SafetyRefusal(
             `corpus root resolves into the live ICM log root: ${canonicalCorpus}`,
         )
@@ -221,6 +273,9 @@ async function resolveAndGuardRoots(
         throw new SafetyRefusal(
             `output root resolves through a link or reparse point: ${outputCandidate}`,
         )
+    }
+    if (insideAny(canonicalOutput, liveRoots)) {
+        throw new SafetyRefusal(`output root resolves into the live ICM log root: ${canonicalOutput}`)
     }
     if (
         isSameOrInside(canonicalCorpus, canonicalOutput) ||
@@ -541,7 +596,7 @@ export async function runSnapshotArchiveDryRun(
     const roots = await resolveAndGuardRoots(
         options.corpusRoot,
         options.outputRoot,
-        options.liveLogRoot ?? deriveLiveIcmLogRoot(),
+        await guardedLiveRootSpellings(options.liveLogRoots ?? []),
     )
     const scanned = await scanSourceCorpus(roots.corpusRoot)
     const sessions = scanned.sessions
@@ -854,9 +909,14 @@ export async function runSnapshotArchiveDryRun(
     return { exitCode, counts, discrepancies, errors }
 }
 
-function parseCli(argv: readonly string[]): { corpusRoot: string; outputRoot: string } {
+function parseCli(argv: readonly string[]): {
+    corpusRoot: string
+    outputRoot: string
+    liveLogRoots: string[]
+} {
     let corpusRoot: string | null = null
     let outputRoot: string | null = null
+    const liveLogRoots: string[] = []
     for (let index = 0; index < argv.length; index += 1) {
         const token = argv[index]
         const takeValue = (name: string): string => {
@@ -867,22 +927,35 @@ function parseCli(argv: readonly string[]): { corpusRoot: string; outputRoot: st
         }
         if (token === "--corpus-root") corpusRoot = takeValue(token)
         else if (token === "--output-root") outputRoot = takeValue(token)
-        else if (token === "--help" || token === "-h") throw new UsageError("")
+        else if (token === "--live-log-root") {
+            const value = takeValue(token)
+            if (!isAbsolute(value)) {
+                throw new UsageError(`--live-log-root must be an absolute path: ${value}`)
+            }
+            liveLogRoots.push(value)
+        } else if (token === "--help" || token === "-h") throw new UsageError("")
         else throw new UsageError(`unknown argument: ${token}`)
     }
     if (corpusRoot === null || outputRoot === null) {
         throw new UsageError("both --corpus-root and --output-root are required")
     }
-    return { corpusRoot, outputRoot }
+    return { corpusRoot, outputRoot, liveLogRoots }
 }
 
 const HELP = `Usage:
-  npm run verify-snapshot-archive-dry-run -- --corpus-root <copied-context-root> --output-root <absent-or-empty-output-root>
+  npm run verify-snapshot-archive-dry-run -- --corpus-root <copied-context-root> --output-root <absent-or-empty-output-root> [--live-log-root <absolute-path>]...
 
-The corpus root must be an isolated copy of logs/icm/context, never the live
-tree. The command refuses the active XDG ICM log root and every descendant,
-keeps the input read-only, writes only below the output root, and exits nonzero
-on any missing, extra, duplicate, or byte-mismatched file.
+The corpus root must be an isolated copy of an ICM log root's context folder
+(<XDG_DATA_HOME>/opencode/log/icm/context), never the live tree. The command
+refuses the live ICM log root this environment gives, and every descendant, as
+configured and as its real path; keeps the input read-only; writes only below
+the output root; and exits nonzero on any missing, extra, duplicate, or
+byte-mismatched file.
+
+--live-log-root adds another live root to refuse, for example that of a home
+whose service still serves another layout; pass the root that home's service
+reports (icm-cmd log-sweep --status). It may be repeated, and it never removes
+the root this environment gives.
 `
 
 async function main(argv: readonly string[]): Promise<number> {
@@ -916,7 +989,6 @@ if (invokedDirectly) {
 
 export {
     archiveInventoryDiscrepancies,
-    deriveLiveIcmLogRoot,
     inventoryDiscrepancies,
     main,
     SafetyRefusal,

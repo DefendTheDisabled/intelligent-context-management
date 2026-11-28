@@ -66,7 +66,7 @@ for (const arg of args.filter((a) => a.includes("="))) {
     if (kinds.size > 1 || !kinds.has("ordinary")) console.log("  by turn kind: " + [...kinds].map(([k, xs]) => `${k} n=${xs.length} p50/p95 ${f0(pct(xs, 0.5))}/${f0(pct(xs, 0.95))}`).join("; "))
   }
   if (j.arm === "icm") {
-    const files = walk(path.join(xdgRoot, `xdg-${j.label}`, "config", "opencode", "logs", "icm", "daily"))
+    // CP-ctx-100: the new root under the data folder; runs before it kept logs under config.
     const counts = new Map<string, number>(), reasons = new Map<string, number>(), notQualified = new Map<string, number>()
     for (const file of files) for (const line of readFileSync(file, "utf8").split("\n")) {
       for (const [name, re] of patterns) if (re.test(line)) counts.set(name, (counts.get(name) ?? 0) + 1)

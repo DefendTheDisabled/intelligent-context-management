@@ -271,13 +271,15 @@ test("M3a: with the real sweep, a due-check inside the spacing skips and one aft
 })
 
 test("M3a: no log root, no maintenance", async () => {
-    const original = process.env.XDG_CONFIG_HOME
+    // CP-ctx-100: the root is `<data>/opencode/log/icm`, so the unavailable root is made in a data home.
+    const original = process.env.XDG_DATA_HOME
+    const had = Object.hasOwn(process.env, "XDG_DATA_HOME")
     const home = mkdtempSync(join(tmpdir(), "m3a-noroot-"))
-    mkdirSync(join(home, "opencode", "logs"), { recursive: true })
-    writeFileSync(join(home, "opencode", "logs", "icm"), "not a folder")
+    mkdirSync(join(home, "opencode", "log"), { recursive: true })
+    writeFileSync(join(home, "opencode", "log", "icm"), "not a folder")
     const stderr = mock.method(console, "error", () => {})
     try {
-        process.env.XDG_CONFIG_HOME = home
+        process.env.XDG_DATA_HOME = home
         resetLogRootForTests()
         assert.equal(currentLogRoot().available, false)
         const s = captured(["swept"])
@@ -286,7 +288,8 @@ test("M3a: no log root, no maintenance", async () => {
         assert.equal(s.delays.length, 0)
     } finally {
         stderr.mock.restore()
-        process.env.XDG_CONFIG_HOME = original
+        if (had) process.env.XDG_DATA_HOME = original
+        else delete process.env.XDG_DATA_HOME
         resetLogRootForTests()
     }
 })

@@ -54,17 +54,22 @@ function freshRoot(label: string): string {
     return realpathSync.native(mkdtempSync(join(tmpdir(), `cp085-${label}-`)))
 }
 
-/** Run `body` with this process's log root moved to a fresh XDG config home, then restore it. */
+/** Run `body` with this process's log root moved to a fresh XDG data home (CP-ctx-100: the root is
+ *  `<data>/opencode/log/icm`), then restore it. */
 async function onFreshLogRoot<T>(label: string, body: (root: string) => Promise<T>): Promise<T> {
-    const original = process.env.XDG_CONFIG_HOME
-    process.env.XDG_CONFIG_HOME = mkdtempSync(join(tmpdir(), `cp085-${label}-home-`))
+    const had = Object.hasOwn(process.env, "XDG_DATA_HOME")
+    const original = process.env.XDG_DATA_HOME
+    const dataHome = mkdtempSync(join(tmpdir(), `cp085-${label}-home-`))
+    process.env.XDG_DATA_HOME = dataHome
     resetLogRootForTests()
     try {
         const root = currentLogRoot()
         assert.ok(root.available, "the fresh log root resolves")
+        assert.equal(root.path, realpathSync.native(join(dataHome, "opencode", "log", "icm")), "under the fresh data home")
         return await body(root.path)
     } finally {
-        process.env.XDG_CONFIG_HOME = original
+        if (had) process.env.XDG_DATA_HOME = original
+        else delete process.env.XDG_DATA_HOME
         resetLogRootForTests()
     }
 }
@@ -227,26 +232,27 @@ test("CP-ctx-085 T-G1: the probe stays on the selected root; a linked ancestor i
     assert.equal(probeIcmCorpus(target), "empty", "control: the target itself reads empty")
     assert.equal(probeIcmCorpus(join(parent, "icm")), "unknown", "a selected root that no longer resolves to itself")
 
-    // A supported layout: the config home reached through a link. The resolver canonicalizes the root.
+    // A supported layout: the data home reached through a link (CP-ctx-100: the root lives in the
+    // data home). The resolver canonicalizes the root.
     const realHome = freshRoot("ancestor-real")
     const linkParent = freshRoot("ancestor-link")
     const linkedHome = join(linkParent, "home")
     symlinkSync(realHome, linkedHome, process.platform === "win32" ? "junction" : "dir")
-    const original = process.env.XDG_CONFIG_HOME
-    const had = Object.hasOwn(process.env, "XDG_CONFIG_HOME")
-    process.env.XDG_CONFIG_HOME = linkedHome
+    const original = process.env.XDG_DATA_HOME
+    const had = Object.hasOwn(process.env, "XDG_DATA_HOME")
+    process.env.XDG_DATA_HOME = linkedHome
     resetLogRootForTests()
     try {
         const root = currentLogRoot()
-        assert.ok(root.available, "the root resolves through a linked config home")
-        assert.equal(root.path, realpathSync.native(join(realHome, "opencode", "logs", "icm")))
+        assert.ok(root.available, "the root resolves through a linked data home")
+        assert.equal(root.path, realpathSync.native(join(realHome, "opencode", "log", "icm")))
         assert.equal(probeIcmCorpus(root.path), "empty", "a root under a linked ancestor is probed, not refused")
         mkdirSync(join(root.path, "daily"))
         writeFileSync(join(root.path, "daily", "2026-11-01.log"), "x")
         assert.equal(probeIcmCorpus(root.path), "holds")
     } finally {
-        if (had) process.env.XDG_CONFIG_HOME = original
-        else delete process.env.XDG_CONFIG_HOME
+        if (had) process.env.XDG_DATA_HOME = original
+        else delete process.env.XDG_DATA_HOME
         resetLogRootForTests()
     }
 })

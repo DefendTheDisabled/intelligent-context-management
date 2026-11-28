@@ -850,7 +850,7 @@ function collectDiagnostics() {
         }
     }
     // Only this private fixture's diagnostics. No production/home log discovery.
-    walk(path.join(input.root, "config", "opencode", "logs", "icm"))
+    // CP-ctx-100: the new root under the data folder; runs before it kept logs under config.
     dump(`diagnostics-${input.phase}.json`, { rows: selected, note: "Wire visibility is measured independently above. A missing diagnostic is unknown, never evidence of no delay. A6 timings are diagnostic, not A4." })
     return selected
 }

@@ -24,10 +24,17 @@ function comparablePath(path: string): string {
     return process.platform === "win32" ? normalized.toLowerCase() : normalized
 }
 
-/** Where ICM's log folder is configured to be, before any link is resolved. */
+/**
+ * Where ICM's log folder is configured to be, before any link is resolved: a folder inside
+ * OpenCode's own log folder, `<data>/opencode/log` (CP-ctx-100). The data folder is found as
+ * the host finds it, `XDG_DATA_HOME` or else `~/.local/share`; plugins get no path API.
+ * With neither, there is no folder to use: throw, and `currentLogRoot()` reports it unavailable.
+ */
 export function configuredIcmLogFolder(): string {
-    const configHome = process.env.XDG_CONFIG_HOME || join(homedir(), ".config")
-    return resolve(configHome, "opencode", "logs", "icm")
+    const home = homedir()
+    const dataHome = process.env.XDG_DATA_HOME || (home ? join(home, ".local", "share") : "")
+    if (!dataHome) throw new Error("no data folder: XDG_DATA_HOME is unset and there is no home directory")
+    return resolve(dataHome, "opencode", "log", "icm")
 }
 
 /**
@@ -35,10 +42,10 @@ export function configuredIcmLogFolder(): string {
  * intentional: the root is resolved during plugin initialization, before the
  * base Logger is constructed.
  *
- * Links above ICM's own folder are followed: `<configHome>/opencode/logs` is
- * created if absent and canonicalized, so a linked home, config folder or logs
- * folder relocates the whole root (the stow, home-manager and ostree `/home`
- * layouts). ICM's own folder, `icm`, must be a real directory: created here
+ * Links above ICM's own folder are followed: `<dataHome>/opencode/log` is
+ * created if absent and canonicalized, so a linked home, data folder, `opencode`
+ * folder or `log` folder relocates the whole root (the stow, home-manager and
+ * ostree `/home` layouts). The host creates the same `log` folder at start. ICM's own folder, `icm`, must be a real directory: created here
  * non-recursively when absent, and refused when it is a link or reparse point.
  * Links below it are refused by log maintenance when it meets them (CP-044).
  *

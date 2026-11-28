@@ -18,7 +18,8 @@ management-entry and checkpoint notices, some call results and refusals, the ove
 figure and the user-only receipts, as described below. Tool descriptions, tool-call schemas and
 configuration keys are unchanged from 3.0.4's. Two defaults change to the settings our daily use runs: a
 model outside the built-in `compact` choice gets `auto`'s choice instead of `cyclic`, and `optimize`'s
-checkpoint interval is 200,000 tokens instead of 150,000 (*Defaults, messages and notices*). It needs an
+checkpoint interval is 200,000 tokens instead of 150,000 (*Defaults, messages and notices*). ICM's log folder
+moves into OpenCode's data folder, beside OpenCode's own logs (*Logs follow OpenCode's data folder*). It needs an
 acf-opencode build that labels errored tool calls, as `v2.2.5-acf.1` does. `icm-cmd version` reports 3.1.0.
 
 The applied-call display and the whole-context planning text ran in our daily use before this release; the
@@ -200,6 +201,23 @@ interval or tool changes.
   calculation. CONTRIBUTING says that on stock OpenCode, or when disabled, ICM still creates its example
   `icm.jsonc` and an empty log folder.
 
+### Logs follow OpenCode's data folder (CP-ctx-100)
+
+- **ICM's log folder is now `<XDG_DATA_HOME>/opencode/log/icm`** (by default `~/.local/share/opencode/log/icm`,
+  on every platform), inside the folder that holds OpenCode's own log files. It was
+  `<XDG_CONFIG_HOME>/opencode/logs/icm`, inside the configuration folder, a place inherited from DCP. Debug logs,
+  snapshots and their archives, the archive reader and the sweep record all go there. Settings stay in
+  `icm.jsonc` in the configuration folder, and what ICM writes and how long it keeps it are unchanged.
+- **The old folder is not read.** ICM does not move, read, sweep or delete logs an earlier build wrote under
+  `<XDG_CONFIG_HOME>/opencode/logs/icm`. To keep them with new ones, move that `icm` folder to the new place while
+  OpenCode is stopped, in place of the new `icm` folder if that is still empty; or read them where they are with
+  the archive reader installed beside them.
+- **No data folder, no file logs.** With `XDG_DATA_HOME` unset and no home directory, ICM turns file logging,
+  snapshots, the archive reader and log maintenance off for that process, with a warning, instead of using a
+  folder relative to the working folder. Context management is unaffected.
+- **Docs.** `docs/configuration.md` says to keep logs on another drive by linking a folder above ICM's own `icm`
+  folder, such as OpenCode's `log` folder, since ICM refuses `icm` itself as a link.
+
 ### icm-cmd's request and startup
 
 - **icm-cmd's request goes only to ICM's own listener.** Its request carries ICM's token, the session ID and
@@ -228,6 +246,10 @@ interval or tool changes.
 - `licenses/NOTICES.md` has new pins (13,791 bytes, SHA-256 `bd6f736c…801b`) in `qualified-inventory.json` and the
   seven asset manifests. No asset identity changes: licence pins are outside every closure digest.
 - The bug-report form's example environment names Bun 1.4.4.
+- The snapshot-archive dry run (`scripts/verify-snapshot-archive-dry-run.ts`) refuses the new live log root, as
+  configured and as its real path, through ICM's own resolver; a repeatable `--live-log-root <absolute path>` adds
+  a root to refuse and never replaces this environment's; and a descendant whose name starts with two dots, such
+  as `..scratch`, now counts as inside a refused root.
 
 ## [3.0.4] — not published on its own
 

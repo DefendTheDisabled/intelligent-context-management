@@ -415,8 +415,10 @@ const setAside = (h: Pick<Awaited<ReturnType<typeof harness>>, "entry" | "slots"
 }
 
 test("M2b XR5: own late and prepare proposals survive Core's late-only floor outcome without implying acceptance", async () => {
-    assert.ok(process.env.XDG_CONFIG_HOME, "the reported test command installs xdg-isolate")
-    const relativeHome = relative(tmpdir(), process.env.XDG_CONFIG_HOME!)
+    // CP-ctx-100: the production logger writes under the data home's `opencode/log/icm`, so that is the
+    // home this guard must find inside the isolated Temp root.
+    assert.ok(process.env.XDG_DATA_HOME, "the reported test command installs xdg-isolate")
+    const relativeHome = relative(tmpdir(), process.env.XDG_DATA_HOME!)
     assert.ok(!relativeHome.startsWith("..") && !isAbsolute(relativeHome), "production logger test stays in the existing isolated Temp root")
     const sink = new Logger(true, "off", false)
     const id = (mode: string, kind: string) => `icm_${mode}_${kind}_realistic_record_identifier_12345678901234567890`

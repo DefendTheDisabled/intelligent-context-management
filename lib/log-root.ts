@@ -32,7 +32,7 @@ export function logMaintenanceUnavailableMessage(reason: string): string {
     return `ICM log maintenance is unavailable in this process: ${reason}`
 }
 
-/** Test-only: forget the resolved root so a test can switch XDG_CONFIG_HOME. */
+/** Test-only: forget the resolved root so a test can switch XDG_DATA_HOME. */
 export function resetLogRootForTests(): void {
     current = null
 }

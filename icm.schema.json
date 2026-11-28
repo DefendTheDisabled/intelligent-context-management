@@ -38,7 +38,7 @@
         "debug": {
             "type": "boolean",
             "default": false,
-            "description": "Write a structured debug log per session under logs/icm/daily/. Off by default."
+            "description": "Write a structured debug log per session under ICM's log folder, `<data>/opencode/log/icm/daily/`. Off by default."
         },
         "snapshots": {
             "type": "string",
@@ -80,7 +80,7 @@
         "dailyLogRetention": {
             "type": "object",
             "additionalProperties": false,
-            "description": "Lifecycle for the debug logs written while `debug` is on (logs/icm/daily). Applied by the same maintenance sweep as `snapshotRetention`, at its `sweepIntervalHours` spacing, and by `icm-cmd log-sweep`. GLOBAL CONFIG ONLY: every project shares that directory, so a project-level or configDir-level occurrence of this key is ignored with a warning. Plain logs are never deleted; only compressed ones expire.",
+            "description": "Lifecycle for the debug logs written while `debug` is on, under ICM's log folder, `<data>/opencode/log/icm/daily/`. Applied by the same maintenance sweep as `snapshotRetention`, at its `sweepIntervalHours` spacing, and by `icm-cmd log-sweep`. GLOBAL CONFIG ONLY: every project shares that directory, so a project-level or configDir-level occurrence of this key is ignored with a warning. Plain logs are never deleted; only compressed ones expire.",
             "properties": {
                 "plainDays": {
                     "type": "integer",

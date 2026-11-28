@@ -3,8 +3,9 @@ import assert from "node:assert/strict"
 import fs from "node:fs"
 import * as fsp from "node:fs/promises"
 import { syncBuiltinESMExports } from "node:module"
+import { createHash } from "node:crypto"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { basename, join } from "node:path"
 import { PassThrough } from "node:stream"
 import { execFileSync, spawnSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
@@ -13,12 +14,14 @@ import * as maintenance from "../lib/log-maintenance.js"
 import { reconcileCorpus, type ReconcileContext } from "../lib/log-maintenance/reconcile.js"
 import { isIoFailure } from "../lib/log-maintenance/path-confinement.js"
 import { createMaintenanceReporter } from "../lib/log-maintenance/reporting.js"
-import { currentLogRoot } from "../lib/log-root.js"
+import { formatSnapshotKey } from "../lib/log-paths.js"
+import { currentLogRoot, resetLogRootForTests } from "../lib/log-root.js"
 import { deepCloneConfig, defaultConfig } from "../lib/config.js"
 import { __resetLogSweepForTests, handleLogSweep } from "../lib/commands/log-sweep.js"
 import { createIcmIpcServer } from "../lib/ipc-server.js"
 import { ipcNativeStub } from "./ipc-native-stub.js"
 import { readerShell, shellCredential } from "./ipc-test-credential.js"
+import { digestTree } from "./log-tree-digest.js"
 
 // The runner's preload owns all TEMP/XDG homes; no live OpenCode instance is used.
 delete process.env.OPENCODE_CONFIG_DIR
@@ -942,5 +945,391 @@ describe("CP-ctx-079 C5 — truthful recorded status and reader", () => {
             logRoot: path,
         })
         assert.match(status.message, /observations, not a current raw-file census/)
+    })
+})
+
+/**
+ * CP-ctx-100 T-5: a root renamed into place from the old layout continues its maintenance.
+ *
+ * The seed is what the one-time rename leaves at `<data>/opencode/log/icm`: the old root's own
+ * content, root-relative and unchanged, with a sweep record and a quarantine registry that still
+ * name the OLD staging path (`<config>/opencode/logs/icm/staging/...`). Maintenance never follows a
+ * recorded path: it derives every folder from the root it is given, so those observations are
+ * history and the sweep must resolve what it finds at the new path. The cases drive the real
+ * entry points: the automatic sweep's call shape (no `logRoot`: the process's own root), then
+ * `icm-cmd log-sweep` (spacing bypassed), then `--status`.
+ */
+describe("CP-ctx-100 T-5 — a root renamed into place continues its maintenance", () => {
+    const DAY = 24 * 60 * 60 * 1000
+    /** The sweeps' clock. The seed is dated relative to it, so the fixture never ages. */
+    const CLOCK = new Date("2026-11-20T12:00:00.000Z")
+    /** The old process's last completed sweep: inside the 24-hour spacing. */
+    const SEEDED_AT = new Date(CLOCK.getTime() - 60 * 60 * 1000)
+    const key = (daysBefore: number, seconds = 0): string =>
+        formatSnapshotKey(new Date(CLOCK.getTime() - daysBefore * DAY + seconds * 1000))
+    const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex")
+    /** A path as it reads inside a JSON file (backslashes escaped). */
+    const asJson = (path: string): string => JSON.stringify(path).slice(1, -1)
+
+    /** Staged originals for one session: frames named by `keys`, 4 bytes each. */
+    async function stagedOriginals(
+        logRoot: string,
+        sessionId: string,
+        keys: string[],
+        content: string,
+    ): Promise<string> {
+        const directory = await maintenance.createGenerationStagingDirectory(logRoot, sessionId)
+        for (const name of keys) {
+            await fsp.writeFile(join(directory, `${name}.json`), content.repeat(4))
+        }
+        return directory
+    }
+
+    /** A published archive over originals that stay in staging: a generation whose reap is still owed. */
+    async function publishedGeneration(
+        logRoot: string,
+        sessionId: string,
+        keys: string[],
+        content: string,
+    ) {
+        const directory = await stagedOriginals(logRoot, sessionId, keys, content)
+        const published = await maintenance.archiveDetachedGeneration({
+            logRoot,
+            contextDirectory: join(logRoot, "context"),
+            stagingDirectory: directory,
+            sessionId,
+            logger: quiet,
+        })
+        if (published.status === "failed") assert.fail(published.error)
+        return {
+            directory,
+            published,
+            keys,
+            generation: published.archiveName.replace(/\.icmsnap$/, ""),
+        }
+    }
+
+    type Generation = Awaited<ReturnType<typeof publishedGeneration>>
+    interface Renamed {
+        root: string
+        config: string
+        oldRoot: string
+        plainLog: string
+        snapshotSession: string
+        settled: Generation
+        recoverable: Generation
+        divergent: Generation | null
+    }
+
+    /**
+     * Seed a root as the rename leaves it, at the data-folder root of a fresh data home, with the
+     * process's log root pointed there. `consecutive` is the unresolved-sweep streak the old
+     * process had recorded.
+     */
+    async function withRenamedRoot(
+        options: { divergent: boolean; consecutive: number },
+        body: (seed: Renamed) => Promise<void>,
+    ): Promise<void> {
+        const data = await fsp.mkdtemp(join(tmpdir(), "c100-data-"))
+        const config = await fsp.mkdtemp(join(tmpdir(), "c100-config-"))
+        const priorData = process.env.XDG_DATA_HOME
+        const priorConfig = process.env.XDG_CONFIG_HOME
+        process.env.XDG_DATA_HOME = data
+        process.env.XDG_CONFIG_HOME = config
+        resetLogRootForTests()
+        try {
+            const resolved = currentLogRoot()
+            assert.ok(resolved.available, "the data home's root resolves")
+            const root = resolved.path
+            assert.equal(
+                root,
+                fs.realpathSync.native(join(data, "opencode", "log", "icm")),
+                "the root follows the data home",
+            )
+            const oldRoot = join(config, "opencode", "logs", "icm")
+            await fsp.mkdir(join(root, "context"), { recursive: true })
+
+            // A plain debug log, past its plain period (7 days) on the sweeps' clock.
+            const logFolder = join(root, "daily", "2026-11-05")
+            await fsp.mkdir(logFolder, { recursive: true })
+            const plainLog = join(logFolder, "2026-11-05_ses_c100_log.log")
+            await fsp.writeFile(plainLog, "a plain debug line\n")
+            const aged = new Date(CLOCK.getTime() - 10 * DAY)
+            await fsp.utimes(plainLog, aged, aged)
+
+            // A plain snapshot session whose newest snapshot is past its plain period (14 days).
+            const snapshotSession = join(root, "context", "ses_c100_snap")
+            await fsp.mkdir(snapshotSession)
+            for (const name of [key(30), key(30, 1)]) {
+                await fsp.writeFile(join(snapshotSession, `${name}.json`), "a plain snapshot")
+            }
+
+            // A finished archive: published, its originals reaped, its recovery name beside it.
+            const settled = await publishedGeneration(root, "ses_c100_arch", [key(25), key(25, 1)], "z")
+            await fsp.rm(settled.directory, { recursive: true })
+
+            // Generations the old process published but had not reaped.
+            const recoverable = await publishedGeneration(root, "ses_c100_rec", [key(20), key(20, 1)], "a")
+            let divergent: Generation | null = null
+            if (options.divergent) {
+                divergent = await publishedGeneration(root, "ses_c100_div", [key(21), key(21, 1)], "a")
+                // Same names, same sizes, other bytes: the survivors are not the archived frames.
+                for (const name of divergent.keys) {
+                    await fsp.writeFile(join(divergent.directory, `${name}.json`), "bbbb")
+                }
+            }
+
+            // The records the old process left: recent, and naming the old staging path.
+            const recordedOldPath = join(oldRoot, "staging", basename(recoverable.directory))
+            await fsp.writeFile(
+                join(root, ".sweep-state.json"),
+                JSON.stringify(
+                    {
+                        lastCompletedAt: SEEDED_AT.toISOString(),
+                        lastResult: {
+                            scanned: 4,
+                            archived: 1,
+                            bytesBefore: 4096,
+                            bytesAfter: 2048,
+                            expired: 0,
+                            quarantined: 1,
+                            failures: 0,
+                        },
+                        staging: {
+                            unresolved: [
+                                { path: recordedOldPath, bytes: 8, oldestAgeDays: 20, reason: "reap refused" },
+                            ],
+                            consecutiveUnresolvedSweeps: options.consecutive,
+                            backpressureActive: false,
+                        },
+                    },
+                    null,
+                    2,
+                ),
+            )
+            const registry = new maintenance.QuarantineRegistry()
+            registry.record({
+                generation: recoverable.generation,
+                sessionId: "ses_c100_rec",
+                firstKey: recoverable.keys[0],
+                lastKey: recoverable.keys[1],
+                location: recordedOldPath,
+                bytes: 8,
+                ageDays: 20,
+                reasonCode: "io-failure",
+                reason: "reap refused (recorded by the old process)",
+                at: SEEDED_AT,
+            })
+            await registry.save(root)
+
+            await body({ root, config, oldRoot, plainLog, snapshotSession, settled, recoverable, divergent })
+        } finally {
+            if (priorData === undefined) delete process.env.XDG_DATA_HOME
+            else process.env.XDG_DATA_HOME = priorData
+            if (priorConfig === undefined) delete process.env.XDG_CONFIG_HOME
+            else process.env.XDG_CONFIG_HOME = priorConfig
+            resetLogRootForTests()
+        }
+    }
+
+    /**
+     * The first sweep after the rename, then the driven one. Returns after both, having checked the
+     * first changed nothing and the second ran on this root.
+     */
+    async function driveRenamedRoot(f: Renamed): Promise<void> {
+        const settings = config()
+        const seededTree = digestTree(f.root)
+
+        // The moved record is read at the new root before anything runs.
+        const recorded = await handleLogSweep({
+            config: settings,
+            logger: quiet,
+            args: ["--status"],
+            clock: () => CLOCK,
+        })
+        assert.equal(recorded.message.split("\n")[0], `ICM log sweep status (log root ${f.root})`)
+        assert.ok(
+            recorded.message.includes(`Last recorded completion: ${SEEDED_AT.toISOString()}`),
+            recorded.message,
+        )
+        assert.deepEqual(digestTree(f.root), seededTree, "--status writes nothing")
+
+        // The automatic sweep's call shape: no `logRoot`, so the process's own root.
+        const first = await maintenance.runMaintenanceSweep({
+            logger: quiet,
+            retention: settings.snapshotRetention,
+            dailyRetention: settings.dailyLogRetention,
+            clock: () => CLOCK,
+            channel() {},
+            scheduleHeartbeat: false,
+        })
+        assert.equal(first.status, "skipped")
+        assert.equal(
+            first.reason,
+            "debounced-precheck",
+            "the recorded completion moved with the root, so its spacing holds",
+        )
+        assert.deepEqual(digestTree(f.root), seededTree, "a sweep inside the spacing changes nothing")
+
+        // `icm-cmd log-sweep` skips the spacing and acts on the same root.
+        const driven = await handleLogSweep({
+            config: settings,
+            logger: quiet,
+            args: [],
+            clock: () => CLOCK,
+            channel() {},
+            waitMs: 60_000,
+        })
+        assert.equal(driven.success, true, driven.message)
+        assert.ok(driven.message.includes(`(log root ${f.root})`), driven.message)
+        assert.match(driven.message, /Done in /, "the driven sweep ran")
+    }
+
+    /** Nothing the sweep left behind names, or recreates, the old root. */
+    async function assertOldRootGone(f: Renamed): Promise<void> {
+        for (const name of [".sweep-state.json", ".quarantine.json"]) {
+            const text = await fsp.readFile(join(f.root, name), "utf8")
+            assert.ok(!text.includes(asJson(f.oldRoot)), `${name} no longer names the old root`)
+        }
+        assert.equal(fs.existsSync(f.oldRoot), false, "the old root was not recreated")
+        assert.deepEqual(fs.readdirSync(f.config), [], "nothing was created under the config home")
+    }
+
+    it("CP-ctx-100 T-5: the first sweep respects the moved spacing; a driven sweep resolves the recoverable item at the new path, holds the divergent one with both copies, and status reflects it", async () => {
+        await withRenamedRoot({ divergent: true, consecutive: 1 }, async (f) => {
+            const divergent = f.divergent!
+            const archiveBefore = await fsp.readFile(divergent.published.finalPath)
+            await driveRenamedRoot(f)
+
+            // Recoverable item: resolved where the root now is.
+            await assert.rejects(fsp.stat(f.recoverable.directory), /ENOENT/, "its staging folder is reaped")
+            await maintenance.verifySnapshotArchive(
+                f.recoverable.published.finalPath,
+                f.recoverable.published.manifest,
+            )
+            assert.deepEqual(
+                await fsp.readdir(join(f.root, "staging")),
+                [basename(divergent.directory)],
+                "only the divergent item is left in staging",
+            )
+
+            // Divergent control: held, with both copies.
+            for (const name of divergent.keys) {
+                assert.equal(
+                    await fsp.readFile(join(divergent.directory, `${name}.json`), "utf8"),
+                    "bbbb",
+                    "the surviving original is untouched",
+                )
+            }
+            assert.ok(
+                (await fsp.readFile(divergent.published.finalPath)).equals(archiveBefore),
+                "and so is the archive",
+            )
+            assert.ok(
+                divergent.published.manifest.files.every((file) => file.sha256 === sha256("aaaa")),
+                "which holds the other bytes",
+            )
+            await maintenance.verifySnapshotArchive(
+                divergent.published.finalPath,
+                divergent.published.manifest,
+            )
+            const held = (await maintenance.QuarantineRegistry.load(f.root)).list()
+            assert.deepEqual(
+                held.map((entry) => entry.generation),
+                [divergent.generation],
+                "the old-path observation is cleared; only the divergent item is held",
+            )
+            assert.equal(held[0].reasonCode, "malformed-staging-entry")
+            assert.match(held[0].reason, /diverge from the archived frame/)
+            assert.equal(held[0].location, divergent.directory, "at its staging path in the new root")
+
+            // The record: refreshed, at the new path, and the streak the old process left continues.
+            const state = await maintenance.loadSweepState(f.root)
+            assert.equal(state.lastCompletedAt, CLOCK.toISOString())
+            assert.deepEqual(
+                state.staging?.unresolved.map((item) => item.path),
+                [divergent.directory],
+            )
+            assert.equal(state.staging?.consecutiveUnresolvedSweeps, 2)
+            assert.equal(state.staging?.backpressureActive, true)
+            await assertOldRootGone(f)
+
+            // The debug-log tier runs ahead of the staging hold.
+            assert.ok(fs.existsSync(`${f.plainLog}.gz`), "the plain debug log was compressed")
+            assert.equal(fs.existsSync(f.plainLog), false)
+
+            // The refreshed status reflects that sweep, with the unresolved item at its new path.
+            const status = await handleLogSweep({
+                config: config(),
+                logger: quiet,
+                args: ["--status"],
+                clock: () => CLOCK,
+            })
+            assert.equal(status.message.split("\n")[0], `ICM log sweep status (log root ${f.root})`)
+            assert.ok(
+                status.message.includes(`Last recorded completion: ${CLOCK.toISOString()}`),
+                status.message,
+            )
+            assert.match(
+                status.message,
+                /Snapshots: 0 session generation\(s\) archived, 0 archive\(s\) expired, 1 quarantined/,
+            )
+            assert.match(status.message, /Debug logs: 1 compressed, 0 expired/)
+            assert.match(
+                status.message,
+                /Snapshot archiving is suspended by backpressure after 2 unresolved sweep\(s\); unresolved staging: 1\./,
+            )
+            assert.ok(
+                status.message.includes(`  ${divergent.directory} (`),
+                "the unresolved item is listed at its new path",
+            )
+            assert.ok(!status.message.includes(f.oldRoot), "and the old path is not")
+        })
+    })
+
+    it("CP-ctx-100 T-5: the tiers continue in the renamed root: debug logs compress, a dormant snapshot session is archived, and the record that named the old path is replaced", async () => {
+        await withRenamedRoot({ divergent: false, consecutive: 1 }, async (f) => {
+            await driveRenamedRoot(f)
+
+            // The old process's unreaped generation is resolved at the new path, its observation cleared.
+            await assert.rejects(fsp.stat(f.recoverable.directory), /ENOENT/)
+            assert.deepEqual(await fsp.readdir(join(f.root, "staging")), [], "staging is empty")
+            assert.equal((await maintenance.QuarantineRegistry.load(f.root)).size, 0)
+
+            // The tiers: debug logs compress, and the dormant snapshot session is archived in this root.
+            assert.ok(fs.existsSync(`${f.plainLog}.gz`), "the plain debug log was compressed")
+            assert.equal(fs.existsSync(f.plainLog), false)
+            assert.deepEqual(await fsp.readdir(f.snapshotSession), [], "its plain snapshots were archived")
+            const archives = (await fsp.readdir(join(f.root, "context"))).filter(
+                (name) => name.startsWith("ses_c100_snap.") && name.endsWith(".icmsnap"),
+            )
+            assert.equal(archives.length, 1, archives.join(", "))
+            assert.ok((await fsp.stat(join(f.root, "context", archives[0]))).size > 0)
+
+            // The record is the sweep's own: nothing unresolved, no streak, nothing naming the old root.
+            const state = await maintenance.loadSweepState(f.root)
+            assert.equal(state.lastCompletedAt, CLOCK.toISOString())
+            assert.equal(state.lastResult?.archived, 1)
+            assert.deepEqual(state.staging, {
+                unresolved: [],
+                consecutiveUnresolvedSweeps: 0,
+                backpressureActive: false,
+            })
+            await assertOldRootGone(f)
+
+            const status = await handleLogSweep({
+                config: config(),
+                logger: quiet,
+                args: ["--status"],
+                clock: () => CLOCK,
+            })
+            assert.equal(status.message.split("\n")[0], `ICM log sweep status (log root ${f.root})`)
+            assert.match(
+                status.message,
+                /Snapshots: 1 session generation\(s\) archived, 0 archive\(s\) expired, 0 quarantined/,
+            )
+            assert.match(status.message, /Debug logs: 1 compressed, 0 expired/)
+            assert.doesNotMatch(status.message, /backpressure/)
+        })
     })
 })

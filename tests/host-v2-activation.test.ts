@@ -21,9 +21,12 @@ import { INSTRUCTION_REFRESH_ABSENT, INSTRUCTION_REFRESH_DESCRIPTION } from "../
 import { loadContextRuntime } from "../lib/host/v2/capability"
 import { hostToolBinding } from "../lib/host/tool-binding"
 import { currentLogRoot, resetLogRootForTests } from "../lib/log-root"
+import { archiveDetachedGeneration, createGenerationStagingDirectory } from "../lib/log-maintenance"
+import { formatSnapshotKey } from "../lib/log-paths"
 import { flushLogs } from "../lib/logger"
 import { createIcmIpcServer } from "../lib/ipc-server"
 import { readerShell, shellCredential } from "./ipc-test-credential"
+import { digestTree } from "./log-tree-digest"
 import { createIcmV2State } from "../lib/host/v2/state"
 import { commitIcmV2State } from "../lib/host/v2/state-commit"
 import { exitManagementPhase } from "../lib/state/phase-lifecycle"
@@ -311,8 +314,9 @@ async function harness(
  * CP-ctx-085 T-D2: the packaged entry's real setup on a fresh log root. Must stay first in this
  * file: the archive reader installs once per process, into the root current at that moment, and
  * the explicit sweep on the gated root below is this process's one first-install witness. Each
- * arm moves the log root to its own fresh XDG config home and always restores it; the global
- * config file stays where this process first resolved it.
+ * arm moves the log root to its own fresh XDG DATA home (CP-ctx-100: the root is
+ * `<data>/opencode/log/icm`) and always restores it; the settings stay where this process first
+ * resolved them, in the config home, which these arms never touch.
  *
  * Capture itself is split (review 2026-11-18T17-19 finding 6): this test pins what real setup
  * writes and schedules; host-v2-request-driver.test.ts (CP-ctx-081 T-6, its `snapshots = "off"`
@@ -320,17 +324,20 @@ async function harness(
  * suites that its writer writes only in a selected mode.
  */
 async function withFreshLogRoot(label: string, body: (root: string) => Promise<void>): Promise<void> {
-    const had = Object.hasOwn(process.env, "XDG_CONFIG_HOME")
-    const original = process.env.XDG_CONFIG_HOME
-    process.env.XDG_CONFIG_HOME = fs.mkdtempSync(join(tmpdir(), `cp085-${label}-`))
+    const had = Object.hasOwn(process.env, "XDG_DATA_HOME")
+    const original = process.env.XDG_DATA_HOME
+    const dataHome = fs.mkdtempSync(join(tmpdir(), `cp085-${label}-`))
+    process.env.XDG_DATA_HOME = dataHome
     resetLogRootForTests()
     try {
         const root = currentLogRoot()
         assert.ok(root.available)
+        // The root is the fresh data home's, not a folder under the (untouched) config home.
+        assert.equal(root.path, fs.realpathSync.native(join(dataHome, "opencode", "log", "icm")))
         await body(root.path)
     } finally {
-        if (had) process.env.XDG_CONFIG_HOME = original
-        else delete process.env.XDG_CONFIG_HOME
+        if (had) process.env.XDG_DATA_HOME = original
+        else delete process.env.XDG_DATA_HOME
         resetLogRootForTests()
     }
 }
@@ -363,8 +370,10 @@ async function untilExists(path: string, label: string): Promise<void> {
     assert.ok(fs.existsSync(path), label)
 }
 
-test("CP-ctx-085 T-D2: real setup with no ICM config writes nothing under logs/icm; an opt-in still maintains", async () => {
+test("CP-ctx-085 T-D2: real setup with no ICM config writes nothing under the log root (log/icm); an opt-in still maintains", async () => {
     const globalConfig = join(String(process.env.XDG_CONFIG_HOME), "opencode", "icm.jsonc")
+    // CP-ctx-100: the old layout, `<config>/opencode/logs`, must not appear in the config home.
+    const oldLogs = join(String(process.env.XDG_CONFIG_HOME), "opencode", "logs")
     const sweepOptions = (root: string, args: string[]) => ({ config: deepCloneConfig(defaultConfig),
         logger: { info() {}, error() {} } as any, args, logRoot: root, channel: () => {}, reportingDestination: DAILY_LOG_DESTINATION })
     await withFreshLogRoot("defaults", async (root) => {
@@ -374,6 +383,7 @@ test("CP-ctx-085 T-D2: real setup with no ICM config writes nothing under logs/i
         assert.ok(fs.existsSync(globalConfig), "the default config template is still written, beside the config")
         assert.doesNotMatch(fs.readFileSync(globalConfig, "utf8"), /"snapshots"|"debug"/, "the template opts nothing in")
         assert.deepEqual(fs.readdirSync(root), [], "no reader, sweep state, debug log or snapshot")
+        assert.equal(fs.existsSync(oldLogs), false, "no old-layout log root appears under the config home")
 
         // D-6 on the same gated root: the read-only status writes nothing; an explicit sweep installs
         // the reader there and records its sweep.
@@ -395,6 +405,105 @@ test("CP-ctx-085 T-D2: real setup with no ICM config writes nothing under logs/i
         await realSetup("debug", { debug: true },
             () => untilExists(join(root, ".sweep-state.json"), "debug alone admits maintenance"))
     })
+    assert.equal(fs.existsSync(oldLogs), false, "nor after the opted-in arms, which do write, under the config home")
+})
+
+/**
+ * CP-ctx-100 T-4: diagnostics off, starting from an empty, readable data folder. Unlike the arms
+ * above, nothing resolves the root before setup, so setup itself is what creates the one folder.
+ * After T-D2 on purpose: that test owns this process's first reader install.
+ */
+test("CP-ctx-100 T-4: diagnostics off from an empty data folder creates only an empty icm folder under <data>/opencode/log, no old root, and the template is still written", async () => {
+    const configHome = String(process.env.XDG_CONFIG_HOME)
+    const globalConfig = join(configHome, "opencode", "icm.jsonc")
+    const oldLogs = join(configHome, "opencode", "logs")
+    const had = Object.hasOwn(process.env, "XDG_DATA_HOME")
+    const original = process.env.XDG_DATA_HOME
+    const dataHome = fs.mkdtempSync(join(tmpdir(), "cp100-t4-data-"))
+    assert.deepEqual(fs.readdirSync(dataHome), [], "premise: an empty, readable data folder")
+    // Remove the template earlier tests left, so that its (re)creation is observed here.
+    fs.rmSync(globalConfig, { force: true })
+    process.env.XDG_DATA_HOME = dataHome
+    resetLogRootForTests()
+    try {
+        await realSetup("cp100-t4")
+        const logFolder = join(dataHome, "opencode", "log")
+        assert.deepEqual(fs.readdirSync(logFolder), ["icm"], "only icm appears beside the host's own log files")
+        assert.deepEqual(fs.readdirSync(join(logFolder, "icm")), [], "and it is empty")
+        assert.equal(fs.existsSync(oldLogs), false, "no old log root appears under the configuration folder")
+        assert.ok(fs.existsSync(globalConfig), "the settings template is still written, beside the settings")
+        assert.doesNotMatch(fs.readFileSync(globalConfig, "utf8"), /"snapshots"|"debug"/, "and opts nothing in")
+    } finally {
+        if (had) process.env.XDG_DATA_HOME = original
+        else delete process.env.XDG_DATA_HOME
+        resetLogRootForTests()
+    }
+})
+
+/**
+ * CP-ctx-100 T-3: an old `<config>/opencode/logs/icm` is not read, maintained, archived or deleted
+ * by the new build. It is seeded with exactly what a sweep acts on (a plain debug log past its plain
+ * period, a plain snapshot session past its own, an archive whose originals still sit in staging, a
+ * stale sweep record, an old reader copy), so a sweep or logger aimed at it could not leave it as it
+ * was. The activation runs with diagnostics on, then an on-demand sweep runs on the process's root.
+ */
+test("CP-ctx-100 T-3: an old <config>/opencode/logs/icm holding files is left byte-identical by activation and a sweep with diagnostics on", async () => {
+    const DAY = 24 * 60 * 60 * 1000
+    const configHome = String(process.env.XDG_CONFIG_HOME)
+    const oldLogs = join(configHome, "opencode", "logs")
+    const oldRoot = join(oldLogs, "icm")
+    fs.rmSync(oldLogs, { recursive: true, force: true })
+    fs.mkdirSync(oldRoot, { recursive: true })
+    const canonicalOld = fs.realpathSync.native(oldRoot)
+    const quiet = { info() {}, error() {} }
+
+    const ago = (days: number) => new Date(Date.now() - days * DAY)
+    const logFolder = join(canonicalOld, "daily", "2026-09-01")
+    fs.mkdirSync(logFolder, { recursive: true })
+    const oldLog = join(logFolder, "2026-09-01_ses_t3.log")
+    fs.writeFileSync(oldLog, "an old plain debug log\n")
+    fs.utimesSync(oldLog, ago(60), ago(60))
+    fs.writeFileSync(join(canonicalOld, "daily", "2026-11-01.log"), "an old base log\n")
+    const session = join(canonicalOld, "context", "ses_t3_plain")
+    fs.mkdirSync(session, { recursive: true })
+    for (const days of [80, 79]) fs.writeFileSync(join(session, `${formatSnapshotKey(ago(days))}.json`), "plain snapshot")
+    // A published archive whose originals were never reaped: the recovery a sweep would complete.
+    const staging = await createGenerationStagingDirectory(canonicalOld, "ses_t3_arch")
+    for (const days of [90, 89]) fs.writeFileSync(join(staging, `${formatSnapshotKey(ago(days))}.json`), "staged")
+    const published = await archiveDetachedGeneration({
+        logRoot: canonicalOld,
+        contextDirectory: join(canonicalOld, "context"),
+        stagingDirectory: staging,
+        sessionId: "ses_t3_arch",
+        logger: quiet as any,
+    })
+    assert.notEqual(published.status, "failed", "premise: the old root's archive was built")
+    fs.writeFileSync(join(canonicalOld, ".sweep-state.json"), JSON.stringify({ lastCompletedAt: ago(30).toISOString() }))
+    fs.mkdirSync(join(canonicalOld, "archive-reader"))
+    fs.writeFileSync(join(canonicalOld, "archive-reader", "read-archive.mjs"), "// an older reader copy\n")
+    const before = digestTree(canonicalOld)
+    assert.ok(before.length >= 10, "premise: the seeded old root holds files and folders")
+
+    await withFreshLogRoot("cp100-t3", async (root) => {
+        assert.notEqual(root, canonicalOld, "the process's root is not the old one")
+        // Activation with diagnostics on maintains the NEW root: that is the control that it ran.
+        await realSetup("cp100-t3", { debug: true, snapshots: "all" },
+            () => untilExists(join(root, ".sweep-state.json"), "diagnostics on: the activation's sweep ran on the new root"))
+        // An on-demand sweep on the process's own root (no `logRoot` override), reporting where it ran.
+        __resetLogSweepForTests()
+        const swept = await handleLogSweep({
+            config: deepCloneConfig(defaultConfig),
+            logger: quiet as any,
+            args: [],
+            channel: () => {},
+            waitMs: 60_000,
+        })
+        assert.equal(swept.success, true, swept.message)
+        assert.ok(swept.message.includes(`(log root ${root})`), swept.message)
+    })
+    await flushLogs()
+
+    assert.deepEqual(digestTree(canonicalOld), before, "the old root's file list, bytes and times are unchanged")
 })
 
 test("activation: real enrollment, lifecycle-owned policy, native tools/permission, CLI Core commit and exact-once cleanup", async () => {

@@ -25,17 +25,18 @@ import type { StagedOperationDraft } from "../lib/state/types.js"
  */
 
 // ---------------------------------------------------------------------------
-// Real-Logger harness (same shape as tests/logger.test.ts — the Logger reads
-// XDG_CONFIG_HOME in its constructor, so the env var must be set before `new`).
+// Real-Logger harness (same shape as tests/logger.test.ts — the Logger takes its log root
+// from XDG_DATA_HOME (CP-ctx-100), so the env var must be set before `new`).
 // ---------------------------------------------------------------------------
 
 const createdHomes: string[] = []
-const ORIGINAL_XDG = process.env.XDG_CONFIG_HOME
+const ORIGINAL_XDG = process.env.XDG_DATA_HOME
 
+/** A fresh temp DATA home: the root is `<home>/opencode/log/icm`. */
 function freshHome(): string {
     const dir = mkdtempSync(join(tmpdir(), "icm-cp057-"))
     createdHomes.push(dir)
-    process.env.XDG_CONFIG_HOME = dir
+    process.env.XDG_DATA_HOME = dir
     // The process resolves its log root once (CP-ctx-072 D2); re-resolve here.
     resetLogRootForTests()
     return dir
@@ -46,7 +47,7 @@ function today(): string {
 }
 
 function sessionLogPath(home: string, date: string, sess: string): string {
-    return join(home, "opencode", "logs", "icm", "daily", date, `${date}_${sess}.log`)
+    return join(home, "opencode", "log", "icm", "daily", date, `${date}_${sess}.log`)
 }
 
 beforeEach(() => {
@@ -54,8 +55,8 @@ beforeEach(() => {
 })
 
 after(() => {
-    if (ORIGINAL_XDG === undefined) delete process.env.XDG_CONFIG_HOME
-    else process.env.XDG_CONFIG_HOME = ORIGINAL_XDG
+    if (ORIGINAL_XDG === undefined) delete process.env.XDG_DATA_HOME
+    else process.env.XDG_DATA_HOME = ORIGINAL_XDG
     for (const dir of createdHomes) {
         try {
             rmSync(dir, { recursive: true, force: true })

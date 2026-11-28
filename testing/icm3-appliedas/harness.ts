@@ -282,7 +282,7 @@ export class Run {
         for (const suffix of ["", "-wal", "-shm"]) if (existsSync(this.dbFile + suffix)) copyFileSync(this.dbFile + suffix, to + suffix)
     }
     icmLogLines(pattern: RegExp) {
-        const root = path.join(this.dir, "config", "opencode", "logs", "icm", "daily")
+        // CP-ctx-100: the new root under the data folder; runs before it kept logs under config.
         const out: string[] = []
         if (!existsSync(root)) return out
         const walk = (d: string) => { for (const e of readdirSync(d, { withFileTypes: true })) { const f = path.join(d, e.name); if (e.isDirectory()) walk(f); else if (f.endsWith(".log")) for (const l of readFileSync(f, "utf8").split(/\r?\n/)) if (pattern.test(l)) out.push(l) } }

@@ -34,11 +34,15 @@ import { join } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 
 const TEST_ROOT = mkdtempSync(join(tmpdir(), "icm-snapshot-logging-"))
+// The settings (config layering below) live under the config home; the log root (CP-ctx-100) lives
+// under its own data home. Both are this file's own folders, never the process's inherited ones.
 const TEST_CONFIG_HOME = join(TEST_ROOT, "xdg-config")
+const TEST_DATA_HOME = join(TEST_ROOT, "xdg-data")
 const TEST_CONFIG_DIR = join(TEST_ROOT, "config-dir")
 const GLOBAL_CONFIG_FILE = join(TEST_CONFIG_HOME, "opencode", "icm.jsonc")
 const CONFIG_DIR_FILE = join(TEST_CONFIG_DIR, "icm.jsonc")
 const originalConfigHome = process.env.XDG_CONFIG_HOME
+const originalDataHome = process.env.XDG_DATA_HOME
 const originalConfigDir = process.env.OPENCODE_CONFIG_DIR
 
 let configApi: typeof import("../lib/config.js")
@@ -50,6 +54,7 @@ let projectCounter = 0
 
 before(async () => {
     process.env.XDG_CONFIG_HOME = TEST_CONFIG_HOME
+    process.env.XDG_DATA_HOME = TEST_DATA_HOME
     process.env.OPENCODE_CONFIG_DIR = TEST_CONFIG_DIR
     mkdirSync(join(TEST_CONFIG_HOME, "opencode"), { recursive: true })
     mkdirSync(TEST_CONFIG_DIR, { recursive: true })
@@ -63,6 +68,8 @@ before(async () => {
 after(() => {
     if (originalConfigHome === undefined) delete process.env.XDG_CONFIG_HOME
     else process.env.XDG_CONFIG_HOME = originalConfigHome
+    if (originalDataHome === undefined) delete process.env.XDG_DATA_HOME
+    else process.env.XDG_DATA_HOME = originalDataHome
     if (originalConfigDir === undefined) delete process.env.OPENCODE_CONFIG_DIR
     else process.env.OPENCODE_CONFIG_DIR = originalConfigDir
     rmSync(TEST_ROOT, { recursive: true, force: true })
@@ -226,9 +233,9 @@ describe("CP-044 step 1 — snapshot config", () => {
 
 function dailyLogPath(date: string, sessionId: string): string {
     return join(
-        TEST_CONFIG_HOME,
+        TEST_DATA_HOME,
         "opencode",
-        "logs",
+        "log",
         "icm",
         "daily",
         date,
@@ -237,7 +244,7 @@ function dailyLogPath(date: string, sessionId: string): string {
 }
 
 function contextSessionDir(sessionId: string): string {
-    return join(TEST_CONFIG_HOME, "opencode", "logs", "icm", "context", sessionId)
+    return join(TEST_DATA_HOME, "opencode", "log", "icm", "context", sessionId)
 }
 
 function sampleMessages(): any[] {
@@ -514,17 +521,18 @@ describe("CP-044 step 3 — atomic publication and shared name grammar", () => {
 describe("CP-044 step 4 — canonical log-root resolution", () => {
     // CP-ctx-072 split T-56: links ABOVE ICM's folder are followed (T-D1), a link AT it is
     // refused (T-D2), and the Logger takes the process's one root without ever throwing.
+    // CP-ctx-100: the root is `<data>/opencode/log/icm`, so this case switches XDG_DATA_HOME.
     it("T-56 Logger half: create then realpath, follow ancestor links, refuse the icm link, retain one root", async () => {
         const logRootApi = await import("../lib/log-root.js")
-        const priorConfigHome = process.env.XDG_CONFIG_HOME
+        const priorDataHome = process.env.XDG_DATA_HOME
         const freshHome = join(TEST_ROOT, "t56-fresh-home")
         const alternateHome = join(TEST_ROOT, "t56-alternate-home")
-        const expectedRoot = join(freshHome, "opencode", "logs", "icm")
+        const expectedRoot = join(freshHome, "opencode", "log", "icm")
         const linkType = process.platform === "win32" ? "junction" : "dir"
 
         try {
             await mkdir(freshHome, { recursive: true })
-            process.env.XDG_CONFIG_HOME = freshHome
+            process.env.XDG_DATA_HOME = freshHome
             logRootApi.resetLogRootForTests()
             assert.equal(existsSync(expectedRoot), false, "fixture starts without the log root")
 
@@ -537,7 +545,7 @@ describe("CP-044 step 4 — canonical log-root resolution", () => {
             )
 
             const logger = new loggerApi.Logger(false, "all")
-            process.env.XDG_CONFIG_HOME = alternateHome
+            process.env.XDG_DATA_HOME = alternateHome
             await logger.forSession("ses_t56").saveContext("ses_t56", sampleMessages())
 
             assert.equal(
@@ -546,7 +554,7 @@ describe("CP-044 step 4 — canonical log-root resolution", () => {
                 "scoped logger stays under the base logger's resolved root",
             )
             assert.equal(
-                existsSync(join(alternateHome, "opencode", "logs", "icm")),
+                existsSync(join(alternateHome, "opencode", "log", "icm")),
                 false,
                 "forSession does not resolve or create a second root",
             )
@@ -556,10 +564,10 @@ describe("CP-044 step 4 — canonical log-root resolution", () => {
             const linkedHome = join(TEST_ROOT, "t56-linked-home")
             await mkdir(realHome, { recursive: true })
             await symlink(realHome, linkedHome, linkType)
-            process.env.XDG_CONFIG_HOME = linkedHome
+            process.env.XDG_DATA_HOME = linkedHome
             assert.equal(
                 logPathsApi.resolveIcmLogRoot(),
-                realpathSync.native(join(realHome, "opencode", "logs", "icm")),
+                realpathSync.native(join(realHome, "opencode", "log", "icm")),
                 "an ancestor link is followed to the canonical root",
             )
 
@@ -567,9 +575,9 @@ describe("CP-044 step 4 — canonical log-root resolution", () => {
             const outside = join(TEST_ROOT, "t56-outside")
             const leafHome = join(TEST_ROOT, "t56-leaf-home")
             await mkdir(outside, { recursive: true })
-            await mkdir(join(leafHome, "opencode", "logs"), { recursive: true })
-            await symlink(outside, join(leafHome, "opencode", "logs", "icm"), linkType)
-            process.env.XDG_CONFIG_HOME = leafHome
+            await mkdir(join(leafHome, "opencode", "log"), { recursive: true })
+            await symlink(outside, join(leafHome, "opencode", "log", "icm"), linkType)
+            process.env.XDG_DATA_HOME = leafHome
             assert.throws(
                 () => logPathsApi.resolveIcmLogRoot(),
                 /refuses a (?:linked|reparse-point) folder/,
@@ -584,8 +592,8 @@ describe("CP-044 step 4 — canonical log-root resolution", () => {
                 consoleError.mock.restore()
             }
         } finally {
-            if (priorConfigHome === undefined) delete process.env.XDG_CONFIG_HOME
-            else process.env.XDG_CONFIG_HOME = priorConfigHome
+            if (priorDataHome === undefined) delete process.env.XDG_DATA_HOME
+            else process.env.XDG_DATA_HOME = priorDataHome
             logRootApi.resetLogRootForTests()
         }
     })

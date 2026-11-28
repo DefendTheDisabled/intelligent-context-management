@@ -17,7 +17,7 @@ ICM changes what agents see and how their context is transformed. When it fails,
 
 - **Version:** from a terminal, run `bun <your installed ICM folder>/cli.js version`. In a session's `!` shell, `!icm-cmd version` also works, but its output joins the conversation the model sees. It prints ICM's version, the commit the packet was built from, and its host pin: the acf-opencode commit whose context API the build was made against, not a reading of the OpenCode you are running.
 - **Settings:** ICM reads `icm.jsonc` from up to three places: global, `$OPENCODE_CONFIG_DIR`, and the project's nearest `.opencode` folder. [Where settings live](docs/configuration.md#where-settings-live) gives the order and rules. Restart the OpenCode service so every project picks up a change.
-- **Logs:** under `$XDG_CONFIG_HOME/opencode/logs/icm/` (by default `~/.config/opencode/logs/icm/`, on every platform, Windows included). They are **off by default**:
+- **Logs:** under `$XDG_DATA_HOME/opencode/log/icm/` (by default `~/.local/share/opencode/log/icm/`, on every platform, Windows included), beside OpenCode's own log files. They are **off by default**:
   - `"debug": true` writes `daily/<date>/<date>_<sessionID>.log`;
   - `"snapshots"` writes `context/<sessionID>/*.json`, which is the **whole conversation**.
 

@@ -53,8 +53,9 @@ both are off by default, and either can be turned on alone:
   output; other request fields are reduced or omitted (see *ICM 3.x snapshots* below). Snapshots are
   by far the larger stream.
 
-Both go under `<XDG_CONFIG_HOME>/opencode/logs/icm/` (by default `~/.config/opencode/logs/icm/`), one
-folder shared by every project and not moved by `OPENCODE_CONFIG_DIR`. To turn them on, set them in
+Both go under `<XDG_DATA_HOME>/opencode/log/icm/` (by default `~/.local/share/opencode/log/icm/`), in
+the folder that holds OpenCode's own log files: one folder shared by every project. It does not follow
+`OPENCODE_CONFIG_DIR` or the settings file. To turn them on, set them in
 the global `icm.jsonc`, or in a project's `.opencode/icm.jsonc` for that project only:
 
 ```jsonc
@@ -79,7 +80,7 @@ so after you opt out, what is already there is still archived and compressed, an
 as the activity already recorded allows: idle days alone do not age it. To remove it sooner, save
 anything you need, then stop everything that writes to or sweeps this folder: the OpenCode service
 itself (on OpenCode v2, closing its windows does not stop the service) and any other OpenCode process
-using the same config home. Then delete only what you mean to remove under `logs/icm/`.
+using the same data folder. Then delete only what you mean to remove under `opencode/log/icm/`.
 
 ICM decides whether to maintain the folder when it activates for a project, and only an activation
 that decided to maintain it re-checks while it runs. If the only active projects have both settings
@@ -93,9 +94,11 @@ records and, if maintenance fails, a line in `daily/<UTC date>.log`. `icm-cmd lo
 sweep whenever you run it, whatever the settings: it installs the reader and sweeps unless another
 sweep holds the lock.
 
-To move ICM's logs to another drive, move or link the whole log folder, not a folder inside it. Do not
-place links inside it: ICM's writers follow a link there, but its maintenance sweep refuses links, so
-retention would silently stop for whatever the link holds.
+To keep ICM's logs on another drive, link a folder above ICM's own `icm` folder, such as the data
+folder or OpenCode's `log` folder (which also holds OpenCode's own log files); ICM follows links there.
+Do not link `icm` itself, which ICM refuses, or place links inside it: ICM's writers follow a link
+there, but its maintenance sweep refuses links, so retention would silently stop for whatever the
+link holds.
 
 ## Log retention and `icm-cmd log-sweep`
 
@@ -336,7 +339,7 @@ The most-used settings and their defaults; [`icm.schema.json`](../icm.schema.jso
 {
     // Enable or disable the plugin; false registers a minimal owner that declines every session
     "enabled": true,
-    // Debug logs under logs/icm/daily, one per session
+    // Debug logs under <data>/opencode/log/icm/daily, one per session
     "debug": false,
     // Request snapshots: "off" | "management" | "all"
     "snapshots": "off",

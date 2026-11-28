@@ -7,7 +7,7 @@
  * Node built-ins.
  *
  * ICM installs this file (and its README.md) into
- *   <XDG_CONFIG_HOME>/opencode/logs/icm/archive-reader/
+ *   <XDG_DATA_HOME>/opencode/log/icm/archive-reader/
  * beside the `context/` directory that holds the archives. ICM owns both
  * files and overwrites them when they change; put local notes in a sibling
  * NOTES.md, which ICM never reads, writes, or deletes.

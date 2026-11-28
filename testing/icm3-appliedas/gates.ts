@@ -306,8 +306,8 @@ const deepFind = (value: any, pred: (v: any) => boolean): any[] => {
     const walk = (v: any) => { if (v && typeof v === "object") { if (pred(v)) out.push(v); for (const x of Array.isArray(v) ? v : Object.values(v)) walk(x) } }
     walk(value); return out
 }
-function snapshotsOf(run: Run, sid: string) {
-    const dir = path.join(run.dir, "config", "opencode", "logs", "icm", "context", sid)
+/** CP-ctx-100: ICM's log root under a run's data folder; runs before it kept it under config. */
+    const dir = icmLogRootOf(run.dir, "context", sid)
     if (!existsSync(dir)) return []
     return readdirSync(dir).filter((f) => f.endsWith(".json")).sort().map((f) => {
         const j = JSON.parse(readFileSync(path.join(dir, f), "utf8"))
@@ -715,7 +715,7 @@ function sessionLog(run: Run, sid: string, pattern: RegExp) {
     const out: string[] = []
     const walkDir = (d: string) => { if (!existsSync(d)) return; for (const x of readdirSync(d, { withFileTypes: true })) { const f = path.join(d, x.name)
         if (x.isDirectory()) walkDir(f); else if (x.name.includes(sid) && x.name.endsWith(".log")) for (const l of readFileSync(f, "utf8").split(/\r?\n/)) if (pattern.test(l)) out.push(l) } }
-    walkDir(path.join(run.dir, "config", "opencode", "logs", "icm", "daily")); return out
+    walkDir(icmLogRootOf(run.dir, "daily")); return out
 }
 const logField = (line: string, name: string) => /^[-0-9.]+$/.test(new RegExp(`\\b${name}=(\\S+)`).exec(line)?.[1] ?? "x") ? Number(new RegExp(`\\b${name}=(\\S+)`).exec(line)![1]) : new RegExp(`\\b${name}=(\\S+)`).exec(line)?.[1]
 type G5Request = { n: number; at: number; promptTokens?: number; rejected: boolean; mode?: string; transport?: string; projected?: number; growth?: number; base?: number; error?: number }

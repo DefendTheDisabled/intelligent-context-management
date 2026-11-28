@@ -240,7 +240,7 @@ export interface PluginConfig {
         sessionCapGiB: number
     }
     /**
-     * CP-ctx-071: lifecycle of the debug logs under `logs/icm/daily/`. Global config only,
+     * CP-ctx-071: lifecycle of the debug logs under ICM's log folder (`<data>/opencode/log/icm/daily/`). Global config only,
      * like `snapshotRetention`, because every project shares that directory. Applied by the
      * same maintenance sweep, at its `snapshotRetention.sweepIntervalHours` spacing.
      */

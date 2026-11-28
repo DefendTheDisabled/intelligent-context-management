@@ -17,20 +17,21 @@ import { createSessionState } from "../lib/state/state.js"
 // ================================================================
 
 const createdHomes: string[] = []
-const ORIGINAL_XDG = process.env.XDG_CONFIG_HOME
+const ORIGINAL_XDG = process.env.XDG_DATA_HOME
 
-// Point the Logger at a fresh temp config home. The process resolves its log root
-// once (CP-ctx-072 D2), so the test-only reset makes the next Logger resolve here.
+// Point the Logger at a fresh temp data home (CP-ctx-100: the log root is
+// `<data>/opencode/log/icm`). The process resolves its log root once (CP-ctx-072 D2),
+// so the test-only reset makes the next Logger resolve here.
 function freshHome(): string {
     const dir = mkdtempSync(join(tmpdir(), "icm-logtest-"))
     createdHomes.push(dir)
-    process.env.XDG_CONFIG_HOME = dir
+    process.env.XDG_DATA_HOME = dir
     resetLogRootForTests()
     return dir
 }
 
 function dailyDir(home: string): string {
-    return join(home, "opencode", "logs", "icm", "daily")
+    return join(home, "opencode", "log", "icm", "daily")
 }
 
 function sessionLogPath(home: string, date: string, sess: string): string {
@@ -50,8 +51,8 @@ beforeEach(() => {
 })
 
 after(() => {
-    if (ORIGINAL_XDG === undefined) delete process.env.XDG_CONFIG_HOME
-    else process.env.XDG_CONFIG_HOME = ORIGINAL_XDG
+    if (ORIGINAL_XDG === undefined) delete process.env.XDG_DATA_HOME
+    else process.env.XDG_DATA_HOME = ORIGINAL_XDG
     resetLogRootForTests()
     for (const dir of createdHomes) {
         try {
@@ -178,7 +179,7 @@ describe("CP-044 C-18 — independent daily and snapshot gates", () => {
 
         assert.equal(existsSync(sessionLogPath(home, date, "ses_snapshot_only")), false)
         assert.equal(
-            existsSync(join(home, "opencode", "logs", "icm", "context", "ses_snapshot_only")),
+            existsSync(join(home, "opencode", "log", "icm", "context", "ses_snapshot_only")),
             true,
         )
     })
