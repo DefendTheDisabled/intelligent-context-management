@@ -30,7 +30,7 @@ import {
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..")
 /** The CP's base: agent/icm3-copyfix's tip (CP-ctx-090 applied) when agent/icm3-reach was cut. */
-const BASE = "8209fc08"
+const BASE = "e987c6c9"
 
 const lf = (text: string): string => text.replaceAll("\r\n", "\n")
 const read = (rel: string): string => lf(readFileSync(join(ROOT, rel), "utf8"))
