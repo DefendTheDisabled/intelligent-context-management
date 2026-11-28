@@ -354,10 +354,11 @@ test(`3.1.0 F6d: an unset mode does not take an earlier request's window for a r
         const step = await h.prepare("msg_f6d_b", 0, prepared ? { finish: false } : { skipPreRender: true })
         assert.equal(h.state().resolvedMode, "cyclic",
             prepared ? "its own 200,000 window chose cyclic" : "no window of its own: cyclic, not the earlier 400,000's optimize")
+        // This fixture delivers notices in the request's tail (carrier "allow"); the system text is checked too.
+        const sent = JSON.stringify({ system: step.event.system, tail: step.event.tail ?? [] })
+        assert.doesNotMatch(sent, /ASSESSMENT CHECKPOINT/, "no checkpoint notice in the request")
         assert.notEqual(h.state().assessmentCheckpointActive, true, "no optimize checkpoint fires")
         assert.ok(h.state().accumulationCounter >= due, `the accumulation counter is kept (${h.state().accumulationCounter})`)
-        const system = step.event.system.map((part: { text?: string }) => part.text ?? "").join("\n")
-        assert.doesNotMatch(system, /ASSESSMENT CHECKPOINT/, "no checkpoint text in the request")
     } finally { await h.close() }
 })
 
