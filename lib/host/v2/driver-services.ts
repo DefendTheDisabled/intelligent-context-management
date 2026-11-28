@@ -53,7 +53,7 @@ import { testFreezeActive } from "../../state/test-freeze"
 class RestoreConsumerMiss extends Error { constructor() { super("ICM lifecycle restore read an unloaded body; re-running on the full read") } }
 import { storedWithholdingRegion, type WithholdingPublicationFence } from "./withholding"
 import { applyPolicyHistory, enrollColdPolicy, restoreSavedCurrency } from "./lifecycle"
-import { CACHE_ANCHOR_FEATURE, createCacheAnchors, footprint, type AnchoredProjection } from "./cache-anchor"
+import { CACHE_ANCHOR_FEATURE, createCacheAnchors, type AnchoredProjection } from "./cache-anchor"
 import { handoverBoundaryOf, readHandoverBoundary, scopeToHandover, scopeHandoverBodies } from "./handover"
 
 export { IcmV2RestoreSelectionRefusal } from "./cold-selection"
@@ -503,11 +503,7 @@ export function createIcmV2DriverServices(options: {
     const cacheAnchors = createCacheAnchors<object>()
     const anchorFeature = () => context.api?.features?.includes(CACHE_ANCHOR_FEATURE) === true
     const anchorSlot = (id: string) => { const slot = options.getSlot(id as Session.ID); return slot?.policy ? slot : undefined }
-    const armAnchor = (id: string, revision: number, change: Parameters<typeof footprint>[0], normalized: boolean) => {
-        if (!anchorFeature()) return
-        const slot = anchorSlot(id)
-        if (slot) cacheAnchors.applied(slot, revision, normalized ? undefined : footprint(change), logger.forSession(id))
-    }
+
     const applied: IcmV2Accounting["applied"] = (...args) => {
         kernel.applied(...args)
         const kept = advancedOwn.get(args[0]) === args[2]
@@ -517,7 +513,10 @@ export function createIcmV2DriverServices(options: {
     }
     const floor = createIcmV2Floor({ ...kernel, context, getSlot, config, logger, select, applied,
         publicationFence: withholding.publicationFence, reprojectionMs: options.floorReprojectionMs,
-        queueApplied: (id, revision, view, change) => armAnchor(id, revision, { view, ...change }, change.normalized),
+        queueApplied: (id, revision, view, change) => {
+            const slot = anchorFeature() ? anchorSlot(id) : undefined
+            if (slot) cacheAnchors.floorApplied(slot, revision, { view, ...change }, logger.forSession(id))
+        },
         ownWithholding(id, revision, view, own, offer) {
             advancedOwn.delete(id)
             if (restoreSelection.advanceOwn(id as Session.ID, revision, view, own)) advancedOwn.set(id, revision)
@@ -651,9 +650,13 @@ export function createIcmV2DriverServices(options: {
         // CP-ctx-099 C2: added after the answer by any path, the counted-whole ones included; absent, the answer is
         // byte-equal to today's. The service is synchronous and total.
         if (!anchorFeature()) return result
-        const slot = anchorSlot(input.sessionID)
-        const row = slot && cacheAnchors.project(slot, input, slot.policy!.stagedOps, slot.queueBasis, logger.forSession(input.sessionID))
-        return row ? { ...result, cacheAnchor: { row } } satisfies AnchoredProjection : result
+        // Any anchor fault keeps the base answer (review r2 S02).
+        try {
+            const slot = anchorSlot(input.sessionID)
+            const row = slot && cacheAnchors.project(slot, input, slot.policy!.stagedOps, slot.queueBasis, logger.forSession(input.sessionID),
+                slot.accounting?.recordRevision)
+            return row ? { ...result, cacheAnchor: { row } } satisfies AnchoredProjection : result
+        } catch { return result }
     }
     const accounting = { ...kernel, select, applied, preRender, prepared, project, floor: floor.floor }
     // CP-ctx-096: ICM's own deliberate application (the tool bridge: execute-management and the operator's sweep) holds
@@ -671,10 +674,8 @@ export function createIcmV2DriverServices(options: {
         ownApplication: (id, transition) => {
             restoreSelection.advanceApplication(id, transition)
             // CP-ctx-099 D13: execute-management arms the anchor; the operator's sweep selects its own targets and does not.
-            try {
-                if (!transition.operator) armAnchor(id, transition.revision, transition, transition.normalized)
-                else if (anchorFeature()) { const slot = anchorSlot(id); if (slot) cacheAnchors.notArmed(slot, transition.revision, "operator", logger.forSession(id)) }
-            } catch {}
+            const slot = anchorFeature() ? anchorSlot(id) : undefined
+            if (slot) cacheAnchors.ownApplication(slot, transition, logger.forSession(id))
         },
         ownApplicationAbandoned: (id, revision) => { restoreSelection.releaseApplication(id, revision) },
         publicationFence: withholding.publicationFence,

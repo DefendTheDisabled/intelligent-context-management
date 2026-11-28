@@ -855,7 +855,7 @@ export function createIcmV2Floor(options: Accounting & {
                 options.ownWithholding(sessionID, commit.revision, view, { created: new Set(batch.batch.records.map((record) => record.id)),
                     retired: new Set(batch.batch.retire ?? []), records: batch.batch.records },
                     { assistantMessageID: offer.assistantMessageID, attempt: offer.attempt })
-            if (batch.products && options.queueApplied) try {
+            if ((batch.appliedCount ?? 0) > 0 && options.queueApplied) try {
                 options.queueApplied(sessionID, commit.revision, view, { records: batch.batch.records, retire: batch.batch.retire ?? [],
                     supersede: batch.batch.supersede ?? [], normalized: !!commit.normalized?.length,
                     closure: view.records.filter((r) => r.retired?.reason === "closure" && r.retired.rev === commit.revision).map((r) => r.id) })

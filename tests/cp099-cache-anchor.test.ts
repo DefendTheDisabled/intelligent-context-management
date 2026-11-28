@@ -157,11 +157,11 @@ describe("CP-ctx-099 cache anchor: staged, dispatched, pending (§8 items 3-5)",
     it("dispatch: only the attempt whose answer carried the anchor and was prepared", () => {
         const s = scene(), anchors = createCacheAnchors<object>(), slot = {}, ops = [prune(1, ["c6"])]
         anchors.project(slot, facts(s, "a", 10), ops, s.basis)
-        anchors.prepared(slot, { assistantMessageID: "a", attempt: 1 })
+        anchors.prepared(slot, facts(s, "a", 10, undefined, 1))
         assert.equal(anchors.inspect(slot)!.dispatched, undefined, "another attempt")
         anchors.project(slot, facts(s, "b", 10), ops, s.basis)
         anchors.project(slot, facts(s, "b", 10), ops, s.basis) // a floor re-render's second answer replaces the first
-        anchors.prepared(slot, { assistantMessageID: "b", attempt: 0 })
+        anchors.prepared(slot, facts(s, "b", 10))
         assert.equal(anchors.inspect(slot)!.dispatched?.row, "ctx_k5")
     })
     it("arming: dispatched and before the footprint arms; undispatched or a footprint at or before it does not", () => {
@@ -169,7 +169,7 @@ describe("CP-ctx-099 cache anchor: staged, dispatched, pending (§8 items 3-5)",
         const run = (dispatch: boolean, lowest: number | undefined) => {
             const anchors = createCacheAnchors<object>(), slot = {}
             anchors.project(slot, facts(s, "a", 10), ops, s.basis)
-            if (dispatch) anchors.prepared(slot, { assistantMessageID: "a", attempt: 0 })
+            if (dispatch) anchors.prepared(slot, facts(s, "a", 10))
             anchors.applied(slot, 12, lowest)
             return anchors.inspect(slot)!.pending
         }
@@ -183,7 +183,7 @@ describe("CP-ctx-099 cache anchor: staged, dispatched, pending (§8 items 3-5)",
     it("pending: declared after the application, across retries, until a reading prepared at or after it", () => {
         const s = scene(), anchors = createCacheAnchors<object>(), slot = {}, ops = [prune(1, ["c6"])]
         anchors.project(slot, facts(s, "a", 10, reading("r0", 9)), ops, s.basis)
-        anchors.prepared(slot, { assistantMessageID: "a", attempt: 0 })
+        anchors.prepared(slot, facts(s, "a", 10))
         anchors.applied(slot, 12, 6)
         assert.equal(anchors.project(slot, facts(s, "b", 12, reading("a", 10)), [], null), "ctx_k5", "first post-application request")
         assert.equal(anchors.project(slot, facts(s, "b", 12, reading("a", 10), 1), [], null), "ctx_k5", "its retry")
@@ -192,24 +192,110 @@ describe("CP-ctx-099 cache anchor: staged, dispatched, pending (§8 items 3-5)",
     it("pending: dropped after the dispatch cap without a qualifying reading", () => {
         const s = scene(), anchors = createCacheAnchors<object>(), slot = {}, ops = [prune(1, ["c6"])]
         anchors.project(slot, facts(s, "a", 10), ops, s.basis)
-        anchors.prepared(slot, { assistantMessageID: "a", attempt: 0 })
+        anchors.prepared(slot, facts(s, "a", 10))
         anchors.applied(slot, 12, 6)
         for (let attempt = 0; attempt < PENDING_DISPATCH_CAP; attempt++) {
             assert.equal(anchors.project(slot, facts(s, "b", 12, undefined, attempt), [], null), "ctx_k5")
-            anchors.prepared(slot, { assistantMessageID: "b", attempt })
+            anchors.prepared(slot, facts(s, "b", 12, undefined, attempt))
         }
         assert.equal(anchors.project(slot, facts(s, "b", 12, undefined, 9), [], null), undefined)
     })
     it("pending and staged together: the earlier row; coalescing keeps the newest revision", () => {
         const s = scene(), anchors = createCacheAnchors<object>(), slot = {}
         anchors.project(slot, facts(s, "a", 10), [distill(1, "c2")], s.basis)
-        anchors.prepared(slot, { assistantMessageID: "a", attempt: 0 })
+        anchors.prepared(slot, facts(s, "a", 10))
         anchors.applied(slot, 12, 2)
         assert.equal(anchors.project(slot, facts(s, "b", 12), [prune(2, ["c6"])], s.basis), "msg1", "pending msg1 precedes staged ctx_k5")
-        anchors.prepared(slot, { assistantMessageID: "b", attempt: 0 })
+        anchors.prepared(slot, facts(s, "b", 12))
         assert.equal(anchors.project(slot, facts(s, "c", 12), [prune(2, ["c6"])], s.basis), "msg1")
-        anchors.prepared(slot, { assistantMessageID: "c", attempt: 0 })
+        anchors.prepared(slot, facts(s, "c", 12))
         assert.equal(anchors.inspect(slot)!.dispatched, undefined, "the pending anchor was declared, not the staged one")
+    })
+    it("the tool bridge's installation: execute-management arms; the operator's sweep and a normalized batch do not", () => {
+        const s = scene(), ops = [prune(1, ["c6"])]
+        const view = { revision: 20, rows: [1, 2, 3, 4, 6, 7, 8].map((seq) => ({ id: `msg${seq}`, seq })), records: [] }
+        const run = (extra: { operator?: boolean; normalized: boolean }) => {
+            const anchors = createCacheAnchors<object>(), slot = {}
+            anchors.project(slot, facts(s, "a", 10), ops, s.basis)
+            anchors.prepared(slot, facts(s, "a", 10))
+            anchors.ownApplication(slot, { view, revision: 21, records: [{ id: "p", kind: "replace", target: { messageID: "msg6" } }],
+                supersede: [], retire: [], closure: [], ...extra } as any)
+            return anchors.inspect(slot)!.pending?.anchor.row
+        }
+        assert.equal(run({ normalized: false }), "ctx_k5", "execute-management")
+        assert.equal(run({ operator: true, normalized: false }), undefined, "the operator's sweep")
+        assert.equal(run({ normalized: true }), undefined, "Core normalized the batch: not the proposal's footprint")
+        const anchors = createCacheAnchors<object>(), slot = {}
+        anchors.project(slot, facts(s, "a", 10), ops, s.basis)
+        anchors.prepared(slot, facts(s, "a", 10))
+        anchors.floorApplied(slot, 21, { view, records: [{ id: "o", kind: "omit", intervals: [{ lo: 6, hi: 7 }] }], supersede: [], retire: [], closure: [], normalized: false } as any)
+        assert.equal(anchors.inspect(slot)!.pending?.anchor.row, "ctx_k5", "the floor's tier zero")
+    })
+    it("r2 M02: a prepared request of the same attempt but another render revision or message array is not the answered one", () => {
+        const s = scene(), ops = [prune(1, ["c6"])]
+        for (const prepared of [{ revision: 11 }, { request: { messages: [...s.messages] } }]) {
+            const anchors = createCacheAnchors<object>(), slot = {}
+            anchors.project(slot, facts(s, "a", 10), ops, s.basis)
+            anchors.prepared(slot, { ...facts(s, "a", 10), ...prepared } as any)
+            assert.equal(anchors.inspect(slot)!.dispatched, undefined, JSON.stringify(Object.keys(prepared)))
+        }
+    })
+    it("r2 M03: dispatch evidence is dropped when the queue changes and consumed by an application that does not arm", () => {
+        const s = scene(), anchors = createCacheAnchors<object>(), slot = {}
+        anchors.project(slot, facts(s, "a", 10), [prune(1, ["c6"])], s.basis)
+        anchors.prepared(slot, facts(s, "a", 10))
+        anchors.project(slot, facts(s, "b", 10), [prune(1, ["c6"]), distill(2, "c6")], s.basis)
+        assert.equal(anchors.inspect(slot)!.dispatched, undefined, "a new queue key")
+        anchors.prepared(slot, facts(s, "b", 10))
+        anchors.applied(slot, 12, undefined)
+        assert.equal(anchors.inspect(slot)!.dispatched, undefined, "consumed though not armed")
+        anchors.applied(slot, 13, 6)
+        assert.equal(anchors.inspect(slot)!.pending, undefined, "a later application finds no stale evidence")
+    })
+    it("r2 M04/M06: an empty footprint, a partly placed retirement and a body-less hide are unbounded; a hide with its body is placed", () => {
+        const view = { revision: 20, rows: [1, 2, 3, 6, 7].map((seq) => ({ id: `msg${seq}`, seq })),
+            records: [{ id: "k5", kind: "carrier", createdSeq: 10, anchorSeq: 3, targets: ["msg3"] },
+                { id: "o2", kind: "omit", createdSeq: 11, targets: ["msg6", "msg_gone"] },
+                { id: "h1", kind: "hideCarrier", createdSeq: 12, targets: [] },
+                { id: "h2", kind: "hideCarrier", createdSeq: 13, targets: [], record: { kind: "hideCarrier", carrier: "k5" } }] }
+        const change = (retire: string[] = [], records: any[] = []) => ({ view, records, retire, closure: [], supersede: [] }) as any
+        assert.equal(footprint(change()), undefined, "state only")
+        assert.equal(footprint(change(["o2"])), undefined, "one of its targets is unknown")
+        assert.equal(footprint(change(["h1"])), undefined, "a hide without its body names no row")
+        assert.equal(footprint(change(["h2"], [{ id: "p", kind: "replace", target: { messageID: "msg7" } }])), 3, "restores carrier k5")
+    })
+    it("r2 M05: a compress start must resolve itself; unknown co-effect positions and a later index miss decline", () => {
+        assert.equal(anchorFor([compress(1, "msg_unknown", ["msg6"], [5])]), "unbounded", "a known later block is not the start")
+        const unplaced = { id: "k7", kind: "carrier", targets: [], createdSeq: 11, supersedes: [], masked: false, meta: { kind: "exact-compress", blockId: 7 } }
+        assert.equal(anchorFor([prune(1, ["c6"])], scene({ carriers: [unplaced], commits: [{ revision: 11, authorKind: "preparation", authorMessageID: "msg8", authorSeq: 8, deltaStale: false }] })),
+            "unbounded", "an unadmitted block with no anchor seq")
+        const withheld = { id: "w1", kind: "replace", targets: ["msg_gone"], createdSeq: 12, supersedes: [], masked: false, meta: { kind: "withholding" } }
+        assert.equal(anchorFor([prune(1, ["c6"])], scene({ records: [withheld] })), "unbounded", "a withheld output the read cannot place")
+        let missed = false
+        const s = scene({ missed: false }); s.basis.indexed = { missed: () => missed, disable() {} }
+        const anchors = createCacheAnchors<object>(), slot = {}, ops = [prune(1, ["c6"])]
+        assert.equal(anchors.project(slot, facts(s, "a", 10), ops, s.basis), "ctx_k5")
+        missed = true
+        assert.equal(anchors.project(slot, facts(s, "b", 10), ops, null), undefined, "the cached bound's basis missed a leaf later")
+    })
+    it("r2 M03: a record commit after the evidence discards a pending anchor and a dispatch; the application's own does not", () => {
+        const s = scene(), ops = [prune(1, ["c6"])]
+        const armed = () => {
+            const anchors = createCacheAnchors<object>(), slot = {}
+            anchors.project(slot, facts(s, "a", 10), ops, s.basis, undefined, 8)
+            anchors.prepared(slot, facts(s, "a", 10))
+            anchors.applied(slot, 12, 6)
+            return { anchors, slot }
+        }
+        let { anchors, slot } = armed()
+        assert.equal(anchors.project(slot, facts(s, "b", 12), [], null, undefined, 12), "ctx_k5", "the application's own commit is the watermark")
+        ;({ anchors, slot } = armed())
+        assert.equal(anchors.project(slot, facts(s, "b", 13), [], null, undefined, 13), undefined, "a later record commit (recovery, sweep, withholding)")
+        const fresh = createCacheAnchors<object>(), other = {}
+        fresh.project(other, facts(s, "a", 10), ops, s.basis, undefined, 8)
+        fresh.prepared(other, facts(s, "a", 10))
+        fresh.project(other, facts(s, "b", 10), ops, s.basis, undefined, 9)
+        assert.equal(fresh.inspect(other)!.dispatched, undefined, "a record commit after the dispatch")
     })
     it("an internal error yields no anchor and the answer path continues", () => {
         const anchors = createCacheAnchors<object>(), slot = {}

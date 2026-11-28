@@ -80,7 +80,9 @@ type FloorInput = Parameters<OwnerHooks["floor"]>[0]
 
 async function setup(options: { body?: string; spare?: string; extra?: unknown[]; now?: () => number; accountingNow?: () => number; noReading?: boolean; noNext?: boolean;
     rows?: Parameters<typeof createFake>[0]; produceReadingAfterEnrollment?: true;
-    model?: ReturnType<typeof facts>["model"]; actualLabels?: boolean } = {}) {
+    model?: ReturnType<typeof facts>["model"]; actualLabels?: boolean
+    /** CP-ctx-099: the floor's accepted-queue callback. */
+    queueApplied?: Parameters<typeof createIcmV2Floor>[0]["queueApplied"] } = {}) {
     const logs: { message: string; data: any }[] = [], logger: any = { info(message: string, data: any) { logs.push({ message, data }) },
         debug(message: string, data: any) { logs.push({ message, data }) }, warn() {}, error() {} }
     const body = options.body ?? "source material ".repeat(500), spare = options.spare ?? "recoverable spare ".repeat(700)
@@ -112,7 +114,7 @@ async function setup(options: { body?: string; spare?: string; extra?: unknown[]
     const accounting = createIcmV2Accounting({ context: core.domain, getSlot: () => slot, config: c, logger, now: options.accountingNow })
     let reads = 0
     const context: ContextDomain = { ...core.domain, view: async (...args) => { reads++; return core.domain.view(...args) } }
-    const floor = createIcmV2Floor({ ...accounting, context, getSlot: () => slot, config: c, logger, now: options.now })
+    const floor = createIcmV2Floor({ ...accounting, context, getSlot: () => slot, config: c, logger, now: options.now, queueApplied: options.queueApplied })
     const hooks: OwnerHooks = { ...FOUNDATION_OWNER.hooks, project: accounting.project, floor: floor.floor,
         preRender: async (input) => { await floor.preRender(input); await accounting.preRender(input) },
         prepared: async (input) => { await floor.prepared(input); await accounting.prepared(input) } }
@@ -576,8 +578,8 @@ for (const stale of [true, false]) test(stale
     assert.equal(live.turnHasUnresolvedManagementRetry, retry, "a decline is not a failed attempt")
 })
 
-async function excludedQueue(withholding = false, manage = 13, total = 17) {
-    const t = await setup(), live = t.slot.policy!, clock = t.core.drive.snapshot().clock
+async function excludedQueue(withholding = false, manage = 13, total = 17, options: Parameters<typeof setup>[0] = {}) {
+    const t = await setup(options), live = t.slot.policy!, clock = t.core.drive.snapshot().clock
     Object.assign(t.f().capacity, { input: 20000, ceiling: 10000 })
     if (!withholding) t.c.contextAwareness.overflowProtection.excludedTools = ["read"]
     const goal = id("s1_instruction"), summary = "No empty-removal summary may be installed"
@@ -707,6 +709,15 @@ test(`M2fix S1 all excluded ${withholding ? "with" : "without"} withholding: pin
     assert.equal(t.floor.facts(SESSION)?.acceptedReceipts.some((receipt) => receipt.tier0Applied) ?? false, false)
     assert.equal((await t.core.domain.bodies(SESSION, undefined, { presented: true, boundary: t.f().model }))
         .some((row) => "text" in row && row.text === summary), false)
+})
+
+test("CP-ctx-099 r2 M04: a floor batch whose queue applied nothing, accepted for its withholding, does not report a queue application", async () => {
+    const reported: number[] = []
+    const { t, input } = await excludedQueue(true, 13, 17, { queueApplied: (_id, revision) => { reported.push(revision) } })
+    const result = await t.core.drive.floor(input)
+    assert.equal(result.floor.accepted, "commit", "PREMISE: the withholding batch is accepted")
+    await t.project()
+    assert.deepEqual(reported, [], "zero applied operations: no cache anchor arms on withholding alone")
 })
 
 test("M2fix S1 zero-result unchanged durable state completes locally with zero extra CAS", async () => {

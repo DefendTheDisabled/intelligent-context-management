@@ -90,8 +90,9 @@ guarantee a cache hit.
     policy.
   - **The result.** The request after the application can then read the conversation up to that row from cache,
     instead of reprocessing it from the end of the system prompt. The anchor changes no request content.
-  - **When it does nothing.** Without the feature, on other routes, or when ICM cannot bound what the
-    application changes, ICM declares nothing and the request is as before.
+  - **When it does nothing.** Without the feature, or when ICM cannot bound what the application changes, ICM
+    declares nothing. On any route other than OpenCode's native Anthropic route, OpenCode ignores a declaration.
+    Either way the request is as before.
   - **GPT.** The ChatGPT-sign-in GPT route refuses explicit cache markers, so OpenCode never sends one there.
 
 **Subagents.** While enabled, ICM manages primary and subagent sessions by default.

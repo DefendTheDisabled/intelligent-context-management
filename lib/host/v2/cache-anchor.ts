@@ -9,8 +9,9 @@
  * while it is marked on every request (the report's T1/T2, 2026-11-27). So ICM names, on every request while a queue
  * is staged and on the requests after an accepted application of it, the last row the application leaves unchanged.
  *
- * Cost only, never content: a marker changes nothing the model reads, and a declined or stale anchor costs what the
- * request costs without one. Every entry point here is total: an exception yields no anchor and a debug line.
+ * Content never changes: a marker changes nothing the model reads. The economics are conditional (CP-ctx-099 §0): a
+ * declined or stale anchor costs about what the request costs without one, less the first-system-part entry Core moved.
+ * Every entry point here is total: an exception yields no anchor and a debug line.
  *
  * Process memory only, keyed by the session slot object. The staged queue does not survive a restart
  * (context-management:1987), so neither do its anchors (CP-ctx-099 D9).
@@ -81,8 +82,11 @@ export interface BoundTable {
     readonly row: (id: string) => number | undefined
     readonly block: (blockId: number) => number | undefined
     readonly call: (callID: string) => number | undefined
-    /** The lowest seq a deliberate application changes beyond its own targets (C1 step 3), or Infinity. */
-    readonly coEffects: number
+    /** The lowest seq a deliberate application changes beyond its own targets (C1 step 3), or Infinity; "unbounded"
+     * when a co-effect's position is unknown (review r2 M05). */
+    readonly coEffects: number | "unbounded"
+    /** The basis's indexed read missed a leaf after the table was built (S2): the table is no longer usable. */
+    readonly missed: () => boolean
 }
 
 type BasisView = Pick<PolicyBasis, "view" | "policyGraph" | "mapped" | "indexed">
@@ -100,21 +104,25 @@ export function boundTable(basis: BasisView): BoundTable | null {
     for (const [id, seq] of carriers) if (!rows.has(`ctx_${id}`)) rows.set(`ctx_${id}`, seq)
     // The compiler's own call identity (records/compile.ts `resolveTargetIdentity`), user shell rows included.
     const calls = buildRawMessageIndex(basis.mapped.messages).toolsByCallId
-    let coEffects = Infinity
+    let coEffects: number | "unbounded" = Infinity
+    const lower = (seq: number | undefined) => {
+        if (coEffects === "unbounded") return
+        coEffects = seq === undefined ? "unbounded" : Math.min(coEffects, seq)
+    }
     // CP-ctx-090 D4 / CP-ctx-097: a deliberate application admits every block overflow created since the last one, and
     // converts (or removes) their calls. A block's carrier precedes its creating call, so its anchor bounds that change.
     const admitted = admittedCompressBlocks(basis.view)
     for (const record of basis.view.records) {
         const meta = record.meta as { kind?: unknown; blockId?: unknown } | undefined
-        if (record.kind === "carrier" && !record.retired && record.anchorSeq !== undefined &&
-            (meta?.kind === "exact-compress" || meta?.kind === "legacy-compress") &&
+        if (record.kind === "carrier" && !record.retired && (meta?.kind === "exact-compress" || meta?.kind === "legacy-compress") &&
             Number.isSafeInteger(meta.blockId) && !admitted.has(meta.blockId as number))
-            coEffects = Math.min(coEffects, record.anchorSeq)
-        // The application's withholding recovery can restore any live withheld output.
+            lower(record.anchorSeq)
+        // The application's withholding recovery can restore any live withheld output; an unknown target is unbounded.
         if (meta?.kind === "withholding" && !record.retired)
-            for (const target of record.targets) { const seq = rows.get(target); if (seq !== undefined) coEffects = Math.min(coEffects, seq) }
+            for (const target of record.targets) lower(rows.get(target))
     }
-    const table: BoundTable | null = basis.indexed?.missed() ? null : {
+    const missed = () => basis.indexed?.missed() === true
+    const table: BoundTable | null = missed() ? null : { missed,
         row: (id) => rows.get(id),
         block: (blockId) => { const carrier = basis.policyGraph.carriers.get(blockId); return carrier === undefined ? undefined : carriers.get(carrier) },
         call: (callID) => { const parent = calls.get(callID)?.parentMessageId; return parent === undefined ? undefined : rows.get(parent) },
@@ -126,6 +134,7 @@ export function boundTable(basis: BasisView): BoundTable | null {
 
 /** The lowest seq the staged queue's application changes, or why it cannot be bounded. */
 export function stagedBound(ops: readonly StagedOperation[], table: BoundTable): number | "unbounded" {
+    if (table.coEffects === "unbounded") return "unbounded"
     let earliest = table.coEffects
     const known = (seqs: readonly (number | undefined)[]) => seqs.filter((seq): seq is number => seq !== undefined)
     for (const op of ops) {
@@ -133,9 +142,14 @@ export function stagedBound(ops: readonly StagedOperation[], table: BoundTable):
         const required = [...targets.rows.map(table.row), ...targets.calls.map(table.call), ...targets.blocks.map(table.block)]
         // A target that must resolve and does not leaves the operation unbounded (D6).
         if (required.some((seq) => seq === undefined)) return "unbounded"
-        const start = targets.start ? known([...targets.start.rows.map(table.row), ...targets.start.blocks.map(table.block)]) : []
-        if (targets.start && !start.length) return "unbounded"
-        const lower = [...(required as number[]), ...start, ...known(targets.staging.map(table.row)),
+        // A compress's start is its anchor row, which staging resolves, a block start included (compress.ts
+        // `resolveAnchorMessageId`); the blocks it consumes are anywhere in the range, so each must resolve too, but none
+        // stands in for the start (review r2 M05).
+        const start = targets.start ? known(targets.start.rows.map(table.row)) : []
+        if (targets.start && start.length !== targets.start.rows.length) return "unbounded"
+        const blocks = targets.start ? targets.start.blocks.map(table.block) : []
+        if (blocks.some((seq) => seq === undefined)) return "unbounded"
+        const lower = [...(required as number[]), ...start, ...(blocks as number[]), ...known(targets.staging.map(table.row)),
             ...(targets.inside ? known([...targets.inside.rows.map(table.row), ...targets.inside.calls.map(table.call)]) : [])]
         if (!lower.length) return "unbounded"
         earliest = Math.min(earliest, ...lower)
@@ -170,13 +184,19 @@ export function footprint(transition: Pick<OwnApplicationTransition, "view" | "r
     const existing = new Map(transition.view.records.map((record) => [record.id, record] as const))
     let lowest = Infinity
     const at = (seq: number | undefined) => { if (seq === undefined) return false; lowest = Math.min(lowest, seq); return true }
-    const ofExisting = (id: string) => {
+    // Fail closed (review r2 M06): every target of an existing record must resolve, and a record that names no row
+    // (a hideCarrier's metadata) is positioned by its carrier from its body, or the footprint is unknown.
+    const ofExisting = (id: string, depth = 0): boolean => {
         const record = existing.get(id) as (typeof transition.view.records[number] & { readonly anchorSeq?: number }) | undefined
         if (!record) return false
-        let found = false
-        if (record.anchorSeq !== undefined) found = at(record.anchorSeq) || found
-        for (const target of record.targets ?? []) found = at(rows.get(target)) || found
-        return found || (record.targets?.length === 0 && record.anchorSeq === undefined)
+        if (record.kind === "hideCarrier") {
+            const carrier = (record.record as { carrier?: unknown } | undefined)?.carrier
+            return depth === 0 && typeof carrier === "string" && ofExisting(carrier, 1)
+        }
+        const targets = record.targets ?? []
+        if (!targets.length && record.anchorSeq === undefined) return false
+        if (record.anchorSeq !== undefined) at(record.anchorSeq)
+        return targets.every((target) => at(rows.get(target)))
     }
     for (const record of transition.records) {
         const placed = record.kind === "omit" ? record.intervals?.length ? at(Math.min(...record.intervals.map((interval) => interval.lo))) : false
@@ -188,17 +208,24 @@ export function footprint(transition: Pick<OwnApplicationTransition, "view" | "r
     }
     for (const id of [...transition.retire, ...transition.closure, ...transition.supersede.flatMap((edge) => edge.ids)])
         if (!ofExisting(id)) return undefined
-    return lowest
+    // A commit that changes nothing it can place (state only, or an execute whose queue all dropped) is not the predicted
+    // application, so it arms nothing (review r2 M04).
+    return Number.isFinite(lowest) ? lowest : undefined
 }
 
 interface SessionAnchors {
     /** The bound for the current queue, at one presentation revision (D5). */
-    bound?: { readonly key: string; readonly revision: number; readonly earliest: number; readonly seqOf: (row: string) => number | undefined }
+    bound?: { readonly key: string; readonly revision: number; readonly earliest: number; readonly seqOf: (row: string) => number | undefined
+        readonly missed: () => boolean }
     staged?: Anchor
     /** What the latest `project` declared, for the attempt it answered. */
-    declared?: { readonly assistantMessageID: string; readonly attempt: number; readonly anchor: Anchor; readonly source: "staged" | "pending" }
-    /** The staged anchor that went out on a prepared request (D13). */
-    dispatched?: Anchor
+    declared?: { readonly assistantMessageID: string; readonly attempt: number; readonly revision: number
+        /** The answered request's message array: Core's fitted request keeps it, a re-render builds a new one (r2 M02). */
+        readonly messages: readonly Message[]; readonly key: string; readonly watermark?: number; readonly anchor: Anchor
+        readonly source: "staged" | "pending" }
+    /** The staged anchor that went out on a prepared request, for the queue it was computed from (D13; r2 M03), and the
+     * record watermark it went out at. */
+    dispatched?: Anchor & { readonly key: string; readonly watermark?: number }
     pending?: { readonly anchor: Anchor; readonly revision: number; dispatches: number }
     logged?: string
 }
@@ -218,7 +245,9 @@ export function createCacheAnchors<Slot extends object>() {
         basis: BasisView | null | undefined, log?: CacheAnchorLog): Anchor | undefined => {
         if (!ops.length) { state.bound = undefined; return undefined }
         const key = queueKey(ops)
-        let bound = state.bound?.key === key && state.bound.revision === input.revision ? state.bound : undefined
+        // A changed queue retires the evidence that its predecessor's anchor went out (r2 M03).
+        if (state.dispatched && state.dispatched.key !== key) state.dispatched = undefined
+        let bound = state.bound?.key === key && state.bound.revision === input.revision && !state.bound.missed() ? state.bound : undefined
         if (!bound) {
             state.bound = undefined
             if (!basis) { once(state, log, "ICM cache anchor unavailable", { reason: "no-basis", ops: ops.length }); return undefined }
@@ -228,21 +257,68 @@ export function createCacheAnchors<Slot extends object>() {
             if (earliest === "unbounded" || !Number.isFinite(earliest)) {
                 once(state, log, "ICM cache anchor unavailable", { reason: "unbounded", ops: ops.length }); return undefined
             }
-            bound = state.bound = { key, revision: input.revision, earliest, seqOf: table.row }
+            bound = state.bound = { key, revision: input.revision, earliest, seqOf: table.row, missed: table.missed }
         }
         const selected = selectAnchor(bound.earliest, input.request.messages, input.sources, bound.seqOf)
         if (typeof selected === "string") { once(state, log, "ICM cache anchor unavailable", { reason: selected, earliest: bound.earliest }); return undefined }
         return selected
     }
+    /** An accepted application committed at `revision`, changing nothing below `lowest`: the dispatched staged anchor
+     * becomes pending if it lies before every change (D3/D13). */
+    const applied = (slot: Slot, revision: number, lowest: number | undefined, log?: CacheAnchorLog) => {
+        const state = entries.get(slot)
+        const anchor = state?.dispatched
+        // Dispatch evidence is consumed by any application, armed or not (review r2 M03).
+        if (state) state.dispatched = undefined
+        if (!state || !anchor) { if (state) once(state, log, "ICM cache anchor not armed", { reason: "not-dispatched", revision }); return }
+        if (lowest === undefined) { once(state, log, "ICM cache anchor not armed", { reason: "unbounded", revision }); return }
+        if (anchor.seq >= lowest) { once(state, log, "ICM cache anchor not armed", { reason: "footprint-earlier", revision, row: anchor.row, footprint: lowest }); return }
+        const earlier = state.pending && state.pending.anchor.seq <= anchor.seq ? state.pending.anchor : anchor
+        state.pending = { anchor: earlier, revision: Math.max(revision, state.pending?.revision ?? 0), dispatches: 0 }
+        state.dispatched = undefined
+        once(state, log, "ICM cache anchor armed", { row: earlier.row, revision, footprint: lowest })
+    }
+    const notArmed = (slot: Slot, revision: number, reason: "operator" | "withholding-only", log?: CacheAnchorLog) => {
+        const state = entries.get(slot)
+        if (state) once(state, log, "ICM cache anchor not armed", { reason, revision })
+    }
     return {
+        applied,
+        /** An application that does not arm (the operator's sweep, a withholding-only batch) still changed presentation. */
+        notArmed,
+        /** The tool bridge's live installation of an accepted commit (CP-ctx-096's transition). execute-management arms;
+         * the operator's sweep selects its own targets and does not (D13); a normalized batch is not the proposal, so
+         * its footprint is unbounded. Never throws. */
+        ownApplication(slot: Slot, transition: Pick<OwnApplicationTransition, "view" | "records" | "supersede" | "retire" | "closure"
+            | "revision" | "operator" | "normalized">, log?: CacheAnchorLog) {
+            try {
+                if (transition.operator) notArmed(slot, transition.revision, "operator", log)
+                else applied(slot, transition.revision, transition.normalized ? undefined : footprint(transition), log)
+            } catch (error) { log?.debug("ICM cache anchor not armed", { reason: "error", error: String(error) }) }
+        },
+        /** The floor's accepted batch that applied the queue. Never throws. */
+        floorApplied(slot: Slot, revision: number, change: Parameters<typeof footprint>[0] & { readonly normalized: boolean }, log?: CacheAnchorLog) {
+            try { applied(slot, revision, change.normalized ? undefined : footprint(change), log) }
+            catch (error) { log?.debug("ICM cache anchor not armed", { reason: "error", error: String(error) }) }
+        },
         /** The row to declare on this request, or undefined. Call only when Core advertises the feature. Never throws. */
         project(slot: Slot, input: ProjectFacts, ops: readonly StagedOperation[], basis: BasisView | null | undefined,
-            log?: CacheAnchorLog): AnchorRow | undefined {
+            log?: CacheAnchorLog, watermark?: number): AnchorRow | undefined {
             const state = entry(slot)
             try {
+                // review r2 M03: `watermark` is the revision of ICM's latest own commit that wrote, retired or superseded a
+                // record (accounting's `recordRevision`; state-only commits leave it). A record commit after an anchor's
+                // evidence can have changed its prefix, so the evidence is discarded rather than carried through.
+                if (watermark !== undefined) {
+                    if (state.pending && watermark > state.pending.revision) {
+                        once(state, log, "ICM cache anchor cleared", { reason: "intervening-commit", row: state.pending.anchor.row, revision: state.pending.revision, watermark })
+                        state.pending = undefined
+                    }
+                    if (state.dispatched?.watermark !== undefined && watermark > state.dispatched.watermark) state.dispatched = undefined
+                }
                 const pending = state.pending
                 if (pending && input.reading?.revision !== undefined && input.reading.revision >= pending.revision) {
-                    once(state, log, "ICM cache anchor cleared", { reason: "processed", row: pending.anchor.row, revision: pending.revision })
+                    once(state, log, "ICM cache anchor cleared", { reason: "newer-reading", row: pending.anchor.row, revision: pending.revision })
                     state.pending = undefined
                 } else if (pending && pending.dispatches >= PENDING_DISPATCH_CAP) {
                     once(state, log, "ICM cache anchor cleared", { reason: "cap", row: pending.anchor.row, revision: pending.revision })
@@ -253,7 +329,8 @@ export function createCacheAnchors<Slot extends object>() {
                 const held = state.pending?.anchor
                 const chosen = held && current ? (held.seq <= current.seq ? held : current) : held ?? current
                 const source = chosen && chosen === held ? "pending" as const : "staged" as const
-                state.declared = chosen ? { assistantMessageID: input.assistantMessageID, attempt: input.attempt, anchor: chosen, source } : undefined
+                state.declared = chosen ? { assistantMessageID: input.assistantMessageID, attempt: input.attempt, revision: input.revision,
+                    messages: input.request.messages, key: state.bound?.key ?? "", watermark, anchor: chosen, source } : undefined
                 if (chosen) once(state, log, "ICM cache anchor proposed", { row: chosen.row, seq: chosen.seq, source, ops: ops.length })
                 return chosen?.row
             } catch (error) {
@@ -262,35 +339,20 @@ export function createCacheAnchors<Slot extends object>() {
                 return undefined
             }
         },
-        /** Core prepared this attempt for transport: the anchor its `project` answer carried went out (D13). */
-        prepared(slot: Slot, input: { readonly assistantMessageID: string; readonly attempt: number }, log?: CacheAnchorLog) {
+        /** Core prepared this request for transport: the anchor its `project` answer carried went out (D13), on the same
+         * attempt, at the same render revision and with the same message array, so a discarded floor render's answer is never
+         * taken for its re-render's (review r2 M02). Best effort: Core echoes no receipt. */
+        prepared(slot: Slot, input: { readonly assistantMessageID: string; readonly attempt: number; readonly revision: number
+            readonly request: { readonly messages: readonly Message[] } }, log?: CacheAnchorLog) {
             const state = entries.get(slot), declared = state?.declared
-            if (!state || !declared || declared.assistantMessageID !== input.assistantMessageID || declared.attempt !== input.attempt) return
+            if (!state || !declared || declared.assistantMessageID !== input.assistantMessageID || declared.attempt !== input.attempt ||
+                declared.revision !== input.revision || declared.messages !== input.request.messages) return
             if (declared.source === "pending" && state.pending?.anchor === declared.anchor) state.pending.dispatches++
             else if (declared.source === "staged" && state.staged === declared.anchor) {
                 if (state.dispatched?.row !== declared.anchor.row) once(state, log, "ICM cache anchor dispatched", { row: declared.anchor.row, attempt: input.attempt })
-                state.dispatched = declared.anchor
+                state.dispatched = { ...declared.anchor, key: declared.key, watermark: declared.watermark }
             }
             state.declared = undefined
-        },
-        /** An accepted application of the staged queue (execute-management, or the floor applying it) committed at
-         * `revision`, changing nothing below `lowest`. The dispatched staged anchor becomes pending if it lies before every
-         * change (D3/D13). An operator sweep, a withholding-only batch or an unbounded footprint arms nothing. */
-        applied(slot: Slot, revision: number, lowest: number | undefined, log?: CacheAnchorLog) {
-            const state = entries.get(slot)
-            const anchor = state?.dispatched
-            if (!state || !anchor) { if (state) once(state, log, "ICM cache anchor not armed", { reason: "not-dispatched", revision }); return }
-            if (lowest === undefined) { once(state, log, "ICM cache anchor not armed", { reason: "unbounded", revision }); return }
-            if (anchor.seq >= lowest) { once(state, log, "ICM cache anchor not armed", { reason: "footprint-earlier", revision, row: anchor.row, footprint: lowest }); return }
-            const earlier = state.pending && state.pending.anchor.seq <= anchor.seq ? state.pending.anchor : anchor
-            state.pending = { anchor: earlier, revision: Math.max(revision, state.pending?.revision ?? 0), dispatches: 0 }
-            state.dispatched = undefined
-            once(state, log, "ICM cache anchor armed", { row: earlier.row, revision, footprint: lowest })
-        },
-        /** An application that does not arm (the operator's sweep, a withholding-only batch) still changed presentation. */
-        notArmed(slot: Slot, revision: number, reason: "operator" | "withholding-only", log?: CacheAnchorLog) {
-            const state = entries.get(slot)
-            if (state) once(state, log, "ICM cache anchor not armed", { reason, revision })
         },
         /** Test seam. */
         inspect(slot: Slot) { const state = entries.get(slot); return state ? { ...state } : undefined },

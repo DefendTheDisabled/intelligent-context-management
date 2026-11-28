@@ -3,7 +3,7 @@
  * byte-equal to today's. */
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { createA3Fixture } from "./host-v2-a3-phaseb-fixture"
+import { createA3Fixture, tool } from "./host-v2-a3-phaseb-fixture"
 import { CACHE_ANCHOR_FEATURE } from "../lib/host/v2/cache-anchor"
 
 const SUMMARY = "The prior reading's findings are carried forward."
@@ -52,6 +52,46 @@ test("CP-ctx-099: staged and first post-application requests carry the last row 
     assert.ok(messages.includes("ICM cache anchor dispatched"), "the staged anchor went out on a prepared request")
     assert.ok(messages.includes("ICM cache anchor armed"), JSON.stringify(on.logs.filter((entry) => entry.message.startsWith("ICM cache anchor"))))
     assert.ok(messages.includes("ICM cache anchor cleared"))
+})
+
+// The floor path, after CP-ctx-094's "B1 FLOOR CONSISTENCY" scene: overflow protection's tier zero applies a staged
+// compress that alone reaches the recovery target, with no withholding.
+const BIG = Array.from({ length: 800 }, (_, i) => `line ${i} records measured evidence value ${i * 7919 % 10007}`).join("\n")
+const NEW = Array.from({ length: 480 }, (_, i) => `new account item ${i} indicates datum ${i * 467 % 9689}`).join("\n")
+const GPT: any = { providerID: "openai", id: "gpt-6.2-sol", variant: "max" }
+const WRITE = { filePath: "a.ts", content: BIG }
+const tokens = (input: number, output: number) => ({ input, output, reasoning: 0, cache: { read: 0, write: 0 } })
+
+test("CP-ctx-099: a floor tier-zero application of the staged queue arms the anchor its earlier request dispatched", async () => {
+    const h = await createA3Fixture({ carrier: "refuse", mode: "compact", model: GPT, apiFeatures: [CACHE_ANCHOR_FEATURE] })
+    try {
+        const at = () => (h.core.drive.snapshot().clock + 1) * 100
+        const anchorOf = (step: any) => (step.projection as any).cacheAnchor?.row ?? null
+        h.window(140_000)
+        h.state().contextAwareness.activated = true
+        h.append({ id: "msg_heavy", type: "assistant", agent: "build", model: GPT, content: [{ type: "text", text: BIG + "\n" + BIG }],
+            finish: "stop", time: { created: at(), completed: at() + 1 } })
+        await h.prepare("msg_warm"); await h.complete("msg_warm", 30_100)
+        h.state().contextAwareness.managementPhaseActive = true
+        await h.prepare("msg_refs")
+        const staged = await h.stage(NEW, h.state().messageRefs.byRawId.get("msg_heavy")!)
+        await h.complete("msg_stage", 30_400, [tool("call_stage", "staged", "compress", staged.args)])
+        const dispatched = await h.prepare("msg_reading2")
+        assert.equal(anchorOf(dispatched), "msg_reading", "the staged anchor: the last row before msg_heavy")
+        const counter = h.services.accounting.getFrame(h.sid)!.counter
+        const args = counter.count(JSON.stringify(WRITE)), heavy = counter.count(BIG + "\n" + BIG)
+        await h.complete("msg_reading2", undefined, [tool("call_write", "Wrote the file", "write", WRITE)],
+            { tokens: tokens(heavy - Math.floor(args / 2), args + 100) })
+        h.append({ id: "msg_user2", type: "user", text: "continue please" })
+        h.window(36_000)
+        const first = await h.prepare("msg_floor", 0, { finish: false })
+        assert.equal(anchorOf(first), "msg_reading", "the render the floor replaces still proposes it")
+        assert.equal((await h.floor(first)).floor.accepted, "commit")
+        const rerender = await h.prepare("msg_floor", 0)
+        assert.equal(h.state().stagedOps.length, 0, "PREMISE: the queue applied at the floor")
+        assert.equal(anchorOf(rerender), "msg_reading", "the re-render, the first request after the application, carries it")
+        assert.ok(h.logs.some((entry) => entry.message === "ICM cache anchor armed"), "armed by the floor's accepted products")
+    } finally { await h.close() }
 })
 
 test("CP-ctx-099: without Core's feature no answer carries the field, and every other answer field is unchanged", async () => {

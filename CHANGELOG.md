@@ -21,7 +21,7 @@ This is daily trial build 3.2.0-trial.1; it is not published.
   unchanged, in its `project` answer (`cacheAnchor`). It does so only on a host that advertises the context API
   feature `cache-anchor`.
 - **What OpenCode does.** OpenCode keeps a cache breakpoint on that row, so the request after the application
-  reads the unchanged history from cache.
+  can read the unchanged history from cache, while the provider still holds that entry.
 - **The bound.** ICM bounds the application by the staged operations, by blocks overflow protection created that
   the application will convert, and by live withheld output. It arms the anchor after an accepted
   `execute-management` or overflow application only when the anchor went out on an earlier request and the commit
