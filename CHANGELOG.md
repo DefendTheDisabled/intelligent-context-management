@@ -8,7 +8,7 @@ development session.
 
 ---
 
-## [3.1.0] — not yet released
+## [3.1.0] — 2026-11-28
 
 The first public release of ICM 3.x. It carries the changes of 3.0.0 to 3.0.4, which were not published on
 their own, and changes three things agents meet: how an applied `compress` call appears in later requests,
