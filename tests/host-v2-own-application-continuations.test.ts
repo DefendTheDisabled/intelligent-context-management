@@ -330,6 +330,27 @@ test(`3.1.0 F6c: an unset mode with the request's window unknown stays unresolve
     } finally { await h.close() }
 })
 
+// Third review of finding 6: a warm request with no preRender of its own (Core can skip the owner's preparation, as while
+// a handover is deferred) must not take its window from the session's latest facts, which belong to the earlier
+// 400,000 request. Its own window is unknown to ICM, so `auto` stays unresolved; with its preparation it runs cyclic.
+for (const arm of ["its preparation ran (CONTROL)", "it had no preparation of its own"] as const)
+test(`3.1.0 F6d: an unset mode does not take an earlier request's window for a request without its own preparation, when ${arm}`, { timeout: 60_000 }, async () => {
+    const h = await createA3Fixture({ carrier: "allow", initialTotal: 18200, captureWaitMs: 40,
+        model: { providerID: "openai", id: "gpt-6.1-sol" } as any,
+        change(config) { delete (config.contextAwareness as { mode?: unknown }).mode } })
+    try {
+        h.contextWindow(400_000)
+        await h.prepare("msg_f6d_a")
+        await h.complete("msg_f6d_a", 19000, [{ type: "text", text: "a" }])
+        assert.equal(h.state().resolvedMode, "optimize", "PREMISE: a known 400,000 window runs optimize")
+        h.contextWindow(200_000)
+        const prepared = arm === "its preparation ran (CONTROL)"
+        await h.prepare("msg_f6d_b", 0, prepared ? { finish: false } : { skipPreRender: true })
+        assert.equal(h.state().resolvedMode, prepared ? "cyclic" : "auto",
+            prepared ? "its own 200,000 window chose cyclic" : "no window of its own: auto unresolved, not the earlier 400,000's optimize")
+    } finally { await h.close() }
+})
+
 // F8 (re-check): the late reprojection shares the floor's Core budget (100 ms, d0532f32 plugin/src/effect/acf-context.ts
 // HOOK_BUDGETS; an async floor timeout marks the owner failing, acf/context/invoke.ts:53-60). Past
 // ICM_FLOOR_REPROJECTION_MS the floor answers nothing, and the continuation, released later, installs no request for a

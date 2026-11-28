@@ -177,7 +177,8 @@ interval or tool changes.
   300,000 tokens by default, and `cyclic` when the window is smaller or not yet known. Before, it always ran
   `cyclic`. This is the choice `"mode": "auto"` makes, and the one our daily use runs. Such a model with a window
   of 300,000 or more now receives the `optimize` system prompt and assessment checkpoints; no ICM text changes.
-  The choice reads each request's own window, also when ICM prepares a request late.
+  The choice reads each request's own window, also when ICM prepares a request late; a request whose window
+  ICM does not know runs `cyclic`.
   The built-in `compact` choice, an explicit mode and model or agent rules are unchanged. `mode` stays unset in
   the loaded settings, and the schema still declares no default, so an editor's completion writes none.
 - **`accumulationInterval.optimize` defaults to 200,000.** It was 150,000, which interrupted work more often than
@@ -222,7 +223,7 @@ interval or tool changes.
 
 ### icm-cmd's request and startup
 
-- **icm-cmd's request goes only to ICM's own listener.** Its request carries ICM's token, the session ID and
+- **icm-cmd keeps its request on loopback.** Its request carries ICM's token, the session ID and
   the command, and Bun's `fetch` sent it through `HTTP_PROXY` when that was set, including by a project's
   `.env`. The CLI now accepts only `http://127.0.0.1:<port>` as written, the loopback address ICM's listener
   publishes (a trailing `/` allowed), and refuses any other spelling before the token is attached. The port is

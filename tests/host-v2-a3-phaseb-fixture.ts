@@ -267,14 +267,19 @@ export async function createA3Fixture(options: {
         preparedIdentity?: { row?: string; attempt?: number }
         /** Extra tools the context event offers, beside ICM's own four, in the hook's name-keyed map shape. */
         eventTools?: Record<string, { description: string; input: Record<string, unknown> }>
+        /** Run only the context hook, with no preRender of this request's own (Core can skip the owner's
+         *  preparation), and return its event; nothing is projected or prepared. */
+        skipPreRender?: boolean
     } = {}) => {
         if (extra.promote ?? previous !== id) promote()
         previous = id
         const f = { ...baseFacts(), reading: extra.reading === null ? undefined : extra.reading ?? await reading() }
         const failuresBefore = hookFailures.length
-        await core.drive.preRender(f)
-        assert.deepEqual(failuresSince(failuresBefore, "preRender"), [], `real C0 preRender failed: ${JSON.stringify(logs.slice(-3))}`)
-        assert.equal(core.drive.status().status, "active", `real C0 preRender failed: ${JSON.stringify(logs.slice(-3))}`)
+        if (!extra.skipPreRender) {
+            await core.drive.preRender(f)
+            assert.deepEqual(failuresSince(failuresBefore, "preRender"), [], `real C0 preRender failed: ${JSON.stringify(logs.slice(-3))}`)
+            assert.equal(core.drive.status().status, "active", `real C0 preRender failed: ${JSON.stringify(logs.slice(-3))}`)
+        }
         const presented = core.drive.present({}, model)
         const converted = host.convert(presented.rows.map((row) => row.message), core.drive.snapshot().rows.map((row) => row.message),
             presented.labels, model)
@@ -286,6 +291,7 @@ export async function createA3Fixture(options: {
             messages: converted.messages, system: [peer], tail: [] }
         const identities = [...event.messages], before = JSON.stringify(event.messages)
         await hooks.get("context")!(event)
+        if (extra.skipPreRender) return { event, f } as unknown as never
         assert.equal(JSON.stringify(event.messages), before, "ICM does not mutate/re-convert the peer's canonical objects")
         event.messages.forEach((message, index) => assert.equal(message, identities[index]))
         assert.equal(event.system[0], peer)

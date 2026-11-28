@@ -483,7 +483,9 @@ export function createIcmV2RequestDriver(options: {
         }
         return true
     }
-    const context = async (event: IcmV2ContextEvent) => {
+    /** `prepared` is false for a context event without a preparation of its own (Core skipped the owner's
+     *  preRender for it): the session's latest facts then belong to an earlier request. */
+    const context = async (event: IcmV2ContextEvent, prepared = true) => {
         options.beginContext?.(event)
         const entry = entryFor(event.sessionID)
         if (!entry) return
@@ -529,8 +531,9 @@ export function createIcmV2RequestDriver(options: {
                 agentName: event.agent,
                 // `auto` chooses by this request's own window (its preRender capacity): a preparation skipped
                 // behind ICM's own application has not yet bound it, and the cached one is the previous request's.
-                // An unknown window, or no preRender facts at all, is 0 (unknown), never the cached window.
-                contextLimit: facts && knownWindow(facts.capacity.context) ? facts.capacity.context : 0,
+                // An unknown window, no preRender facts, or facts from an earlier request (no preparation of
+                // this one's own) is 0 (unknown), never the cached or an earlier window.
+                contextLimit: prepared && facts && knownWindow(facts.capacity.context) ? facts.capacity.context : 0,
                 debug: (message, detail) => logger(event.sessionID).debug(message, detail),
             },
         )
