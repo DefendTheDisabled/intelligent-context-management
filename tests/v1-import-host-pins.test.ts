@@ -281,7 +281,7 @@ describe("host-pin selection", { skip: noHosts }, () => {
         writeFileSync(join(root, "v2-00000000"), "a file, not a directory")
         assert.deepEqual(
             v2Dirs(root).map((dir) => basename(dir)),
-            ["v2", "v2-2e71d6f8", "v2-a801b90e"],
+            ["v2", "v2-2e71d6f8", "v2-a801b90e"].sort(),
         )
         assert.deepEqual(v2Dirs(join(root, "missing")), [])
     })
