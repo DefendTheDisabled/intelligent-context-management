@@ -16,8 +16,7 @@ import {
 // A legacy icm.jsonc that still carries a `strategies` block must load
 // NON-FATALLY after the excision: the strategies.* keys are reported as unknown
 // (a warning-toast path, not a crash), type validation does not choke on them,
-// and the resulting config has no `strategies` property. Mirrors the existing
-// dcp.jsonc -> icm.jsonc tolerance.
+// and the resulting config has no `strategies` property.
 // ================================================================
 
 const legacyWithStrategies: any = {

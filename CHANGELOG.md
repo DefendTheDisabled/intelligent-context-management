@@ -194,6 +194,14 @@ interval or tool changes.
   that the `sourcePath` and `evidenceRef` fields name those maintainer-held references, and what a public builder
   can verify.
 
+### Removed
+
+- **ICM no longer reads DCP's `dcp.jsonc` or `dcp.json`.** In the global folder, `$OPENCODE_CONFIG_DIR` and a
+  project's `.opencode` folder, ICM reads only `icm.jsonc`, or `icm.json` when there is no `icm.jsonc`. Before, it
+  fell back to a `dcp.jsonc` or `dcp.json` there, with a warning to rename it; that fallback and its warning are
+  gone. Rename such a file to `icm.jsonc` to keep its settings. Where the global folder holds only a DCP file,
+  ICM now writes its default `icm.jsonc` beside it.
+
 ### For maintainers
 
 - The C0 contract is re-pinned to acf-opencode `c9bb925cd7`; the A1 fixture changes only its C0 source note.

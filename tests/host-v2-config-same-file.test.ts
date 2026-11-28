@@ -108,12 +108,36 @@ describe("the config-dir layer is skipped when it is the global file", () => {
         assertLoadedOnce(load(GLOBAL_DIR.toUpperCase()))
     })
 
-    it("icm.json and the legacy dcp.jsonc and dcp.json names are read once too", () => {
-        for (const name of ["icm.json", "dcp.jsonc", "dcp.json"]) {
-            writeGlobal(name)
-            assertLoadedOnce(load(GLOBAL_DIR))
-        }
+    it("icm.json is read once too", () => {
+        writeGlobal("icm.json")
+        assertLoadedOnce(load(GLOBAL_DIR))
         writeGlobal()
+    })
+
+    it("a lone dcp.jsonc or dcp.json is not read in any layer, and draws no warning (3.1.0)", () => {
+        for (const name of ["dcp.jsonc", "dcp.json"]) {
+            // The DCP name alone in the global folder, a config dir and the project's .opencode.
+            writeGlobal(name)
+            const configDir = join(TEST_ROOT, `dcp-config-dir-${name}`)
+            mkdirSync(configDir, { recursive: true })
+            writeFileSync(join(configDir, name), JSON.stringify({ debug: true, sameFileProbeKey: 1 }))
+            const nextProject = join(TEST_ROOT, `project-${projects + 1}`, ".opencode")
+            mkdirSync(nextProject, { recursive: true })
+            writeFileSync(join(nextProject, name), JSON.stringify({ snapshots: "all", sameFileProbeKey: 1 }))
+            const result = load(configDir)
+            assert.equal(
+                result.config.snapshotRetention.plainDays,
+                configApi.defaultConfig.snapshotRetention.plainDays,
+                `the global ${name} is not read`,
+            )
+            assert.equal(result.config.debug, false, `the config-dir ${name} is not read`)
+            assert.equal(result.config.snapshots, "off", `the project ${name} is not read`)
+            assert.equal(result.messages.filter((message) => /sameFileProbeKey/.test(message)).length, 0)
+            assert.equal(result.messages.filter((message) => /dcp|legacy/i.test(message)).length, 0)
+        }
+        // CONTROL: the same global content under icm.jsonc is read.
+        writeGlobal()
+        assertLoadedOnce(load(undefined))
     })
 
     it("a different config-dir file still loads, and its global-only keys still warn", () => {

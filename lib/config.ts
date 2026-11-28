@@ -1515,9 +1515,6 @@ const GLOBAL_CONFIG_DIR = process.env.XDG_CONFIG_HOME
     : join(homedir(), ".config", "opencode")
 const GLOBAL_CONFIG_PATH_JSONC = join(GLOBAL_CONFIG_DIR, "icm.jsonc")
 const GLOBAL_CONFIG_PATH_JSON = join(GLOBAL_CONFIG_DIR, "icm.json")
-// Migration fallback: support legacy dcp.jsonc/json config files
-const LEGACY_GLOBAL_CONFIG_PATH_JSONC = join(GLOBAL_CONFIG_DIR, "dcp.jsonc")
-const LEGACY_GLOBAL_CONFIG_PATH_JSON = join(GLOBAL_CONFIG_DIR, "dcp.json")
 
 function findOpencodeDir(startDir: string): string | null {
     let current = startDir
@@ -1560,42 +1557,25 @@ function getConfigPaths(ctx?: ConfigInput): {
     configDir: string | null
     project: string | null
 } {
-    // Global: ~/.config/opencode/icm.jsonc|json (falls back to legacy dcp.jsonc|json)
+    // Global: ~/.config/opencode/icm.jsonc|json. In every layer ICM reads only these two names;
+    // DCP's dcp.jsonc|json is not read (3.1.0).
     let globalPath: string | null = null
     if (existsSync(GLOBAL_CONFIG_PATH_JSONC)) {
         globalPath = GLOBAL_CONFIG_PATH_JSONC
     } else if (existsSync(GLOBAL_CONFIG_PATH_JSON)) {
         globalPath = GLOBAL_CONFIG_PATH_JSON
-    } else if (existsSync(LEGACY_GLOBAL_CONFIG_PATH_JSONC)) {
-        globalPath = LEGACY_GLOBAL_CONFIG_PATH_JSONC
-        console.warn("[ICM] Using legacy config dcp.jsonc — rename to icm.jsonc")
-    } else if (existsSync(LEGACY_GLOBAL_CONFIG_PATH_JSON)) {
-        globalPath = LEGACY_GLOBAL_CONFIG_PATH_JSON
-        console.warn("[ICM] Using legacy config dcp.json — rename to icm.json")
     }
 
-    // Custom config directory: $OPENCODE_CONFIG_DIR/icm.jsonc|json (falls back to legacy dcp.jsonc|json)
+    // Custom config directory: $OPENCODE_CONFIG_DIR/icm.jsonc|json
     let configDirPath: string | null = null
     const opencodeConfigDir = process.env.OPENCODE_CONFIG_DIR
     if (opencodeConfigDir) {
         const configJsonc = join(opencodeConfigDir, "icm.jsonc")
         const configJson = join(opencodeConfigDir, "icm.json")
-        const legacyConfigJsonc = join(opencodeConfigDir, "dcp.jsonc")
-        const legacyConfigJson = join(opencodeConfigDir, "dcp.json")
         if (existsSync(configJsonc)) {
             configDirPath = configJsonc
         } else if (existsSync(configJson)) {
             configDirPath = configJson
-        } else if (existsSync(legacyConfigJsonc)) {
-            configDirPath = legacyConfigJsonc
-            console.warn(
-                "[ICM] Using legacy config dcp.jsonc in $OPENCODE_CONFIG_DIR — rename to icm.jsonc",
-            )
-        } else if (existsSync(legacyConfigJson)) {
-            configDirPath = legacyConfigJson
-            console.warn(
-                "[ICM] Using legacy config dcp.json in $OPENCODE_CONFIG_DIR — rename to icm.json",
-            )
         }
     }
     // A launcher can set $OPENCODE_CONFIG_DIR to the global folder itself. Reading that one file a
@@ -1605,25 +1585,17 @@ function getConfigPaths(ctx?: ConfigInput): {
         configDirPath = null
     }
 
-    // Project: <project>/.opencode/icm.jsonc|json (falls back to legacy dcp.jsonc|json)
+    // Project: <project>/.opencode/icm.jsonc|json
     let projectPath: string | null = null
     if (ctx?.directory) {
         const opencodeDir = findOpencodeDir(ctx.directory)
         if (opencodeDir) {
             const projectJsonc = join(opencodeDir, "icm.jsonc")
             const projectJson = join(opencodeDir, "icm.json")
-            const legacyProjectJsonc = join(opencodeDir, "dcp.jsonc")
-            const legacyProjectJson = join(opencodeDir, "dcp.json")
             if (existsSync(projectJsonc)) {
                 projectPath = projectJsonc
             } else if (existsSync(projectJson)) {
                 projectPath = projectJson
-            } else if (existsSync(legacyProjectJsonc)) {
-                projectPath = legacyProjectJsonc
-                console.warn("[ICM] Using legacy project config dcp.jsonc — rename to icm.jsonc")
-            } else if (existsSync(legacyProjectJson)) {
-                projectPath = legacyProjectJson
-                console.warn("[ICM] Using legacy project config dcp.json — rename to icm.json")
             }
         }
     }

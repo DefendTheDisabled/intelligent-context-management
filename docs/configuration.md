@@ -28,9 +28,9 @@ before:
    folder. The search stops at the first `.opencode` folder it finds, even if that folder has no
    `icm.jsonc`.
 
-Per-agent override objects merge leaf by leaf across these layers. In each place, ICM reads a legacy
-`dcp.jsonc` or `dcp.json` when no `icm.jsonc` or `icm.json` is there, with a warning to rename it.
-When no global file exists, ICM writes a minimal default `icm.jsonc` there. The complete set of keys
+Per-agent override objects merge leaf by leaf across these layers. In each place ICM reads
+`icm.jsonc`, or `icm.json` when there is no `icm.jsonc`, and no other file name. When no global file
+exists, ICM writes a minimal default `icm.jsonc` there. The complete set of keys
 is in [`icm.schema.json`](../icm.schema.json).
 
 ICM reads its settings when it activates for a project (a Location). A project ICM newly activates for
