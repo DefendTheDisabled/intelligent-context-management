@@ -197,7 +197,7 @@ interval or tool changes.
 ### For maintainers
 
 - The C0 contract is re-pinned to acf-opencode `c9bb925cd7`; the A1 fixture changes only its C0 source note.
-- `licenses/NOTICES.md` has new pins (13,461 bytes, SHA-256 `950afc04…23fc`) in `qualified-inventory.json` and the
+- `licenses/NOTICES.md` has new pins (13,791 bytes, SHA-256 `bd6f736c…801b`) in `qualified-inventory.json` and the
   seven asset manifests. No asset identity changes: licence pins are outside every closure digest.
 - The bug-report form's example environment names Bun 1.4.4.
 

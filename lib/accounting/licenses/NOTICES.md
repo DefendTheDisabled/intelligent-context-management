@@ -145,11 +145,14 @@ Both runtimes require only the checked WebAssembly assets, their checked data ta
 JavaScript host APIs; neither performs network, Python, subprocess, package-install, or native-ABI
 work.
 
-The Claude-family engines' source, generators, candidate manifests, licence provenance and much of
-their conformance evidence are held by ICM's maintainers and are not published. The `sourcePath` and
-`evidenceRef` fields in `qualified-inventory.json`, in the asset manifests beside it and in
-`lib/accounting/model-registrations.ts` are the maintainers' references: they name those
-maintainer-held paths and results, and some of them are not in this repository.
+The Claude-family engines' source, generators, candidate manifests, licence provenance, research
+reports and much of their conformance evidence are held by ICM's maintainers and are not published.
+The `sourcePath` and `evidenceRef` fields in `qualified-inventory.json`, in the asset manifests beside
+it and in `lib/accounting/model-registrations.ts` are the maintainers' references: they name those
+maintainer-held paths and results, and some of them are not in this repository. In
+`qualified-inventory.json` these are both Claude engines' `sourcePath` values, the all-family
+engine's rebuild evidence (`testing/model-tokenizers/cp-ctx-058/results/all-family-rebuild-pass.json`)
+and the Opus engine's research report (`Artifacts_Agents/research/2026-09-03_icm-claude-tokenizer-phase-b.md`).
 
 What a public builder can verify:
 
