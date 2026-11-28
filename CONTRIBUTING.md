@@ -25,7 +25,7 @@ ICM changes what agents see and how their context is transformed. When it fails,
 
 ## Checks
 
-You need Node and npm for development, and Bun 1.4.2 or later to build the installable packet and for the tests that run acf-opencode's own code. Clone with full history (not `--depth 1`): some tests read earlier versions of ICM's files.
+You need Node and npm for development, and Bun 1.4.2 or later to build the installable packet and for the tests that run acf-opencode's own code. Clone with full history (not `--depth 1`): some tests read earlier versions of ICM's files. Some commit messages, and some recorded evidence and fixture names in the files, name commits by IDs from before publication, in ICM's own history or in acf-opencode's; both histories were prepared for publication, and those IDs do not resolve in the public repositories.
 
 ```sh
 npm ci --ignore-scripts --legacy-peer-deps
