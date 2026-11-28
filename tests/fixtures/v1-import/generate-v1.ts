@@ -159,7 +159,7 @@ export const silentLogger: any = {
 //   `messageID`) into the `data` column; message time_created = info.time.created.
 //   opencode/src/session/message-v2.ts info()/part() rebuild `{...data, id, sessionID}` and
 //   `{...data, id, sessionID, messageID}`; messages ordered by (time_created, id), parts by
-//   (message_id, id). The v2 importer at a801b90e10 (v1-migration.bun.ts transformSession) decodes
+//   (message_id, id). The v2 importer at 3e191b460c (v1-migration.bun.ts transformSession) decodes
 //   the same `{...data, id, sessionID[, messageID]}` against SessionV1 and orders parts by id with
 //   localeCompare; every synthetic ID here differs only in fixed-width digits, so both orders agree.
 // ---------------------------------------------------------------------------------------------

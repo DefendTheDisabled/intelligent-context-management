@@ -2,7 +2,7 @@ import type { Logger } from "../../logger"
 
 /**
  * CP-ctx-080 P5 (CP-ctx-074 §2.18, C-19): the agent's opt-in instruction refresh through Core's
- * `session.refreshInstructions` (CP-ocp-094, `acf-main-v2` `42a5a07612`). Detection is the seam's presence
+ * `session.refreshInstructions` (CP-ocp-094, `acf-main-v2` `75cdebeb3c`). Detection is the seam's presence
  * (I-1); the adapter is total (I-2): it awaits the call once, contains every failure, never retries and never
  * falls back to compaction, a command, an HTTP route or S2. A reported failure can follow Core's durable commit
  * (R-3), so a failure says only that the refresh did not report success.

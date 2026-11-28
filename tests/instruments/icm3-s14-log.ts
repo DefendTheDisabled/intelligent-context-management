@@ -5,7 +5,7 @@ import type { RowSource, SessionChangesRevision } from "../../lib/host/v2/row-in
 type Entries = Awaited<ReturnType<SessionChanges>>["entries"]
 
 /**
- * Cost fix S2: an S14 double with Core's multi-consumer semantics (b31af261 `change-log.ts`). Every
+ * Cost fix S2: an S14 double with Core's multi-consumer semantics (fa5d4c56 `change-log.ts`). Every
  * issued revision stays valid: `changes({after})` returns exactly the rows inserted or changed since
  * that revision, and resets (returning every row) for an unknown cursor or a removed row. Two
  * consumers with independent cursors, as R-93 requires, therefore see what Core would show them.

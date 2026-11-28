@@ -425,7 +425,7 @@ test("D3 recheck R0: overlapping renders of one session never orphan a reservati
 })
 
 test("D3 P2 measure: the retained-read estimate tracks the A4 heap probe within 15%", () => {
-    // Held minus released heap at the floor request's management render (untimed heap probe, Core 15a754f4).
+    // Held minus released heap at the floor request's management render (untimed heap probe, Core f0fce358).
     // g5k and g20k calibrated the two terms; g1k (24.1 MB fetched over 1,080 rows) is the out-of-sample check.
     const probe = [
         { at: "g1k", hydratedBytes: 24_068_260, rows: 1_080, held: 13_518_956 },

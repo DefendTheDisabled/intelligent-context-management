@@ -5,7 +5,7 @@ import { mkdirSync, writeFileSync, existsSync, lstatSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 
-export const HOST_PIN = "f4570e46c9ea5344c3cfab5b2e9df99a6180afd6"
+export const HOST_PIN = "fefcc138c1bc54d67ad5b660f20828f818228629"
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..")
 const host = process.argv[2]
 if (!host) throw new Error("Usage: node scripts/v2/prepare-types.mjs <host git repository>")

@@ -8,7 +8,7 @@
  * inputs, and stored names stay what the host stored.
  *
  * The v1 binding is the identity. The v2 table is completed from source at both pins, stock
- * `68bc26b7da` (v2.1.4) and ACF `539ff105cd`/`ede71dcb74`: tool names and input schemas are identical there
+ * `68bc26b7da` (v2.1.4) and ACF `f8454bae73`/`c851dd742d`: tool names and input schemas are identical there
  * (`packages/core/src/tool/plugin/*.ts`, `export const name`). Neither pin has a `list` tool.
  *
  * A v2 name that is not a native v2 tool but equals a v1 name with special v1 semantics (a plugin

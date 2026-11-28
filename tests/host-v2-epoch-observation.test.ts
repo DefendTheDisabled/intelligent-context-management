@@ -60,7 +60,7 @@ async function v1Observation(sessionID: string, assistantMessageID: string, f: {
 
 const EMPTY = { system: [], messages: [], tools: [] } as any
 
-/** Core's order for one request (host `acf/context/prepare.ts` before/observe at d0532f32): preRender, project,
+/** Core's order for one request (host `acf/context/prepare.ts` before/observe at d9b96a85): preRender, project,
  * prepared, here with an ICM application running throughout, so each hook waits out its bound and answers
  * neutrally (ruling 3: never a failing owner). project still carries the request's own model facts.
  * `settleBeforePrepared` lets prepared pass its gate with the kernel still holding the PREVIOUS request's

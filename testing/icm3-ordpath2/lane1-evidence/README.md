@@ -19,7 +19,7 @@ This archive holds the evidence that the ordpath build report cites, so that roo
 Also included: the three `progress-*.log` files.
 
 ## Not kept, and why
-- **The Core install** (`core\`, 2.8 GB): a `git archive` of b31af261c7 plus Bun 1.4.2's install. Rebuild it with the harness's `prepare-venue.ps1 -Part core`.
+- **The Core install** (`core\`, 2.8 GB): a `git archive` of fa5d4c5600 plus Bun 1.4.2's install. Rebuild it with the harness's `prepare-venue.ps1 -Part core`.
 - **Each packet's `node_modules`, licenses and assets:** rebuild them with `build-packet.mjs` from ICM commit 0dc47c3d or 430b681f.
 - **The Bun cache** (`cache\`, 2.4 GB).
 - **The per-run XDG roots** (`xdg-conc-o1-pw-icm`, `xdg-conc-o1base-pw-icm`, about 3.7 GB each; `xdg-conc-o1-pw-noop`, 12 MB). They hold ICM context snapshots and debug logs from synthetic sessions. The report does not cite them.

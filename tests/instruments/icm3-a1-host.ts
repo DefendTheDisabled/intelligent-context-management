@@ -9,7 +9,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "n
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 
-export const V2_PIN = "56e72bb8c8"
+export const V2_PIN = "ae46ce0103"
 export const V2 = V2_PIN
 export const A1_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..")
 export const CONVERTER = join(A1_ROOT, ".c0/a1-converter")

@@ -14,7 +14,7 @@ const activeProducts = (snapshot: any) => snapshot.records.filter((r: any) => r.
 const calls = (body: any, name: string) => (body.messages ?? []).flatMap((m: any) => m.role === "assistant" ? m.tool_calls ?? [] : [])
     .filter((call: any) => call.function?.name === name)
 const argsOf = (call: any) => typeof call.function.arguments === "string" ? JSON.parse(call.function.arguments) : call.function.arguments
-// ---- adapters: A6's db() shape for records; inputItem's shape built from where Core 4b0419e201 stores tool parts ----
+// ---- adapters: A6's db() shape for records; inputItem's shape built from where Core b029cd6e0e stores tool parts ----
 const db = new Database(path.join(runDir!, "opencode.db"), { readonly: true })
 // A read-only connection open at exit checkpoints and holds the DB's write lock (Bun #48317); close it first.
 process.on("exit", () => db.close(true))

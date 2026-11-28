@@ -23,9 +23,9 @@ import { extractV1Session, createV1ImportCounterRegistry } from "../lib/v1-impor
 const ROOT = join(import.meta.dirname, "fixtures", "v1-import")
 const registry = await createV1ImportCounterRegistry()
 const fixtures = readdirSync(join(ROOT, "v1")).filter((name) => name.endsWith(".json"))
-// M3e: every fixture is projected by both importer pins: a801 (its base) and CP-ocp-106 as landed on acf-main-v2 2e71d6f8 (re-pinned from its task-branch commit 9094ae18; identical projections),
+// M3e: every fixture is projected by both importer pins: a801 (its base) and CP-ocp-106 as landed on acf-main-v2 50425b16 (re-pinned from its task-branch commit 9094ae18; identical projections),
 // which writes v1 receipts as user-only notes.
-const HOSTS = [{ dir: "v2", label: "a801" }, { dir: "v2-2e71d6f8", label: "CP-106" }] as const
+const HOSTS = [{ dir: "v2", label: "a801" }, { dir: "v2-50425b16", label: "CP-106" }] as const
 const load = (name: string, dir: string) => {
     const v1 = JSON.parse(readFileSync(join(ROOT, "v1", name), "utf8"))
     const v2 = JSON.parse(readFileSync(join(ROOT, dir, name.replace(/\.json$/, ".v2.json")), "utf8"))

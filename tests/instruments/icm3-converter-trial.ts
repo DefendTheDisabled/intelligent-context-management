@@ -97,7 +97,7 @@ function requireVenue(run: string) {
 }
 const COPY_FORMAT = "icm.m3d-dry-run-copy/1"
 const ORACLE_PIN = "92e6c4f4" as const
-const DEFAULT_HOST = "2e71d6f82affeae1a5ea04b6169c92b2ed7e533f"
+const DEFAULT_HOST = "50425b160ccce7922cf58758ee2fe9101c9886da"
 
 type Row = { id: string; session_id: string; time_created: number; time_updated: number; data: string }
 type PartRow = Row & { message_id: string }

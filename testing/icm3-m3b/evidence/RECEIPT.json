@@ -2,7 +2,7 @@
   "schema": "icm3-m3b-walk-receipt-v1",
   "packetSourceCommit": "612699854e0d164d8992613b1ee5a17e72b4d302",
   "packetServerSha256": "2db8fb71e4ecec96fe7847c56b1b59fd2a56acd8ef1a270648cef191dbf73b62",
-  "core": "venue C:\\ai-work\\testing\\_test-runs\\icm3-a4-main\\core (Core a801b90e10 archive)",
+  "core": "venue C:\\ai-work\\testing\\_test-runs\\icm3-a4-main\\core (Core 3e191b460c archive)",
   "bun": "1.4.2",
   "providerCurrency": "claudeUtokV5Opus, loaded from the packet export loadClaudeUtokV5OpusCounter, counting each whole serialized request",
   "dates": "Effect Clock shifted one day before turn 2 (D0 and D1 recorded in result-seam.json)",

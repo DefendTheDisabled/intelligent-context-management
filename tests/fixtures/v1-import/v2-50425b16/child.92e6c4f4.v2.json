@@ -1,0 +1,286 @@
+{
+  "format": "icm.v1-import-v2rows/1",
+  "source": "v1/child.92e6c4f4.json",
+  "sourceSha256": "5a55e587a14b4f63e0a40902619db2b9e0da35401d3ff3af544ae66f960ed2c6",
+  "host": "50425b160ccce7922cf58758ee2fe9101c9886da",
+  "rows": [
+    {
+      "seq": 0,
+      "message": {
+        "id": "msg_v1fx_s10_0001",
+        "time": {
+          "created": 1792544460000
+        },
+        "text": "Explore the fixture project's test layout and report back.",
+        "type": "user"
+      }
+    },
+    {
+      "seq": 1,
+      "message": {
+        "id": "msg_v1fx_s10_0002",
+        "time": {
+          "created": 1792544520000,
+          "completed": 1792544550000
+        },
+        "type": "assistant",
+        "agent": "explore",
+        "model": {
+          "id": "gpt-5.5",
+          "providerID": "openai",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "Listing and reading tests."
+          },
+          {
+            "type": "tool",
+            "id": "toolu_000203s10v1fx",
+            "name": "read",
+            "state": {
+              "status": "completed",
+              "input": {
+                "filePath": "C:/synthetic/v1-import/project/src/test-helpers.ts"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "test-helpers line 01: synthetic file content for the v1 import fixture.\ntest-helpers line 02: synthetic file content for the v1 import fixture.\ntest-helpers line 03: synthetic file content for the v1 import fixture.\ntest-helpers line 04: synthetic file content for the v1 import fixture.\ntest-helpers line 05: synthetic file content for the v1 import fixture.\ntest-helpers line 06: synthetic file content for the v1 import fixture.\ntest-helpers line 07: synthetic file content for the v1 import fixture.\ntest-helpers line 08: synthetic file content for the v1 import fixture.\ntest-helpers line 09: synthetic file content for the v1 import fixture.\ntest-helpers line 10: synthetic file content for the v1 import fixture.\ntest-helpers line 11: synthetic file content for the v1 import fixture.\ntest-helpers line 12: synthetic file content for the v1 import fixture.\ntest-helpers line 13: synthetic file content for the v1 import fixture.\ntest-helpers line 14: synthetic file content for the v1 import fixture.\ntest-helpers line 15: synthetic file content for the v1 import fixture.\ntest-helpers line 16: synthetic file content for the v1 import fixture.\ntest-helpers line 17: synthetic file content for the v1 import fixture.\ntest-helpers line 18: synthetic file content for the v1 import fixture.\ntest-helpers line 19: synthetic file content for the v1 import fixture.\ntest-helpers line 20: synthetic file content for the v1 import fixture.\ntest-helpers line 21: synthetic file content for the v1 import fixture.\ntest-helpers line 22: synthetic file content for the v1 import fixture.\ntest-helpers line 23: synthetic file content for the v1 import fixture.\ntest-helpers line 24: synthetic file content for the v1 import fixture."
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 1792544523000,
+              "completed": 1792544523500
+            }
+          },
+          {
+            "type": "tool",
+            "id": "toolu_000204s10v1fx",
+            "name": "read",
+            "state": {
+              "status": "completed",
+              "input": {
+                "filePath": "C:/synthetic/v1-import/project/src/test-main.ts"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "test-main line 01: synthetic file content for the v1 import fixture.\ntest-main line 02: synthetic file content for the v1 import fixture.\ntest-main line 03: synthetic file content for the v1 import fixture.\ntest-main line 04: synthetic file content for the v1 import fixture.\ntest-main line 05: synthetic file content for the v1 import fixture.\ntest-main line 06: synthetic file content for the v1 import fixture.\ntest-main line 07: synthetic file content for the v1 import fixture.\ntest-main line 08: synthetic file content for the v1 import fixture.\ntest-main line 09: synthetic file content for the v1 import fixture.\ntest-main line 10: synthetic file content for the v1 import fixture.\ntest-main line 11: synthetic file content for the v1 import fixture.\ntest-main line 12: synthetic file content for the v1 import fixture.\ntest-main line 13: synthetic file content for the v1 import fixture.\ntest-main line 14: synthetic file content for the v1 import fixture.\ntest-main line 15: synthetic file content for the v1 import fixture.\ntest-main line 16: synthetic file content for the v1 import fixture.\ntest-main line 17: synthetic file content for the v1 import fixture.\ntest-main line 18: synthetic file content for the v1 import fixture.\ntest-main line 19: synthetic file content for the v1 import fixture.\ntest-main line 20: synthetic file content for the v1 import fixture.\ntest-main line 21: synthetic file content for the v1 import fixture.\ntest-main line 22: synthetic file content for the v1 import fixture.\ntest-main line 23: synthetic file content for the v1 import fixture.\ntest-main line 24: synthetic file content for the v1 import fixture."
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 1792544524000,
+              "completed": 1792544524500
+            }
+          }
+        ],
+        "finish": "tool-calls",
+        "cost": 0,
+        "tokens": {
+          "input": 12000,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 2,
+      "message": {
+        "id": "msg_v1fx_s10_0003",
+        "time": {
+          "created": 1792544580000,
+          "completed": 1792544610000
+        },
+        "type": "assistant",
+        "agent": "explore",
+        "model": {
+          "id": "gpt-5.5",
+          "providerID": "openai",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "tool",
+            "id": "toolu_000302s10v1fx",
+            "name": "prune",
+            "state": {
+              "status": "completed",
+              "input": {
+                "ids": [
+                  "msg0001-000203"
+                ]
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Queued prune for 1 target(s): [read: src/test-helpers.ts]\nPlanned reduction: ~399.\nQueue: 1 operation, ~399 planned."
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 1792544582000,
+              "completed": 1792544582500
+            }
+          }
+        ],
+        "finish": "tool-calls",
+        "cost": 0,
+        "tokens": {
+          "input": 14000,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 3,
+      "message": {
+        "id": "msg_v1fx_s10_0004",
+        "time": {
+          "created": 1792544640000,
+          "completed": 1792544670000
+        },
+        "type": "assistant",
+        "agent": "explore",
+        "model": {
+          "id": "gpt-5.5",
+          "providerID": "openai",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "tool",
+            "id": "toolu_000402s10v1fx",
+            "name": "execute-management",
+            "state": {
+              "status": "completed",
+              "input": {},
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Executed: 1 op, ~399 → ~0."
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 1792544642000,
+              "completed": 1792544642500
+            }
+          }
+        ],
+        "finish": "tool-calls",
+        "cost": 0,
+        "tokens": {
+          "input": 13000,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 4,
+      "message": {
+        "id": "msg_v1fx_s10_0005",
+        "time": {
+          "created": 1792544700000,
+          "completed": 1792544730000
+        },
+        "type": "assistant",
+        "agent": "explore",
+        "model": {
+          "id": "gpt-5.5",
+          "providerID": "openai",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "Report: the tests share one helper module."
+          }
+        ],
+        "finish": "stop",
+        "cost": 0,
+        "tokens": {
+          "input": 12500,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 5,
+      "message": {
+        "id": "msg_v1fx_s10_0005_1",
+        "time": {
+          "created": 1792544700000
+        },
+        "type": "system",
+        "text": "The available tools have changed.\n\nThe `read` tool now takes `path` instead of `filePath`."
+      }
+    }
+  ],
+  "importer": {
+    "session": {
+      "agent": "explore",
+      "model": {
+        "id": "gpt-5.5",
+        "providerID": "openai",
+        "variant": "default"
+      },
+      "cost": 0,
+      "tokens_input": 51500,
+      "tokens_output": 1600,
+      "tokens_reasoning": 0,
+      "tokens_cache_read": 0,
+      "tokens_cache_write": 0,
+      "revert": null,
+      "time_compacting": null
+    },
+    "watermark": 5,
+    "warnings": [],
+    "report": {
+      "version": 1,
+      "source": {
+        "messages": 5,
+        "parts": 15
+      },
+      "output": 6,
+      "counts": {
+        "message-mode-not-projected": 4,
+        "message-path-not-projected": 4,
+        "per-prompt-agent-model-not-projected": 1,
+        "per-step-accounting-not-projected": 4,
+        "text-timing-not-projected": 2,
+        "tool-title-raw-not-projected": 4
+      },
+      "examples": [],
+      "total": 19,
+      "attention": 0,
+      "truncated": false
+    }
+  }
+}

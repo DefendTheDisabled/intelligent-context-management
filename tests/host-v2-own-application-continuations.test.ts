@@ -26,7 +26,7 @@ const withheldBy = async (h: A3Fixture, outcome: { results: readonly any[] }) =>
 const consumed = (h: A3Fixture, from: number) => h.logs.slice(from).some((log) => log.message === "ICM row capture failed; row consumed")
 
 // F1: a projection declined behind ICM's own application leaves the late round its request. Core keeps the late
-// round after an unknown projection, passing the provider's counts (d0532f32 acf/context/prepare.ts:59-88), and
+// round after an unknown projection, passing the provider's counts (d9b96a85 acf/context/prepare.ts:59-88), and
 // ruling 3 retains it; withholding needs the rejected request, which only project receives.
 // A skipped preRender keeps the previous preparation, whose request data must not stand in for this request's.
 for (const arm of ["its project ran (CONTROL)", "its project was declined behind ICM's own application",
@@ -99,7 +99,7 @@ const entryFixture = () => createA3Fixture({ carrier: "allow", initialTotal: 182
         config.contextAwareness.overflowProtection.operationalRoom = 1000
     } })
 
-// F2: Core marks an owner that throws failing (d0532f32 acf/context/invoke.ts:22-33). A hook's readiness is
+// F2: Core marks an owner that throws failing (d9b96a85 acf/context/invoke.ts:22-33). A hook's readiness is
 // re-checked at its later awaits too; an own application found there declines it, typed, like one found at entry.
 // The application begins after the accounting kernel's entry gate: in preRender at its read of the reading's own row
 // (readAccountingReading); in project inside its accounting revision refresh, which reads Core's view once after a
@@ -258,7 +258,7 @@ const lateRound = (h: A3Fixture, counts: { input: number; limit: number }) => h.
     target: 0, rejected: { message: "fixture provider rejection" }, counts: { ...counts, unit: "tokens" } } as any)
 
 // F6 (re-check at 3904ecac): a late round's reprojection prices the rejected request on that attempt's own reading, model
-// and capacity, which Core passes project (d0532f32 acf/context/prepare.ts:114-122). A preRender skipped behind ICM's own
+// and capacity, which Core passes project (d9b96a85 acf/context/prepare.ts:114-122). A preRender skipped behind ICM's own
 // application leaves the previous preparation (reading A, window 20000); this request carries reading B and window
 // 30000. An equal presentation revision does not make the two requests' facts equal.
 for (const arm of ["its preparation ran (CONTROL)", "its preparation and projection were declined behind it"] as const)
@@ -362,7 +362,7 @@ test(`3.1.0 F6d: an unset mode does not take an earlier request's window for a r
     } finally { await h.close() }
 })
 
-// F8 (re-check): the late reprojection shares the floor's Core budget (100 ms, d0532f32 plugin/src/effect/acf-context.ts
+// F8 (re-check): the late reprojection shares the floor's Core budget (100 ms, d9b96a85 plugin/src/effect/acf-context.ts
 // HOOK_BUDGETS; an async floor timeout marks the owner failing, acf/context/invoke.ts:53-60). Past
 // ICM_FLOOR_REPROJECTION_MS the floor answers nothing, and the continuation, released later, installs no request for a
 // floor that already answered. Core's fake runs that budget here. The paired control is F1's declined-projection arm:

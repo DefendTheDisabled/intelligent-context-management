@@ -2,7 +2,7 @@
  * not its seq, and revert decides it by reading that row after Core's deletion. The reference is the seq
  * rule itself: the same run with every present receipt's seq filled from Core's metadata view (what the
  * removed per-request view read supplied) reverts through the unchanged seq branch. Real assembly, real
- * owner and the C0 fake throughout (A3 fixture). Premise (Core b31af261 session/projector.ts
+ * owner and the C0 fake throughout (A3 fixture). Premise (Core fa5d4c56 session/projector.ts
  * RevertEvent.Committed): rows leave a live session only by revert, as the suffix seq >= boundary, and the
  * owner's revert event is delivered after that deletion (acf/context/hooks.ts, from the committed stream). */
 import assert from "node:assert/strict"

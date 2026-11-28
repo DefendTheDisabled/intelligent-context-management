@@ -11,7 +11,7 @@ Invocation (parent supplies real, frozen values; there are no historical default
 Parent-authored manifest contract, schema='icm3-native-a6-v2':
   root:<reusable container>, ownerSession, ownerFile (existing owner_session),
   runDirectory:<root>/runs/<safe-label>, database:<runDirectory>/a6-private.db,
-  core:{directory:<root>/core-fe23,commit:<full fe23ae1491...>,ownerSession,
+  core:{directory:<root>/core-fe23,commit:<full b610758420...>,ownerSession,
          sourceHashes:[{path:<archive-relative>,sha256}],
          runtimeHashes:[{path:<absolute canonical in-container dependency>,sha256}],
          preload:<absolute canonical in-container OpenTUI preload file>},
@@ -86,7 +86,7 @@ $owner = [IO.File]::ReadAllText($ownerFile) | ConvertFrom-Json -AsHashtable
 if (-not $m.ownerSession -or $owner.owner_session -cne $m.ownerSession -or $m.core.ownerSession -cne $m.ownerSession) { throw 'Parent/Core archive ownership not established' }
 $code = Within $container $m.core.directory
 $candidate = Within $container $m.candidate.directory
-if ([IO.Path]::GetFileName($code) -cne 'core-fe23' -or $m.core.commit -cne 'fe23ae14910d9e4e1c17f20bf6ab93e988cdf14b') { throw 'A6 requires the full fe23/P13 archive, never a05 or a live worktree' }
+if ([IO.Path]::GetFileName($code) -cne 'core-fe23' -or $m.core.commit -cne 'b61075842016f82288ac84b8362a91e29f3e8fa3') { throw 'A6 requires the full fe23/P13 archive, never a05 or a live worktree' }
 if ($m.candidate.frozen -ne $true -or -not $m.candidate.sourceRevision -or $m.candidate.cliHost -cne 'v2') { throw 'Candidate must be frozen with flat adjacent CLI/bin and __ICM_CLI_HOST__="v2"' }
 No-Link $code $container; No-Link $candidate $container
 foreach ($bad in @('.git','.c0','node_modules\@opencode','node_modules\@opencode-v2','node_modules\@opencode-ai\sdk')) {

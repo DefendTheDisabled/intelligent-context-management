@@ -1,0 +1,306 @@
+{
+  "format": "icm.v1-import-v2rows/1",
+  "source": "v1/dead-record.92e6c4f4.json",
+  "sourceSha256": "04c78b47b7db92938d9da9a45e93a186796cd224f41c5befa4e87c2f86f23d1f",
+  "host": "50425b160ccce7922cf58758ee2fe9101c9886da",
+  "rows": [
+    {
+      "seq": 0,
+      "message": {
+        "id": "msg_v1fx_s09_0001",
+        "time": {
+          "created": 1792540860000
+        },
+        "text": "Synthetic task: clean up the fixture project.",
+        "type": "user"
+      }
+    },
+    {
+      "seq": 1,
+      "message": {
+        "id": "msg_v1fx_s09_0002",
+        "time": {
+          "created": 1792540920000,
+          "completed": 1792540950000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "gpt-5.5",
+          "providerID": "openai",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "Reading."
+          },
+          {
+            "type": "tool",
+            "id": "toolu_000203s09v1fx",
+            "name": "read",
+            "state": {
+              "status": "completed",
+              "input": {
+                "filePath": "C:/synthetic/v1-import/project/src/cleanup-one.ts"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "cleanup-one line 01: synthetic file content for the v1 import fixture.\ncleanup-one line 02: synthetic file content for the v1 import fixture.\ncleanup-one line 03: synthetic file content for the v1 import fixture.\ncleanup-one line 04: synthetic file content for the v1 import fixture.\ncleanup-one line 05: synthetic file content for the v1 import fixture.\ncleanup-one line 06: synthetic file content for the v1 import fixture.\ncleanup-one line 07: synthetic file content for the v1 import fixture.\ncleanup-one line 08: synthetic file content for the v1 import fixture.\ncleanup-one line 09: synthetic file content for the v1 import fixture.\ncleanup-one line 10: synthetic file content for the v1 import fixture.\ncleanup-one line 11: synthetic file content for the v1 import fixture.\ncleanup-one line 12: synthetic file content for the v1 import fixture.\ncleanup-one line 13: synthetic file content for the v1 import fixture.\ncleanup-one line 14: synthetic file content for the v1 import fixture.\ncleanup-one line 15: synthetic file content for the v1 import fixture.\ncleanup-one line 16: synthetic file content for the v1 import fixture.\ncleanup-one line 17: synthetic file content for the v1 import fixture.\ncleanup-one line 18: synthetic file content for the v1 import fixture.\ncleanup-one line 19: synthetic file content for the v1 import fixture.\ncleanup-one line 20: synthetic file content for the v1 import fixture.\ncleanup-one line 21: synthetic file content for the v1 import fixture.\ncleanup-one line 22: synthetic file content for the v1 import fixture.\ncleanup-one line 23: synthetic file content for the v1 import fixture.\ncleanup-one line 24: synthetic file content for the v1 import fixture."
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 1792540923000,
+              "completed": 1792540923500
+            }
+          },
+          {
+            "type": "tool",
+            "id": "toolu_000204s09v1fx",
+            "name": "read",
+            "state": {
+              "status": "completed",
+              "input": {
+                "filePath": "C:/synthetic/v1-import/project/src/cleanup-two.ts"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "cleanup-two line 01: synthetic file content for the v1 import fixture.\ncleanup-two line 02: synthetic file content for the v1 import fixture.\ncleanup-two line 03: synthetic file content for the v1 import fixture.\ncleanup-two line 04: synthetic file content for the v1 import fixture.\ncleanup-two line 05: synthetic file content for the v1 import fixture.\ncleanup-two line 06: synthetic file content for the v1 import fixture.\ncleanup-two line 07: synthetic file content for the v1 import fixture.\ncleanup-two line 08: synthetic file content for the v1 import fixture.\ncleanup-two line 09: synthetic file content for the v1 import fixture.\ncleanup-two line 10: synthetic file content for the v1 import fixture.\ncleanup-two line 11: synthetic file content for the v1 import fixture.\ncleanup-two line 12: synthetic file content for the v1 import fixture.\ncleanup-two line 13: synthetic file content for the v1 import fixture.\ncleanup-two line 14: synthetic file content for the v1 import fixture.\ncleanup-two line 15: synthetic file content for the v1 import fixture.\ncleanup-two line 16: synthetic file content for the v1 import fixture.\ncleanup-two line 17: synthetic file content for the v1 import fixture.\ncleanup-two line 18: synthetic file content for the v1 import fixture.\ncleanup-two line 19: synthetic file content for the v1 import fixture.\ncleanup-two line 20: synthetic file content for the v1 import fixture.\ncleanup-two line 21: synthetic file content for the v1 import fixture.\ncleanup-two line 22: synthetic file content for the v1 import fixture.\ncleanup-two line 23: synthetic file content for the v1 import fixture.\ncleanup-two line 24: synthetic file content for the v1 import fixture."
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 1792540924000,
+              "completed": 1792540924500
+            }
+          }
+        ],
+        "finish": "tool-calls",
+        "cost": 0,
+        "tokens": {
+          "input": 12000,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 2,
+      "message": {
+        "id": "msg_v1fx_s09_0003",
+        "time": {
+          "created": 1792540980000,
+          "completed": 1792541010000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "gpt-5.5",
+          "providerID": "openai",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "tool",
+            "id": "toolu_000302s09v1fx",
+            "name": "prune",
+            "state": {
+              "status": "completed",
+              "input": {
+                "ids": [
+                  "msg0001-000203"
+                ]
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Queued prune for 1 target(s): [read: src/cleanup-one.ts]\nPlanned reduction: ~375.\nQueue: 1 operation, ~375 planned."
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 1792540982000,
+              "completed": 1792540982500
+            }
+          }
+        ],
+        "finish": "tool-calls",
+        "cost": 0,
+        "tokens": {
+          "input": 14000,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 3,
+      "message": {
+        "id": "msg_v1fx_s09_0004",
+        "time": {
+          "created": 1792541040000,
+          "completed": 1792541070000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "gpt-5.5",
+          "providerID": "openai",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "tool",
+            "id": "toolu_000402s09v1fx",
+            "name": "execute-management",
+            "state": {
+              "status": "completed",
+              "input": {},
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Executed: 1 op, ~375 → ~0."
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 1792541042000,
+              "completed": 1792541042500
+            }
+          }
+        ],
+        "finish": "tool-calls",
+        "cost": 0,
+        "tokens": {
+          "input": 13000,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 4,
+      "message": {
+        "id": "msg_v1fx_s09_0005",
+        "time": {
+          "created": 1792541100000,
+          "completed": 1792541130000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "gpt-5.5",
+          "providerID": "openai",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "tool",
+            "id": "toolu_000502s09v1fx",
+            "name": "prune",
+            "state": {
+              "status": "completed",
+              "input": {
+                "ids": [
+                  "msg0001-000204"
+                ]
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Queued prune for 1 target(s): [read: src/cleanup-two.ts]\nPlanned reduction: ~375.\nQueue: 1 operation, ~375 planned.\nProjected after execution: ~5% (~236.3K before model input limit) — currently ~5%."
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 1792541102000,
+              "completed": 1792541102500
+            }
+          }
+        ],
+        "finish": "tool-calls",
+        "cost": 0,
+        "tokens": {
+          "input": 13000,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 5,
+      "message": {
+        "id": "msg_v1fx_s09_0005_1",
+        "time": {
+          "created": 1792541100000
+        },
+        "type": "system",
+        "text": "The available tools have changed.\n\nThe `read` tool now takes `path` instead of `filePath`."
+      }
+    }
+  ],
+  "importer": {
+    "session": {
+      "agent": "build",
+      "model": {
+        "id": "gpt-5.5",
+        "providerID": "openai",
+        "variant": "default"
+      },
+      "cost": 0,
+      "tokens_input": 52000,
+      "tokens_output": 1600,
+      "tokens_reasoning": 0,
+      "tokens_cache_read": 0,
+      "tokens_cache_write": 0,
+      "revert": null,
+      "time_compacting": null
+    },
+    "watermark": 5,
+    "warnings": [],
+    "report": {
+      "version": 1,
+      "source": {
+        "messages": 5,
+        "parts": 15
+      },
+      "output": 6,
+      "counts": {
+        "message-mode-not-projected": 4,
+        "message-path-not-projected": 4,
+        "per-prompt-agent-model-not-projected": 1,
+        "per-step-accounting-not-projected": 4,
+        "text-timing-not-projected": 1,
+        "tool-title-raw-not-projected": 5
+      },
+      "examples": [],
+      "total": 19,
+      "attention": 0,
+      "truncated": false
+    }
+  }
+}

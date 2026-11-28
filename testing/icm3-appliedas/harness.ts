@@ -1,7 +1,7 @@
 // Author: Associate-Opus (ses_e06e963ecffe95injinxJX8EAL) 2026-11-20T07:27-06:00
 // CP-ctx-088 native gates: the run library. One run = one private directory under the icm3-appliedas run root with its own
 // home, XDG roots, config, DB and captures; a loopback fake provider; and `opencode serve` generations of the pinned Core
-// (4b0419e201) loading one ICM packet directly as its plugin entry (INSTALL section 1). Credential-free and model-free.
+// (b029cd6e0e) loading one ICM packet directly as its plugin entry (INSTALL section 1). Credential-free and model-free.
 import assert from "node:assert/strict"
 import { Database } from "bun:sqlite"
 import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs"
@@ -12,7 +12,7 @@ import { wireOf, type Protocol } from "./wire.ts"
 export const ROOT = "C:\\ai-work\\testing\\_test-runs\\icm3-appliedas"
 // FX_CORE selects another extracted Core in the run root (core-<commit8>, made by prepare/extract-core.mjs and
 // prepare-deps.ps1); the default is the Core the first gates ran on.
-export const CORE_COMMIT = process.env.FX_CORE ?? "4b0419e20180f708193f01b77ee6dd73eb69427b"
+export const CORE_COMMIT = process.env.FX_CORE ?? "b029cd6e0e9f0db461da2d82279f643dfbde99ad"
 if (!/^[a-f0-9]{40}$/.test(CORE_COMMIT)) throw new Error("FX_CORE must be a full 40-hex Core commit")
 export const CORE_DIR = path.join(ROOT, `core-${CORE_COMMIT.slice(0, 8)}`)
 // The candidate is parameterized: FX_CANDIDATE=<40-hex ICM commit> selects packet-<i8> in the run root (built and sealed by

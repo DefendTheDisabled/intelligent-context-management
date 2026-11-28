@@ -2,8 +2,8 @@
  * ICM 3.x reply room per route (CP-ctx-074 R-118), whose strict case is the DeepSeek output reserve (R-108, carrying
  * v1 655efe00/5bc8eb33, DeepSeek audit F2) onto OpenCode v2.
  *
- * On v2 Core picks `max_tokens` (`outputLimit`, frozen below verbatim from 4fcd959559
- * `packages/core/src/session/model-request.ts:120-128`, identical at d449f7bc). Q-AU2 (CP-ocp-097 v0.79 §17.38)
+ * On v2 Core picks `max_tokens` (`outputLimit`, frozen below verbatim from 496211fe5d
+ * `packages/core/src/session/model-request.ts:120-128`, identical at b3cfdff9). Q-AU2 (CP-ocp-097 v0.79 §17.38)
  * fits a managed primary request to ICM's figure F with nothing estimated, so at figure F the reply gets
  * min(requested, max(1,024, floor(0.99 × context) − F)). R-118: each route's 3.x line must leave at least the reference
  * reply room at every distance below it that v1's room had at the same distance below v1's line, lowered only where it
@@ -72,7 +72,7 @@ const OUTPUT_TOKEN_MAX = 256_000
 const ESTIMATE_ERROR = 0.15
 const WINDOW_HEADROOM = 0.01
 const OUTPUT_TOKEN_MIN = 1_024
-/** Verbatim from 4fcd959559 `session/model-request.ts:120-128` (identical at d449f7bc) but for its types. */
+/** Verbatim from 496211fe5d `session/model-request.ts:120-128` (identical at b3cfdff9) but for its types. */
 const outputLimit = (limit: { context: number; output: number }, inputTokens?: { measured: number; estimated: number }, headroom = 0) => {
     const requested = Math.min(limit.output > 0 ? limit.output : OUTPUT_TOKEN_FALLBACK, OUTPUT_TOKEN_MAX)
     if (inputTokens === undefined || limit.context <= 0) return requested
@@ -887,7 +887,7 @@ describe("ICM 3.x reply room — Q-AX: the separate output budget is stated in t
 })
 
 describe("ICM 3.x reply room — native-count late recovery (review D-3)", () => {
-    /** Core d449f7bc `acf/context/overflow.ts:13`, verbatim: a generic grammar, not provider-gated. */
+    /** Core b3cfdff9 `acf/context/overflow.ts:13`, verbatim: a generic grammar, not provider-gated. */
     const GENERIC = /`inputs` tokens \+ `max_new_tokens` must be <= (?<limit>\d+)\. Given: (?<input>\d+) `inputs` tokens/i
     const rejection = (input: number, limit = 1_000_000) =>
         `Input validation error: \`inputs\` tokens + \`max_new_tokens\` must be <= ${limit}. Given: ${input} \`inputs\` tokens and 384000 \`max_new_tokens\``

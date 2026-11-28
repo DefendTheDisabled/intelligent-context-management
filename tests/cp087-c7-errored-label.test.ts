@@ -3,7 +3,7 @@
 // (to-session-error.ts), and checks that the next prepared request carries the diagnostic, with a seeded echo
 // stripped and exactly one row label, its own. It does not prove that Core catches, converts and persists the
 // actual throw: the fixture's `complete` writes the row. Core here is the A3 fixture: C0's fake Core
-// (c0-pin.json) plans the labels, and the real request assembly at A3_HOST_PIN (07c901eb81, the minimum Core
+// (c0-pin.json) plans the labels, and the real request assembly at A3_HOST_PIN (9e2db57f84, the minimum Core
 // for errored labels) places them; no native runner, database or provider serializer runs. CP-ctx-087 §7's
 // T-7c itself, on Core's fake provider at the combined cut's own Core pin, and its old-Core arm (no newly
 // generated label, so C7 must not ship there) remain owed with the combined tip's A6.
@@ -27,7 +27,7 @@ const resultPart = (step: any, callID: string) => step.request.messages.flatMap(
     .find((part: any) => part.type === "tool-result" && part.id === callID)
 
 test("T-7c preflight: an all-failed extract-distill throws, and its seeded error row's next request carries one row label after the echo is stripped", async () => {
-    assert.equal(A3_HOST_PIN, "07c901eb815620740f5316ce21cf87d51d9a69a6", "PREMISE: the request assembly is the errored-label minimum Core")
+    assert.equal(A3_HOST_PIN, "9e2db57f8478dde1ecc3929266f2300903eb9ad0", "PREMISE: the request assembly is the errored-label minimum Core")
     const h = await createA3Fixture({ carrier: "allow", initialTotal: 18200, captureWaitMs: 40 })
     try {
         h.window(20000)

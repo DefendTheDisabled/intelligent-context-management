@@ -1,0 +1,255 @@
+{
+  "format": "icm.v1-import-v2rows/1",
+  "source": "v1/init-open.54e39f49.json",
+  "sourceSha256": "f7ef9b743838a9916010ec316aa6473379cf33dbea2b162966a0810eb90ae937",
+  "host": "50425b160ccce7922cf58758ee2fe9101c9886da",
+  "rows": [
+    {
+      "seq": 0,
+      "message": {
+        "id": "msg_v1fx_s13_0001",
+        "time": {
+          "created": 1792555260000
+        },
+        "text": "Synthetic task: review the init path.",
+        "type": "user"
+      }
+    },
+    {
+      "seq": 1,
+      "message": {
+        "id": "msg_v1fx_s13_0002",
+        "time": {
+          "created": 1792555320000,
+          "completed": 1792555350000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "gpt-5.5",
+          "providerID": "openai",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "Reading the init modules."
+          },
+          {
+            "type": "tool",
+            "id": "toolu_000203s13v1fx",
+            "name": "read",
+            "state": {
+              "status": "completed",
+              "input": {
+                "filePath": "C:/synthetic/v1-import/project/src/init-one.ts"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "init-one line 01: synthetic file content for the v1 import fixture.\ninit-one line 02: synthetic file content for the v1 import fixture.\ninit-one line 03: synthetic file content for the v1 import fixture.\ninit-one line 04: synthetic file content for the v1 import fixture.\ninit-one line 05: synthetic file content for the v1 import fixture.\ninit-one line 06: synthetic file content for the v1 import fixture.\ninit-one line 07: synthetic file content for the v1 import fixture.\ninit-one line 08: synthetic file content for the v1 import fixture.\ninit-one line 09: synthetic file content for the v1 import fixture.\ninit-one line 10: synthetic file content for the v1 import fixture.\ninit-one line 11: synthetic file content for the v1 import fixture.\ninit-one line 12: synthetic file content for the v1 import fixture.\ninit-one line 13: synthetic file content for the v1 import fixture.\ninit-one line 14: synthetic file content for the v1 import fixture.\ninit-one line 15: synthetic file content for the v1 import fixture.\ninit-one line 16: synthetic file content for the v1 import fixture.\ninit-one line 17: synthetic file content for the v1 import fixture.\ninit-one line 18: synthetic file content for the v1 import fixture.\ninit-one line 19: synthetic file content for the v1 import fixture.\ninit-one line 20: synthetic file content for the v1 import fixture.\ninit-one line 21: synthetic file content for the v1 import fixture.\ninit-one line 22: synthetic file content for the v1 import fixture.\ninit-one line 23: synthetic file content for the v1 import fixture.\ninit-one line 24: synthetic file content for the v1 import fixture."
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 1792555323000,
+              "completed": 1792555323500
+            }
+          },
+          {
+            "type": "tool",
+            "id": "toolu_000204s13v1fx",
+            "name": "read",
+            "state": {
+              "status": "completed",
+              "input": {
+                "filePath": "C:/synthetic/v1-import/project/src/init-two.ts"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "init-two line 01: synthetic file content for the v1 import fixture.\ninit-two line 02: synthetic file content for the v1 import fixture.\ninit-two line 03: synthetic file content for the v1 import fixture.\ninit-two line 04: synthetic file content for the v1 import fixture.\ninit-two line 05: synthetic file content for the v1 import fixture.\ninit-two line 06: synthetic file content for the v1 import fixture.\ninit-two line 07: synthetic file content for the v1 import fixture.\ninit-two line 08: synthetic file content for the v1 import fixture.\ninit-two line 09: synthetic file content for the v1 import fixture.\ninit-two line 10: synthetic file content for the v1 import fixture.\ninit-two line 11: synthetic file content for the v1 import fixture.\ninit-two line 12: synthetic file content for the v1 import fixture.\ninit-two line 13: synthetic file content for the v1 import fixture.\ninit-two line 14: synthetic file content for the v1 import fixture.\ninit-two line 15: synthetic file content for the v1 import fixture.\ninit-two line 16: synthetic file content for the v1 import fixture.\ninit-two line 17: synthetic file content for the v1 import fixture.\ninit-two line 18: synthetic file content for the v1 import fixture.\ninit-two line 19: synthetic file content for the v1 import fixture.\ninit-two line 20: synthetic file content for the v1 import fixture.\ninit-two line 21: synthetic file content for the v1 import fixture.\ninit-two line 22: synthetic file content for the v1 import fixture.\ninit-two line 23: synthetic file content for the v1 import fixture.\ninit-two line 24: synthetic file content for the v1 import fixture."
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 1792555324000,
+              "completed": 1792555324500
+            }
+          }
+        ],
+        "finish": "tool-calls",
+        "cost": 0,
+        "tokens": {
+          "input": 12000,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 2,
+      "message": {
+        "id": "msg_v1fx_s13_0003",
+        "time": {
+          "created": 1792555380000,
+          "completed": 1792555410000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "gpt-5.5",
+          "providerID": "openai",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "tool",
+            "id": "toolu_000302s13v1fx",
+            "name": "bash",
+            "state": {
+              "status": "completed",
+              "input": {
+                "command": "icm-cmd init-management",
+                "description": "Enter management"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Management phase initiated."
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 1792555382000,
+              "completed": 1792555382500
+            }
+          }
+        ],
+        "finish": "tool-calls",
+        "cost": 0,
+        "tokens": {
+          "input": 12500,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 3,
+      "message": {
+        "id": "msg_v1fx_s13_0004",
+        "time": {
+          "created": 1792555440000,
+          "completed": 1792555470000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "gpt-5.5",
+          "providerID": "openai",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "tool",
+            "id": "toolu_000402s13v1fx",
+            "name": "prune",
+            "state": {
+              "status": "completed",
+              "input": {
+                "ids": [
+                  "msg0001-000203"
+                ]
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Queued prune for 1 target(s): [read: src/init-one.ts]\nPlanned reduction: ~375.\nQueue: 1 operation, ~375 planned."
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 1792555442000,
+              "completed": 1792555442500
+            }
+          }
+        ],
+        "finish": "tool-calls",
+        "cost": 0,
+        "tokens": {
+          "input": 13000,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 4,
+      "message": {
+        "id": "msg_v1fx_s13_0004_1",
+        "time": {
+          "created": 1792555440000
+        },
+        "type": "system",
+        "text": "The available tools have changed.\n\nThe `bash` tool is now `shell` and must be called by that name.\n\nThe `read` tool now takes `path` instead of `filePath`."
+      }
+    }
+  ],
+  "importer": {
+    "session": {
+      "agent": "build",
+      "model": {
+        "id": "gpt-5.5",
+        "providerID": "openai",
+        "variant": "default"
+      },
+      "cost": 0,
+      "tokens_input": 37500,
+      "tokens_output": 1200,
+      "tokens_reasoning": 0,
+      "tokens_cache_read": 0,
+      "tokens_cache_write": 0,
+      "revert": null,
+      "time_compacting": null
+    },
+    "watermark": 4,
+    "warnings": [],
+    "report": {
+      "version": 1,
+      "source": {
+        "messages": 4,
+        "parts": 12
+      },
+      "output": 5,
+      "counts": {
+        "message-mode-not-projected": 3,
+        "message-path-not-projected": 3,
+        "per-prompt-agent-model-not-projected": 1,
+        "per-step-accounting-not-projected": 3,
+        "text-timing-not-projected": 1,
+        "tool-title-raw-not-projected": 4
+      },
+      "examples": [],
+      "total": 15,
+      "attention": 0,
+      "truncated": false
+    }
+  }
+}

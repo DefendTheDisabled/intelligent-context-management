@@ -135,7 +135,7 @@ export const referenceReplyRoom = (
 /**
  * The input room ICM leaves for the reply below the context, or null where Core's fit needs none.
  *
- * On OpenCode v2 Core chooses `max_tokens` (`session/model-request.ts` `outputLimit`, 4fcd9595):
+ * On OpenCode v2 Core chooses `max_tokens` (`session/model-request.ts` `outputLimit`, 496211fe):
  *   requested = min(limit.output > 0 ? limit.output : 32_000, 256_000)
  *   room      = floor(context × (1 − 0.01)) − measured − ceil(estimated × 1.15)
  *   maxTokens = min(requested, max(1_024, room))

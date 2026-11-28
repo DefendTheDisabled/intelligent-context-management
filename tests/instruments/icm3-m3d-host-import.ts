@@ -1,11 +1,11 @@
 // Author: Assistant-Sonnet 2026-11-08T18:56-06:00
 // Edited by: Assistant-Sonnet 2026-11-08T23:14-06:00 - host-pin selection (M3e FX2): `--host <commit>`, a per-pin
-// asset root and v2 output directory, and an optional host on the projection API; a801b90e10 stays the default.
+// asset root and v2 output directory, and an optional host on the projection API; 3e191b460c stays the default.
 // ICM 3.x M3d fixtures, FX2 (relay 2026-11-08T18-45_delegation_icm3-m3d-fixtures.md).
 //
 // Turns v1 session rows (the FX1 fixture row form) into the v2 rows OpenCode v2's REAL v1->v2 importer
-// projection produces at a Core commit of the host repository (default a801b90e10; `--host` / an explicit
-// host argument selects another, e.g. 2e71d6f82a, acf-main-v2 with the CP-ocp-106 receipt fix) and Core's own row decode
+// projection produces at a Core commit of the host repository (default 3e191b460c; `--host` / an explicit
+// host argument selects another, e.g. 50425b160c, acf-main-v2 with the CP-ocp-106 receipt fix) and Core's own row decode
 // returns from raw `bodies()`:
 //
 //   1. projection  packages/core/src/database/v1-migration.bun.ts :: transformSession   (pure, no I/O)
@@ -26,7 +26,7 @@
 // fresh materialization only).
 //
 // CLI (from the repository root). `--host <commit>` / `--host=<commit>` may appear anywhere: a commit-ish of
-// the host repository, resolved to its full SHA (default a801b90e10):
+// the host repository, resolved to its full SHA (default 3e191b460c):
 //   node --import tsx --import ./tests/xdg-isolate.mjs tests/instruments/icm3-m3d-host-import.ts \
 //        --write [--host C] <v1 fixture files or dirs...>
 //                                                  writes <root>/v2/<name>.v2.json (default pin) or
@@ -62,8 +62,8 @@ import { builtinModules, createRequire } from "node:module"
 import { basename, dirname, join, posix, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 
-/** The default host pin (Core a801b90e10): every call that names no host projects at this commit. */
-export const HOST_PIN = "a801b90e10c4c81d7ac6273b8568fe7a5aff75b6"
+/** The default host pin (Core 3e191b460c): every call that names no host projects at this commit. */
+export const HOST_PIN = "3e191b460c3559468897493bcbe949ea8c5a0577"
 export const BUN_VERSION = "1.4.2"
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..")
 /** The asset root of the default pin; another pin's is `importerRoot(pin)`. */

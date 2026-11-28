@@ -1,5 +1,5 @@
 // Author: Associate-Opus (ses_e06e963ecffe95injinxJX8EAL) 2026-11-20T07:28-06:00
-// CP-ctx-088 native gates G6, G1, G4, G5 (CP section 9) on Core 4b0419e201 with loopback fakes.
+// CP-ctx-088 native gates G6, G1, G4, G5 (CP section 9) on Core b029cd6e0e with loopback fakes.
 //   bun --no-env-file --preload=./network-guard.ts gates.ts <gate> <label>
 //   gate: smoke | g6 | g1 | s1 (G1/T-1 literal JSON) | g4 | g4r (R2-M1 recovery sequence) | g4floor (T-8 near-limit floor)
 //         | g5 | m1 (counter-outage probe)

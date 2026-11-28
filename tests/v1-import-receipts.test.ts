@@ -1,7 +1,7 @@
 // Author: Partner-Opus 2026-11-08T23:40-06:00
 /**
  * M3e (CP-ctx-074 2.15): imported v1 receipts. The host
- * importer's CP-ocp-106 (landed as acf-main-v2 2e71d6f8) writes a v1 ignored-only user message, which is how v1's
+ * importer's CP-ocp-106 (landed as acf-main-v2 50425b16) writes a v1 ignored-only user message, which is how v1's
  * sendIgnoredMessage stores an ICM receipt, as a Q-AT user-only NOTE; a801, its base, wrote an
  * empty synthetic row. Both projections are the REAL importer (tests/instruments/icm3-m3d-host-import.ts)
  * over the same v1 rows; Core is C0's fake (b121). Expected values are v1's own (its graph and
@@ -37,8 +37,8 @@ import { resolveRequestTailBoundary } from "../lib/state/bind"
 import { candidateIntegrity } from "../lib/state/output-authority-candidate-graph"
 
 const registry = await createV1ImportCounterRegistry()
-const A801 = "a801b90e10c4c81d7ac6273b8568fe7a5aff75b6"
-const CP106 = "2e71d6f82affeae1a5ea04b6169c92b2ed7e533f"
+const A801 = "3e191b460c3559468897493bcbe949ea8c5a0577"
+const CP106 = "50425b160ccce7922cf58758ee2fe9101c9886da"
 type Host = typeof A801 | typeof CP106
 const RECEIPTS = ["msg_m3d_02r", "msg_m3d_11r"]
 

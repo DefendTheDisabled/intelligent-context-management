@@ -15,7 +15,7 @@
 import { coordinationHolder } from "../coordination"
 
 const MiB = 1024 * 1024
-/** Calibrated on the A4 heap probe (Core 15a754f4, held minus released at the floor request's
+/** Calibrated on the A4 heap probe (Core f0fce358, held minus released at the floor request's
  * management render): g5k 58.1 MB held for 77.5 MB fetched (approxRowBytes) over 5,164 rows, g20k
  * 142.6 MB for 82.0 MB over 20,428 rows; estimate/held 1.01 and 1.00. Out of sample, g1k holds 13.5 MB
  * for 24.1 MB over 1,080 rows; the estimate is 15.5 MB (1.14). The body factor reflects JSC's one-byte strings against

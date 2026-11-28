@@ -588,7 +588,7 @@ test.skipIf(!enabled)("ICM 3.x A4 cost/scale (opt-in)", async () => {
               { type: "tool", id: callID(seq), name: "read", state: { status: "completed", input: { filePath: `case/${seq}.md` },
                 content: [{ type: "text", text: payload(toolBytes(seq), `document ${seq}`) }] }, time },
             ]
-            // d0532f32 writes assistant content inline in the message row (projector.ts: "messages without
+            // d9b96a85 writes assistant content inline in the message row (projector.ts: "messages without
             // part rows are written inline"); session_part is a newer-release form, kept as an option.
             const split = plan.storage === "split"
             insert.run(id, state.id, "assistant", seq, t, t, stringify({ agent: "build", model: { providerID: "anthropic", id: plan.model.id },

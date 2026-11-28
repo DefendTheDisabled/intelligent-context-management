@@ -1647,7 +1647,7 @@ test("same-load context state write advances the floor CAS head, not the sent re
     const loaded = { ...t.f(), capacity: { ...t.f().capacity, context: 16000, input: 12000, ceiling: 10000 } }
     await t.accounting.preRender(loaded)
     const sent = await t.shown()
-    // Native Core 9e0d19783d ContextPrepare.observe retains the LOAD revision
+    // Native Core c79a12aab7 ContextPrepare.observe retains the LOAD revision
     // after M2b's context hook makes this explained, zero-presentation write.
     const written = await commitIcmV2StateRebased(t.core.domain, SESSION, {
         base: loaded.revision, author: { kind: "preparation" },
@@ -3556,7 +3556,7 @@ async function releaseHeadScenario(omitAuthor: boolean, ctx: TestContext, option
                 // The existing fake exposes its mutable stored row objects. Supply
                 // an OUTPUT content change, leaving F unchanged, then drive its
                 // documented content-mismatch/unit-closure boundary. Native hash
-                // detection is source-grounded at f54b3a850d content.ts/lifecycle.ts;
+                // detection is source-grounded at bd805d32c4 content.ts/lifecycle.ts;
                 // this does NOT claim a current worker can generate this rewrite.
                 const beforeContent = JSON.stringify(source.content), beforeResult = JSON.stringify(call.state.content)
                 // CP-ctx-090: the change is a new text part, leaving the compress call's result as stored. An applied

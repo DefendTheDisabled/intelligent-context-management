@@ -1,5 +1,5 @@
 {
-    "about": "acf-opencode commits that ICM's tests, instruments and scripts name, and whether acf-opencode's published history holds them. Public ones are in acf-main-v2, which acf-opencode publishes without rewriting its history. Maintainer-only ones are from acf-opencode's unpublished 1.x line: a test that reads one skips, naming the commit, when ICM_HOST_REPO lacks it, and ICM_REQUIRE_V1_ORACLES=1 turns that skip into a failure (tests/local-checkouts.ts). `readers` are the files that read a maintainer-only commit from Git; its other sites cite it as a label. tests/host-pins.test.ts checks this file against the tree. tests/history-pins.json lists this repository's own commits.",
+    "about": "acf-opencode commits that ICM's tests, instruments and scripts name, and whether acf-opencode's published history holds them. Public ones are in acf-main-v2 as acf-opencode publishes it: its history was rewritten once before its first public release, and the IDs here are the rewritten ones. Maintainer-only ones are from acf-opencode's unpublished 1.x line: a test that reads one skips, naming the commit, when ICM_HOST_REPO lacks it, and ICM_REQUIRE_V1_ORACLES=1 turns that skip into a failure (tests/local-checkouts.ts). `readers` are the files that read a maintainer-only commit from Git; its other sites cite it as a label. tests/host-pins.test.ts checks this file against the tree. tests/history-pins.json lists this repository's own commits.",
     "checkedAgainst": "acf-opencode local v2.2.5-acf.1 (tag object 36cf6fbd86d0443eef61192fb7e97421456a3fee, commit fee496ac35ffb73dac209a596ee7b0daf859bdf7), 2026-11-26; public fork not verified",
     "maintainerOnly": [
         {
@@ -61,13 +61,13 @@
             ]
         },
         {
-            "commit": "07c901eb815620740f5316ce21cf87d51d9a69a6",
+            "commit": "9e2db57f8478dde1ecc3929266f2300903eb9ad0",
             "sites": [
                 "tests/host-v2-a3-v1.ts"
             ]
         },
         {
-            "commit": "a801b90e10c4c81d7ac6273b8568fe7a5aff75b6",
+            "commit": "3e191b460c3559468897493bcbe949ea8c5a0577",
             "sites": [
                 "tests/fixtures/v1-import/generate-v1.ts",
                 "tests/fixtures/v1-import/probe/v2/probe-assistant-errors.v2.json",
@@ -119,41 +119,41 @@
             ]
         },
         {
-            "commit": "2e71d6f82affeae1a5ea04b6169c92b2ed7e533f",
+            "commit": "50425b160ccce7922cf58758ee2fe9101c9886da",
             "sites": [
-                "tests/fixtures/v1-import/v2-2e71d6f8/child.92e6c4f4.v2.json",
-                "tests/fixtures/v1-import/v2-2e71d6f8/compaction.92e6c4f4.v2.json",
-                "tests/fixtures/v1-import/v2-2e71d6f8/consumed.92e6c4f4.v2.json",
-                "tests/fixtures/v1-import/v2-2e71d6f8/dead-record.92e6c4f4.v2.json",
-                "tests/fixtures/v1-import/v2-2e71d6f8/forms.92e6c4f4.v2.json",
-                "tests/fixtures/v1-import/v2-2e71d6f8/init-open.54e39f49.v2.json",
-                "tests/fixtures/v1-import/v2-2e71d6f8/init-open.92e6c4f4.v2.json",
-                "tests/fixtures/v1-import/v2-2e71d6f8/init-open.d2d3d133.v2.json",
-                "tests/fixtures/v1-import/v2-2e71d6f8/legacy-v3-raw.f864e26c.v2.json",
-                "tests/fixtures/v1-import/v2-2e71d6f8/legacy.54e39f49.v2.json",
-                "tests/fixtures/v1-import/v2-2e71d6f8/legacy.92e6c4f4.v2.json",
-                "tests/fixtures/v1-import/v2-2e71d6f8/legacy.d2d3d133.v2.json",
-                "tests/fixtures/v1-import/v2-2e71d6f8/no-sidecar.92e6c4f4.v2.json",
-                "tests/fixtures/v1-import/v2-2e71d6f8/receipts.54e39f49.v2.json",
-                "tests/fixtures/v1-import/v2-2e71d6f8/receipts.92e6c4f4.v2.json",
-                "tests/fixtures/v1-import/v2-2e71d6f8/receipts.d2d3d133.v2.json",
-                "tests/fixtures/v1-import/v2-2e71d6f8/region.92e6c4f4.v2.json",
-                "tests/fixtures/v1-import/v2-2e71d6f8/state.54e39f49.v2.json",
-                "tests/fixtures/v1-import/v2-2e71d6f8/state.92e6c4f4.v2.json",
-                "tests/fixtures/v1-import/v2-2e71d6f8/state.d2d3d133.v2.json",
-                "tests/fixtures/v1-import/v2-2e71d6f8/two-applications.54e39f49.v2.json",
-                "tests/fixtures/v1-import/v2-2e71d6f8/two-applications.92e6c4f4.v2.json",
-                "tests/fixtures/v1-import/v2-2e71d6f8/two-applications.d2d3d133.v2.json",
-                "tests/fixtures/v1-import/v2-2e71d6f8/user-shapes.92e6c4f4.v2.json",
-                "tests/fixtures/v1-import/v2-2e71d6f8/v6-mixed.54e39f49.v2.json",
-                "tests/fixtures/v1-import/v2-2e71d6f8/v6-mixed.92e6c4f4.v2.json",
-                "tests/fixtures/v1-import/v2-2e71d6f8/v6-mixed.d2d3d133.v2.json",
-                "tests/fixtures/v1-import/v2-2e71d6f8/v6-preserve.54e39f49.v2.json",
-                "tests/fixtures/v1-import/v2-2e71d6f8/v6-preserve.92e6c4f4.v2.json",
-                "tests/fixtures/v1-import/v2-2e71d6f8/v6-preserve.d2d3d133.v2.json",
-                "tests/fixtures/v1-import/v2-2e71d6f8/v6-records.54e39f49.v2.json",
-                "tests/fixtures/v1-import/v2-2e71d6f8/v6-records.92e6c4f4.v2.json",
-                "tests/fixtures/v1-import/v2-2e71d6f8/v6-records.d2d3d133.v2.json",
+                "tests/fixtures/v1-import/v2-50425b16/child.92e6c4f4.v2.json",
+                "tests/fixtures/v1-import/v2-50425b16/compaction.92e6c4f4.v2.json",
+                "tests/fixtures/v1-import/v2-50425b16/consumed.92e6c4f4.v2.json",
+                "tests/fixtures/v1-import/v2-50425b16/dead-record.92e6c4f4.v2.json",
+                "tests/fixtures/v1-import/v2-50425b16/forms.92e6c4f4.v2.json",
+                "tests/fixtures/v1-import/v2-50425b16/init-open.54e39f49.v2.json",
+                "tests/fixtures/v1-import/v2-50425b16/init-open.92e6c4f4.v2.json",
+                "tests/fixtures/v1-import/v2-50425b16/init-open.d2d3d133.v2.json",
+                "tests/fixtures/v1-import/v2-50425b16/legacy-v3-raw.f864e26c.v2.json",
+                "tests/fixtures/v1-import/v2-50425b16/legacy.54e39f49.v2.json",
+                "tests/fixtures/v1-import/v2-50425b16/legacy.92e6c4f4.v2.json",
+                "tests/fixtures/v1-import/v2-50425b16/legacy.d2d3d133.v2.json",
+                "tests/fixtures/v1-import/v2-50425b16/no-sidecar.92e6c4f4.v2.json",
+                "tests/fixtures/v1-import/v2-50425b16/receipts.54e39f49.v2.json",
+                "tests/fixtures/v1-import/v2-50425b16/receipts.92e6c4f4.v2.json",
+                "tests/fixtures/v1-import/v2-50425b16/receipts.d2d3d133.v2.json",
+                "tests/fixtures/v1-import/v2-50425b16/region.92e6c4f4.v2.json",
+                "tests/fixtures/v1-import/v2-50425b16/state.54e39f49.v2.json",
+                "tests/fixtures/v1-import/v2-50425b16/state.92e6c4f4.v2.json",
+                "tests/fixtures/v1-import/v2-50425b16/state.d2d3d133.v2.json",
+                "tests/fixtures/v1-import/v2-50425b16/two-applications.54e39f49.v2.json",
+                "tests/fixtures/v1-import/v2-50425b16/two-applications.92e6c4f4.v2.json",
+                "tests/fixtures/v1-import/v2-50425b16/two-applications.d2d3d133.v2.json",
+                "tests/fixtures/v1-import/v2-50425b16/user-shapes.92e6c4f4.v2.json",
+                "tests/fixtures/v1-import/v2-50425b16/v6-mixed.54e39f49.v2.json",
+                "tests/fixtures/v1-import/v2-50425b16/v6-mixed.92e6c4f4.v2.json",
+                "tests/fixtures/v1-import/v2-50425b16/v6-mixed.d2d3d133.v2.json",
+                "tests/fixtures/v1-import/v2-50425b16/v6-preserve.54e39f49.v2.json",
+                "tests/fixtures/v1-import/v2-50425b16/v6-preserve.92e6c4f4.v2.json",
+                "tests/fixtures/v1-import/v2-50425b16/v6-preserve.d2d3d133.v2.json",
+                "tests/fixtures/v1-import/v2-50425b16/v6-records.54e39f49.v2.json",
+                "tests/fixtures/v1-import/v2-50425b16/v6-records.92e6c4f4.v2.json",
+                "tests/fixtures/v1-import/v2-50425b16/v6-records.d2d3d133.v2.json",
                 "tests/instruments/icm3-converter-trial.ts",
                 "tests/instruments/icm3-m3d-host-import.ts",
                 "tests/v1-import-host-pins.test.ts",
@@ -161,7 +161,7 @@
             ]
         },
         {
-            "commit": "fe23ae14910d9e4e1c17f20bf6ab93e988cdf14b",
+            "commit": "b61075842016f82288ac84b8362a91e29f3e8fa3",
             "sites": [
                 "lib/host/v2/reset-delivery.ts",
                 "tests/host-v2-a3-phaseb-c14.test.ts",
@@ -169,7 +169,7 @@
             ]
         },
         {
-            "commit": "56e72bb8c8ce086c67e887574d936db86445a9c4",
+            "commit": "ae46ce0103e3e1cdf0a7621eb76db41e7259e8ad",
             "sites": [
                 "lib/host/v2/replay.ts",
                 "tests/fixtures/icm3-a1.json",
@@ -186,13 +186,13 @@
             ]
         },
         {
-            "commit": "15c76ff7f08f3106a3488a9f666c80e40a620903",
+            "commit": "e5aae1555a661710f3a336218f743cc362151a2f",
             "sites": [
                 "tests/host-v2-m1f-v1.ts"
             ]
         },
         {
-            "commit": "9e0d19783d92f6fc07090e2120786c3966d0acb4",
+            "commit": "c79a12aab743bfe78a4a5d06affb2bebd8b4d5ee",
             "sites": [
                 "tests/host-v2-a2-accounting.test.ts",
                 "tests/host-v2-floor.test.ts"
@@ -211,13 +211,13 @@
             ]
         },
         {
-            "commit": "f4570e46c9ea5344c3cfab5b2e9df99a6180afd6",
+            "commit": "fefcc138c1bc54d67ad5b660f20828f818228629",
             "sites": [
                 "scripts/v2/prepare-types.mjs"
             ]
         },
         {
-            "commit": "f54b3a850d8d0c7d10e79e6c5084209904e1ebed",
+            "commit": "bd805d32c492b961c696816d11647391181ca69a",
             "sites": [
                 "tests/host-v2-a7-presentation.test.ts",
                 "tests/host-v2-floor.test.ts"

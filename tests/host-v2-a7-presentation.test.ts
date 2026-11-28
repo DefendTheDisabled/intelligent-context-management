@@ -735,7 +735,7 @@ test("F2 pre-enrollment native checkpoint model switch clears only the excluded 
 })
 
 test("F2 source-executed v1 importer and ordinary identical sentinel do not invent a native compacted flag", async () => {
-    const pin = "f54b3a850d8d0c7d10e79e6c5084209904e1ebed"
+    const pin = "bd805d32c492b961c696816d11647391181ca69a"
     const source = execFileSync("git", ["show", `${pin}:packages/core/src/database/v1-migration.bun.ts`],
         { cwd: hostRepo(), encoding: "utf8" })
     const { migrateTool } = sourceFunctions(source, ["migrateTool"], {})

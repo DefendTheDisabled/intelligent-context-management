@@ -1,0 +1,414 @@
+{
+  "format": "icm.v1-import-v2rows/1",
+  "source": "v1/compaction.92e6c4f4.json",
+  "sourceSha256": "885a77f97949bddb19e5604c83debffc80df81d2677ea9bb0b1c1450c13c7b67",
+  "host": "50425b160ccce7922cf58758ee2fe9101c9886da",
+  "rows": [
+    {
+      "seq": 0,
+      "message": {
+        "id": "msg_v1fx_s08_0001",
+        "time": {
+          "created": 1792537260000
+        },
+        "text": "Synthetic task: a long investigation.",
+        "type": "user"
+      }
+    },
+    {
+      "seq": 1,
+      "message": {
+        "id": "msg_v1fx_s08_0002",
+        "time": {
+          "created": 1792537320000,
+          "completed": 1792537350000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "gpt-5.5",
+          "providerID": "openai",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "Reading the early modules."
+          },
+          {
+            "type": "tool",
+            "id": "toolu_000203s08v1fx",
+            "name": "read",
+            "state": {
+              "status": "completed",
+              "input": {
+                "filePath": "C:/synthetic/v1-import/project/src/early-one.ts"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "early-one line 01: synthetic file content for the v1 import fixture.\nearly-one line 02: synthetic file content for the v1 import fixture.\nearly-one line 03: synthetic file content for the v1 import fixture.\nearly-one line 04: synthetic file content for the v1 import fixture.\nearly-one line 05: synthetic file content for the v1 import fixture.\nearly-one line 06: synthetic file content for the v1 import fixture.\nearly-one line 07: synthetic file content for the v1 import fixture.\nearly-one line 08: synthetic file content for the v1 import fixture.\nearly-one line 09: synthetic file content for the v1 import fixture.\nearly-one line 10: synthetic file content for the v1 import fixture.\nearly-one line 11: synthetic file content for the v1 import fixture.\nearly-one line 12: synthetic file content for the v1 import fixture.\nearly-one line 13: synthetic file content for the v1 import fixture.\nearly-one line 14: synthetic file content for the v1 import fixture.\nearly-one line 15: synthetic file content for the v1 import fixture.\nearly-one line 16: synthetic file content for the v1 import fixture.\nearly-one line 17: synthetic file content for the v1 import fixture.\nearly-one line 18: synthetic file content for the v1 import fixture.\nearly-one line 19: synthetic file content for the v1 import fixture.\nearly-one line 20: synthetic file content for the v1 import fixture.\nearly-one line 21: synthetic file content for the v1 import fixture.\nearly-one line 22: synthetic file content for the v1 import fixture.\nearly-one line 23: synthetic file content for the v1 import fixture.\nearly-one line 24: synthetic file content for the v1 import fixture."
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 1792537323000,
+              "completed": 1792537323500
+            }
+          },
+          {
+            "type": "tool",
+            "id": "toolu_000204s08v1fx",
+            "name": "read",
+            "state": {
+              "status": "completed",
+              "input": {
+                "filePath": "C:/synthetic/v1-import/project/src/early-two.ts"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "early-two line 01: synthetic file content for the v1 import fixture.\nearly-two line 02: synthetic file content for the v1 import fixture.\nearly-two line 03: synthetic file content for the v1 import fixture.\nearly-two line 04: synthetic file content for the v1 import fixture.\nearly-two line 05: synthetic file content for the v1 import fixture.\nearly-two line 06: synthetic file content for the v1 import fixture.\nearly-two line 07: synthetic file content for the v1 import fixture.\nearly-two line 08: synthetic file content for the v1 import fixture.\nearly-two line 09: synthetic file content for the v1 import fixture.\nearly-two line 10: synthetic file content for the v1 import fixture.\nearly-two line 11: synthetic file content for the v1 import fixture.\nearly-two line 12: synthetic file content for the v1 import fixture.\nearly-two line 13: synthetic file content for the v1 import fixture.\nearly-two line 14: synthetic file content for the v1 import fixture.\nearly-two line 15: synthetic file content for the v1 import fixture.\nearly-two line 16: synthetic file content for the v1 import fixture.\nearly-two line 17: synthetic file content for the v1 import fixture.\nearly-two line 18: synthetic file content for the v1 import fixture.\nearly-two line 19: synthetic file content for the v1 import fixture.\nearly-two line 20: synthetic file content for the v1 import fixture.\nearly-two line 21: synthetic file content for the v1 import fixture.\nearly-two line 22: synthetic file content for the v1 import fixture.\nearly-two line 23: synthetic file content for the v1 import fixture.\nearly-two line 24: synthetic file content for the v1 import fixture."
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 1792537324000,
+              "completed": 1792537324500
+            }
+          }
+        ],
+        "finish": "tool-calls",
+        "cost": 0,
+        "tokens": {
+          "input": 40000,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 2,
+      "message": {
+        "id": "msg_v1fx_s08_0003",
+        "time": {
+          "created": 1792537380000,
+          "completed": 1792537410000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "gpt-5.5",
+          "providerID": "openai",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "Early findings recorded."
+          }
+        ],
+        "finish": "stop",
+        "cost": 0,
+        "tokens": {
+          "input": 41000,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 3,
+      "message": {
+        "type": "compaction",
+        "id": "msg_v1fx_s08_0004",
+        "time": {
+          "created": 1792537440000
+        },
+        "status": "completed",
+        "reason": "manual",
+        "summary": "Summary of the early investigation: early-one and early-two define the fixture's base types."
+      }
+    },
+    {
+      "seq": 4,
+      "message": {
+        "id": "msg_v1fx_s08_0006",
+        "time": {
+          "created": 1792537560000
+        },
+        "text": "Continue from the summary.",
+        "type": "user"
+      }
+    },
+    {
+      "seq": 5,
+      "message": {
+        "id": "msg_v1fx_s08_0007",
+        "time": {
+          "created": 1792537620000,
+          "completed": 1792537650000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "gpt-5.5",
+          "providerID": "openai",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "Reading the later modules."
+          },
+          {
+            "type": "tool",
+            "id": "toolu_000703s08v1fx",
+            "name": "read",
+            "state": {
+              "status": "completed",
+              "input": {
+                "filePath": "C:/synthetic/v1-import/project/src/late-one.ts"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "late-one line 01: synthetic file content for the v1 import fixture.\nlate-one line 02: synthetic file content for the v1 import fixture.\nlate-one line 03: synthetic file content for the v1 import fixture.\nlate-one line 04: synthetic file content for the v1 import fixture.\nlate-one line 05: synthetic file content for the v1 import fixture.\nlate-one line 06: synthetic file content for the v1 import fixture.\nlate-one line 07: synthetic file content for the v1 import fixture.\nlate-one line 08: synthetic file content for the v1 import fixture.\nlate-one line 09: synthetic file content for the v1 import fixture.\nlate-one line 10: synthetic file content for the v1 import fixture.\nlate-one line 11: synthetic file content for the v1 import fixture.\nlate-one line 12: synthetic file content for the v1 import fixture.\nlate-one line 13: synthetic file content for the v1 import fixture.\nlate-one line 14: synthetic file content for the v1 import fixture.\nlate-one line 15: synthetic file content for the v1 import fixture.\nlate-one line 16: synthetic file content for the v1 import fixture.\nlate-one line 17: synthetic file content for the v1 import fixture.\nlate-one line 18: synthetic file content for the v1 import fixture.\nlate-one line 19: synthetic file content for the v1 import fixture.\nlate-one line 20: synthetic file content for the v1 import fixture.\nlate-one line 21: synthetic file content for the v1 import fixture.\nlate-one line 22: synthetic file content for the v1 import fixture.\nlate-one line 23: synthetic file content for the v1 import fixture.\nlate-one line 24: synthetic file content for the v1 import fixture."
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 1792537623000,
+              "completed": 1792537623500
+            }
+          }
+        ],
+        "finish": "tool-calls",
+        "cost": 0,
+        "tokens": {
+          "input": 9000,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 6,
+      "message": {
+        "id": "msg_v1fx_s08_0008",
+        "time": {
+          "created": 1792537680000,
+          "completed": 1792537710000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "gpt-5.5",
+          "providerID": "openai",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "Late findings recorded."
+          }
+        ],
+        "finish": "stop",
+        "cost": 0,
+        "tokens": {
+          "input": 9500,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 7,
+      "message": {
+        "id": "msg_v1fx_s08_0009",
+        "time": {
+          "created": 1792537740000
+        },
+        "text": "Fold the post-compaction work.",
+        "type": "user"
+      }
+    },
+    {
+      "seq": 8,
+      "message": {
+        "id": "msg_v1fx_s08_0010",
+        "time": {
+          "created": 1792537800000,
+          "completed": 1792537830000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "gpt-5.5",
+          "providerID": "openai",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "tool",
+            "id": "toolu_001002s08v1fx",
+            "name": "compress",
+            "state": {
+              "status": "completed",
+              "input": {
+                "topic": "Post-compaction work",
+                "content": {
+                  "startId": "msg0001",
+                  "endId": "msg0004",
+                  "summary": "From the summary: base types; then late-one read and its findings recorded."
+                }
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Queued compress for message range msg0001 to msg0004: 3 message(s) (1 tool call(s)) planned for summary replacement.\nPlanned reduction: ~506.\nQueue: 1 operation, ~506 planned."
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 1792537802000,
+              "completed": 1792537802500
+            }
+          }
+        ],
+        "finish": "tool-calls",
+        "cost": 0,
+        "tokens": {
+          "input": 10000,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 9,
+      "message": {
+        "id": "msg_v1fx_s08_0011",
+        "time": {
+          "created": 1792537860000,
+          "completed": 1792537890000
+        },
+        "type": "assistant",
+        "agent": "build",
+        "model": {
+          "id": "gpt-5.5",
+          "providerID": "openai",
+          "variant": "default"
+        },
+        "content": [
+          {
+            "type": "tool",
+            "id": "toolu_001102s08v1fx",
+            "name": "execute-management",
+            "state": {
+              "status": "completed",
+              "input": {},
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Executed: 1 op, ~539 → ~32."
+                }
+              ],
+              "metadata": {}
+            },
+            "time": {
+              "created": 1792537862000,
+              "completed": 1792537862500
+            }
+          }
+        ],
+        "finish": "tool-calls",
+        "cost": 0,
+        "tokens": {
+          "input": 9000,
+          "output": 400,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 10,
+      "message": {
+        "id": "msg_v1fx_s08_0011_1",
+        "time": {
+          "created": 1792537860000
+        },
+        "type": "system",
+        "text": "The available tools have changed.\n\nThe `read` tool now takes `path` instead of `filePath`."
+      }
+    }
+  ],
+  "importer": {
+    "session": {
+      "agent": "build",
+      "model": {
+        "id": "gpt-5.5",
+        "providerID": "openai",
+        "variant": "default"
+      },
+      "cost": 0,
+      "tokens_input": 160000,
+      "tokens_output": 2800,
+      "tokens_reasoning": 0,
+      "tokens_cache_read": 0,
+      "tokens_cache_write": 0,
+      "revert": null,
+      "time_compacting": null
+    },
+    "watermark": 10,
+    "warnings": [],
+    "report": {
+      "version": 1,
+      "source": {
+        "messages": 11,
+        "parts": 28
+      },
+      "output": 11,
+      "counts": {
+        "message-mode-not-projected": 7,
+        "message-path-not-projected": 7,
+        "per-prompt-agent-model-not-projected": 4,
+        "per-step-accounting-not-projected": 7,
+        "text-timing-not-projected": 5,
+        "tool-title-raw-not-projected": 5
+      },
+      "examples": [],
+      "total": 35,
+      "attention": 0,
+      "truncated": false
+    }
+  }
+}

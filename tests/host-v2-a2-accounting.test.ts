@@ -93,7 +93,7 @@ test("A2 R55 inverted timestamps retain stored-position ordinary HOLD growth", a
     t.diagnostic(`R55 approved accuracy improvement, not provider-token measurement: ${JSON.stringify(answers)}`)
 })
 
-const CORE = "9e0d19783d"
+const CORE = "c79a12aab7"
 const CORE_REPO = () => hostRepo()
 const CORE_PATH = "packages/core/src/session/model-request.ts"
 function sourceOutputLimit(source: string): (limit: { context: number; output: number }, input?: { measured: number; estimated: number }, headroom?: number) => number {

@@ -83,7 +83,7 @@ async function command(h: A3Fixture, name: "init-management" | "reset") {
     const result = await (name === "reset" ? handleReset(ctx) : handleInitManagement(ctx))
     assert.equal(result.success, true, result.message)
     const native = h.core.drive.snapshot().rows.find((row) => row.message.id === id)!
-    // fe23ae1491 packages/schema/src/{session-message,shell}.ts: row exit is
+    // b610758420 packages/schema/src/{session-message,shell}.ts: row exit is
     // separate from Output; cursor/size are UTF-8 byte positions, not text chars.
     const size = Buffer.byteLength(result.message)
     Object.assign(native.message, decodeRow({ id, type: "shell", command: `icm-cmd ${name}`, shellID: "sh_123456789abc",

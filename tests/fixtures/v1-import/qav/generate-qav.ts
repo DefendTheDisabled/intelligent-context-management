@@ -1,5 +1,5 @@
 // Author: Partner-Opus 2026-11-09T05:10-06:00
-// Q-AV (CP-106 v0.7, acf-main-v2 7343e08d0e): synthetic v1 sessions holding an assistant turn cut off
+// Q-AV (CP-106 v0.7, acf-main-v2 fa8546046d): synthetic v1 sessions holding an assistant turn cut off
 // mid-stream, written by the canonical v1 pin 92e6c4f4 through FX1's harness (generate-v1.ts), for the
 // final-A6 serve walk's `import-qav` group. Kept out of ../v1 so the window suite (both host pins,
 // which refuse S14 by design) is unchanged.

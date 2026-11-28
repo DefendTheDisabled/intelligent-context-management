@@ -3,7 +3,7 @@
 // (host-pin selection, M3e FX2); the pin probes live in tests/v1-import-host-pins.test.ts.
 // ICM 3.x M3d, FX2: the host-importer instrument, proven on small hand-made v1 sessions
 // (tests/fixtures/v1-import/probe/v1). The committed probe v2 files need no Bun or git to check; the live
-// tests run the REAL v1->v2 importer projection (Core a801b90e10) in an isolated Bun child and skip with a
+// tests run the REAL v1->v2 importer projection (Core 3e191b460c) in an isolated Bun child and skip with a
 // stated reason when the Bun binary, the C0 export or the pinned host repository is absent.
 import assert from "node:assert/strict"
 import {

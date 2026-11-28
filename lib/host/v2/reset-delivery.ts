@@ -51,7 +51,7 @@ export function createIcmV2ResetDelivery(options: {
 
         /** Only the named warm-lifecycle callback's fresh context.view({presented:false,
          * boundary:"latest"}) is admitted: never a presented/model-projected or narrowed view.
-         * Completeness: fe23ae1491 ContextView.keys selects ALL session keys; view's raw branch
+         * Completeness: b610758420 ContextView.keys selects ALL session keys; view's raw branch
          * returns describe(keys), with population computed separately. C0 fake.ts uses state.rows.
          * A genuine reconcile can therefore prove a missed revert's whole-row deletion. Revert
          * uses its typed deleted IDs; a surviving raw row earns one targeted part-level proof.

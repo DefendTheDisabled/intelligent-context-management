@@ -106,7 +106,7 @@ async function load() {
     assert.equal(aborted.name, "MessageAbortedError")
     assert.equal(AbortedError.isInstance(aborted), true)
     assert.equal(AbortedError.isInstance({ name: "APIError", data: {} }), false)
-    const step = source("packages/core/src/session/runner/step.ts", "15c76ff7f0")
+    const step = source("packages/core/src/session/runner/step.ts", "e5aae1555a")
     const interruptions = nodes(
         step,
         (node) => ts.isVariableDeclaration(node) && node.name.getText() === "STEP_INTERRUPTED",

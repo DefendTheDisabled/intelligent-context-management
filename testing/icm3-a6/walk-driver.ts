@@ -16,7 +16,7 @@ type Plan = { text?: string; tool?: string; args?: Record<string, unknown>; prom
 const input = JSON.parse(readFileSync(process.argv[2]!, "utf8")) as Input
 assert.equal(input.root, process.env.A6_ROOT); assert.equal(input.run, process.env.A6_RUN)
 assert.equal(input.container, process.env.A6_CONTAINER_ROOT)
-assert.match(input.coreCommit, /^fe23ae1491[a-f0-9]{30}$/)
+assert.match(input.coreCommit, /^b610758420[a-f0-9]{30}$/)
 assert.equal(input.database, path.join(input.root, "a6-private.db"))
 assert.equal(input.database, process.env.OPENCODE_DB)
 assert.equal(input.server, process.env.A6_CORE_ORIGIN); assert.equal(input.provider, process.env.A6_PROVIDER_ORIGIN)

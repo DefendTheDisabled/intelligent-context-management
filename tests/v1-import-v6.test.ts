@@ -29,7 +29,7 @@ const ROOT = join(import.meta.dirname, "fixtures", "v1-import")
 const registry = await createV1ImportCounterRegistry()
 const fixture = (name: string) => JSON.parse(readFileSync(join(ROOT, "v1", name), "utf8"))
 const projection = (name: string) =>
-    JSON.parse(readFileSync(join(ROOT, "v2-2e71d6f8", name.replace(/\.json$/, ".v2.json")), "utf8"))
+    JSON.parse(readFileSync(join(ROOT, "v2-50425b16", name.replace(/\.json$/, ".v2.json")), "utf8"))
 const rawOf = (v1: any) => buildRawMessageIndex(v1FilterCompacted(v1RawFromRows(v1.rows)))
 const extract = (v1: any, sidecar: string) =>
     extractV1Session({

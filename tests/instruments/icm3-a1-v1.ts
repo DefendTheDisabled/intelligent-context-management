@@ -348,7 +348,7 @@ export async function nativeV1Harness(raw: any[], protectedTools: string[] = [])
 
 /**
  * Host correspondence, not ICM's evidence mapper. v1: 9d75c7495e session/v1 schema
- * and message-v2; v2: 56e72bb8c8 session-message schema. The input is authored content.
+ * and message-v2; v2: ae46ce0103 session-message schema. The input is authored content.
  * Each real v1 part carries its own prt_ identity; the inverse uses this explicit table.
  */
 export function nativeForm(rows: readonly InputRow[], name: string, sessionOverride?: string) {

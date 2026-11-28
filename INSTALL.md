@@ -18,7 +18,7 @@ Upstream OpenCode does not have it. Install acf-opencode
 ([all releases](https://github.com/DefendTheDisabled/acf-opencode/releases)), following its own
 instructions. Three things fix which build to run:
 
-- **A floor.** ICM needs at least acf-opencode commit `07c901eb81`, which v2.2.5-acf.1 contains; earlier
+- **A floor.** ICM needs at least acf-opencode commit `9e2db57f84`, which v2.2.5-acf.1 contains; earlier
   builds lack parts of the context subsystem this ICM version uses. Do not run it on an older build.
 - **A tested pairing.** The
   [release notes](https://github.com/DefendTheDisabled/intelligent-context-management/releases) for the

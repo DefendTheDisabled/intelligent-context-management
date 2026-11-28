@@ -38,9 +38,9 @@ function peerConversion() {
         "packages/core/src/session/snapshot-coverage.ts", "packages/core/src/session/runner/to-llm-message.ts"])
     const hostSource = (path: string) => {
         assert.ok(allowed.has(path))
-        return execFileSync("git", ["show", `fe23ae1491:${path}`], { cwd: hostRepo(), encoding: "utf8" })
+        return execFileSync("git", ["show", `b610758420:${path}`], { cwd: hostRepo(), encoding: "utf8" })
     }
-    const bindings = { assert, createHash, fileURLToPath, AI, Option, Schema, ts, A3_HOST_PIN: "fe23ae1491", hostSource }
+    const bindings = { assert, createHash, fileURLToPath, AI, Option, Schema, ts, A3_HOST_PIN: "b610758420", hostSource }
     const exported: any = {}
     new Function("exports", ...Object.keys(bindings), js)(exported, ...Object.values(bindings))
     assert.equal(typeof exported.loadA3HostConversion, "function")

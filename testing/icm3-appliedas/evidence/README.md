@@ -1,7 +1,7 @@
 # CP-ctx-088 native gates: G6, G1 (with T-1/S1), G4 (with the T-8 floor), G5, and the M1 outage probe
 Author: Associate-Opus (ses_e06e963ecffe95injinxJX8EAL) 2026-11-20T08:26-06:00, for Partner-Opus (ses_e0d0e1e03ffeo6yIYV64g0SqjH)
 
-**Bottom line.** Every gate that can be established without a real provider passes on Core 4b0419e201 with loopback
+**Bottom line.** Every gate that can be established without a real provider passes on Core b029cd6e0e with loopback
 fakes: G6 17/17, G1 173/173, G1/T-1 literal JSON (review S1) 57/57, G4 100/100, the T-8 near-limit floor 20/20,
 G5 179/179 and the M1 probe 4/4. No defect was found in the candidate's C1/C3 code. What stays open is the risk the
 CP names (CP §5.3, §13): whether a real backend accepts history carrying an edited, successful call. That needs real
@@ -16,7 +16,7 @@ verdicts. All data is fixture-only: synthetic files and summaries, loopback fake
 ## Builds
 | What | Identity |
 |---|---|
-| Core | `4b0419e20180f708193f01b77ee6dd73eb69427b`, extracted by `git archive` (excluding `.env*`, `.npmrc`, `auth.json`) to `C:\ai-work\testing\_test-runs\icm3-appliedas\core-4b0419e2`; archive sha256 `8a88b616…0114`, 10,859 entries; frozen-lockfile install, lock hashes unchanged. Read through git objects only: no checkout, branch or reset of `opencode_main`. |
+| Core | `b029cd6e0e9f0db461da2d82279f643dfbde99ad`, extracted by `git archive` (excluding `.env*`, `.npmrc`, `auth.json`) to `C:\ai-work\testing\_test-runs\icm3-appliedas\core-b029cd6e`; archive sha256 `8a88b616…0114`, 10,859 entries; frozen-lockfile install, lock hashes unchanged. Read through git objects only: no checkout, branch or reset of `opencode_main`. |
 | Candidate packet | `packet-4a96cf9a` from `4a96cf9a3714143f9fb01f0cfbb559044214ba5a`, built in a clean clone (`prepare/build-candidate.ps1`); `verify-packet` 9/9; manifest `6fb78930…e554e`; external seal `554de628…bd54b`; server.js `ce20985d…`. |
 | Same code, earlier commit | `packet-be6f34f2` (manifest `c685e748…f370`, seal `37fe2849…6568`): server.js byte-identical to 4a96cf9a's. Built to validate the builder, not used by a gate. |
 | Rollback / control | `packet-41ff6da0` (`41ff6da0c7b50071f42420aefb98c9d77501abb2`), copied read-only from the a6final venue after checking it against its own receipt and seal; manifest `9176b3d4…d0d3`, seal `b744137b…cbff`. The a6final venue was never run against. |
@@ -393,7 +393,7 @@ Q's raw input and its `exact-compress` product. It also ran against final-g4.
 
 Limits:
 - Q's block is b1 in this fixture. S1 covers a non-b1 block with its own comparator.
-- **Check before A6 runs on this Core:** in these Core 4b0419e201 runs `session_part` is empty for the whole DB (tool
+- **Check before A6 runs on this Core:** in these Core b029cd6e0e runs `session_part` is empty for the whole DB (tool
   parts sit in `session_message.data.content`). A6's `inputItem` reads `session_part`, so my adapter built `originalC`
   from the message row. I did not establish how A6's own venue populates `session_part`.
 
