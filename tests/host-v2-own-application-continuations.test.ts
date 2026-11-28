@@ -289,6 +289,27 @@ test(`F6: a late round reprojects on the rejected attempt's own facts when ${arm
     } finally { await h.close() }
 })
 
+// 3.1.0 review finding 6: with no mode set, `auto` chooses by the request's own window. A preRender skipped behind ICM's
+// own application leaves the previous request's window (200,000, below modeAutoThreshold) bound; this request carries
+// 400,000, so it must run optimize, as when its preparation ran. Model gpt-6.1-sol is outside the built-in compact choice.
+for (const arm of ["its preparation ran (CONTROL)", "its preparation was declined behind it"] as const)
+test(`3.1.0 F6b: an unset mode chooses by the request's own window across modeAutoThreshold when ${arm}`, { timeout: 60_000 }, async () => {
+    const h = await createA3Fixture({ carrier: "allow", initialTotal: 18200, captureWaitMs: 40,
+        model: { providerID: "openai", id: "gpt-6.1-sol" } as any,
+        change(config) { delete (config.contextAwareness as { mode?: unknown }).mode } })
+    try {
+        h.contextWindow(200_000)
+        await h.prepare("msg_f6b_a")
+        await h.complete("msg_f6b_a", 19000, [{ type: "text", text: "a" }])
+        assert.equal(h.state().resolvedMode, "cyclic", "PREMISE: below the threshold, auto runs cyclic")
+        h.contextWindow(400_000)
+        const own = arm === "its preparation ran (CONTROL)" ? undefined : ownApplication(h)
+        await h.prepare("msg_f6b_b", 0, { finish: false })
+        assert.equal(h.state().resolvedMode, "optimize", "the request's own 400,000 window chose the mode")
+        own?.app.finish()
+    } finally { await h.close() }
+})
+
 // F8 (re-check): the late reprojection shares the floor's Core budget (100 ms, d0532f32 plugin/src/effect/acf-context.ts
 // HOOK_BUDGETS; an async floor timeout marks the owner failing, acf/context/invoke.ts:53-60). Past
 // ICM_FLOOR_REPROJECTION_MS the floor answers nothing, and the continuation, released later, installs no request for a

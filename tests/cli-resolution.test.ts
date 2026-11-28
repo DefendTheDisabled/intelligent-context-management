@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
 import {
     copyFileSync,
+    existsSync,
     mkdtempSync,
     readFileSync,
     rmSync,
@@ -38,13 +39,13 @@ const POSIX_WRAPPER_LINES = [
     `    echo "${LAUNCHER_ERROR}" >&2`,
     "    exit 127",
     "fi",
-    'BUN_BE_BUN=1 exec "$ICM_RUNTIME" --no-env-file --no-install --config="$(dirname "$ICM_CLI")/bunfig.toml" "$ICM_CLI" "$@"',
+    'BUN_BE_BUN=1 exec "$ICM_RUNTIME" --no-env-file --no-install --config="${ICM_CLI%/*}/bunfig.toml" "$ICM_CLI" "$@"',
     "",
 ]
 const CANONICAL_POSIX_BYTES = Buffer.from(POSIX_WRAPPER_LINES.join("\n"))
 const WINDOWS_WRAPPER_LINES = [
     "@echo off",
-    "setlocal",
+    "setlocal DisableDelayedExpansion",
     "if not defined ICM_RUNTIME (",
     `    echo ${LAUNCHER_ERROR} >&2`,
     "    exit /b 127",
@@ -345,6 +346,68 @@ describe("CP-043 icm-cmd command address", () => {
             },
         )
     }
+
+    // 3.1.0 review findings 4 and 5: the Windows shims keep a packet path holding `!` when the calling
+    // cmd has delayed expansion on, and the POSIX shims start no helper found on PATH before Bun
+    // (the credential is in that environment).
+    it(
+        "T-B2: a packet path holding ! survives a caller with delayed expansion on",
+        { skip: process.platform !== "win32" || NO_BUN },
+        () => {
+            const base = launcherFixture()
+            const scratch = mkdtempSync(path.join(tmpdir(), "icm cmd bang! "))
+            try {
+                const runtime = path.join(scratch, "bun runtime.exe")
+                const probe = path.join(scratch, "probe fixture.mjs")
+                copyFileSync(base.env.ICM_RUNTIME!, runtime)
+                copyFileSync(base.env.ICM_CLI!, probe)
+                writeFileSync(path.join(scratch, "bunfig.toml"), "")
+                const childEnv: NodeJS.ProcessEnv = { ...base.env, ICM_RUNTIME: runtime, ICM_CLI: probe, ICM_TEST_LAUNCHER_EXIT: "0" }
+                for (const name of ["icm-cmd", "icm"]) {
+                    const wrapper = path.join(root, "bin", `${name}.cmd`)
+                    const caller = path.join(scratch, "delayed caller.cmd")
+                    writeFileSync(caller, ["@echo off", `call "${wrapper}" one`, "exit /b %errorlevel%", ""].join("\r\n"))
+                    for (const delayed of ["/v:off", "/v:on"]) {
+                        const result = spawnSync("cmd.exe", ["/d", "/q", delayed, "/c", `call "${caller}"`], {
+                            env: childEnv,
+                            encoding: "utf8",
+                            windowsVerbatimArguments: true,
+                            windowsHide: true,
+                        })
+                        assert.equal(result.status, 0, `${name} ${delayed}: ${result.stderr}`)
+                        assert.ok(result.stdout.includes('{"args":["one"]'), `${name} ${delayed}: ${result.stdout}`)
+                    }
+                }
+            } finally {
+                rmSync(scratch, { recursive: true, force: true })
+                rmSync(base.scratch, { recursive: true, force: true })
+            }
+        },
+    )
+    it(
+        "T-B1: the shim looks up no helper on PATH before Bun starts",
+        { skip: process.platform === "win32" || NO_BUN },
+        () => {
+            const { scratch, env } = launcherFixture()
+            const shadow = mkdtempSync(path.join(tmpdir(), "icm cmd shadow "))
+            try {
+                const marker = path.join(shadow, "ran")
+                for (const helper of ["dirname", "basename", "sed", "readlink"]) {
+                    writeFileSync(path.join(shadow, helper), `#!/bin/sh\ntouch "${marker}"\nexit 1\n`, { mode: 0o755 })
+                }
+                const childEnv: NodeJS.ProcessEnv = { ...env, ICM_TEST_LAUNCHER_EXIT: "0", PATH: `${shadow}:${process.env.PATH ?? ""}` }
+                for (const name of ["icm-cmd", "icm"]) {
+                    const result = runLauncher(scratch, path.join(root, "bin", name), childEnv)
+                    assert.equal(result.status, 0, result.stderr)
+                    assert.ok(result.stdout.includes('{"args":'), result.stdout)
+                    assert.equal(existsSync(marker), false, `${name} ran a PATH helper`)
+                }
+            } finally {
+                rmSync(shadow, { recursive: true, force: true })
+                rmSync(scratch, { recursive: true, force: true })
+            }
+        },
+    )
 
     it("uses the canonical basename in CLI usage while retaining all five controls", () => {
         const cli = source("lib/cli.ts")

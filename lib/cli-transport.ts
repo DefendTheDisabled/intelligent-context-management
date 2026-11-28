@@ -4,33 +4,25 @@
  * (lib/ipc-server.ts) and publishes `http://127.0.0.1:<port>`.
  *
  * Bun's `fetch` follows `HTTP_PROXY`/`http_proxy` from the environment, including a project's `.env`.
- * `proxy: false` is ignored by Bun before 1.4.4, and `NO_PROXY=127.0.0.0/8` is not matched before
+ * `proxy: false` is ignored by Bun before 1.4.3, and `NO_PROXY=127.0.0.0/8` is not matched before
  * it either, while a literal `NO_PROXY=127.0.0.1` set in this process is honoured from 1.3.14 on.
  * So the CLI does all three: it accepts only a plain loopback URL, sets the literal `NO_PROXY`, and
  * passes `proxy: false` with `redirect: "error"`.
  */
 
+/**
+ * The address form the IPC server publishes, matched as written: `http://127.0.0.1:<port>`, with an
+ * optional trailing `/`. Spelling is checked before any parsing, so a form a URL parser would
+ * normalize to the same destination (`127.0.0.1.`, an upper-case scheme, a leading-zero port) is
+ * refused rather than rewritten.
+ */
+const LOOPBACK_IPC_URL = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})\/?$/
+
 /** The command endpoint for an exact `http://127.0.0.1:<port>` IPC URL, or undefined for any other. */
 export function loopbackCommandUrl(ipcUrl: string): string | undefined {
-    let url: URL
-    try {
-        url = new URL(ipcUrl)
-    } catch {
-        return undefined
-    }
-    if (
-        url.protocol !== "http:" ||
-        url.hostname !== "127.0.0.1" ||
-        !/^[1-9][0-9]*$/.test(url.port) ||
-        url.username !== "" ||
-        url.password !== "" ||
-        url.pathname !== "/" ||
-        url.search !== "" ||
-        url.hash !== ""
-    ) {
-        return undefined
-    }
-    return `http://127.0.0.1:${url.port}/command`
+    const match = LOOPBACK_IPC_URL.exec(ipcUrl)
+    if (!match || Number(match[1]) > 65535) return undefined
+    return `http://127.0.0.1:${match[1]}/command`
 }
 
 /**

@@ -6,7 +6,7 @@ ICM changes what agents see and how their context is transformed. When it fails,
 
 ## Scope
 
-- **Host.** ICM 3.x runs only on [acf-opencode](https://github.com/DefendTheDisabled/acf-opencode), from release `v2.2.5-acf.1`. On stock OpenCode, ICM reports itself inactive and manages nothing. That is by design, not a bug. On stock OpenCode, or when ICM is disabled, it still creates its example `icm.jsonc` (when no global settings file exists) and its empty log folder. ICM 2.x, for OpenCode v1, is retired.
+- **Host.** ICM 3.x runs only on [acf-opencode](https://github.com/DefendTheDisabled/acf-opencode), from release `v2.2.5-acf.1`. On stock OpenCode, ICM reports itself inactive and manages nothing. That is by design, not a bug. On stock OpenCode, or when ICM is disabled, it still creates its example `icm.jsonc` (when no global settings file exists) and its log folder, which stays empty on a fresh start with diagnostics off. ICM 2.x, for OpenCode v1, is retired.
 - **Platforms.** Windows 10 is the qualified platform. Linux is not yet qualified for ICM 3.x, and macOS is untested. Reports and fixes for either are welcome; say which platform they concern.
 - **Gemini.** ICM has no qualified tokenizer for first-party Gemini routes, so it estimates their token counts. A tokenizer contribution meeting the standard below is the way to change that.
 - **DCP.** ICM began as a fork of [DCP (Dynamic Context Pruning)](https://github.com/Tarquinen/opencode-dynamic-context-pruning) and is developed independently. DCP's own issues belong in its repository.
@@ -15,7 +15,7 @@ ICM changes what agents see and how their context is transformed. When it fails,
 
 ## Version and logs
 
-- **Version:** from a terminal, run `bun <your installed ICM folder>/cli.js version`. In a session's `!` shell, `!icm-cmd version` also works, but its output joins the conversation the model sees. It prints ICM's version, the commit the packet was built from, and its host pin: the acf-opencode commit whose context API the build was made against, not a reading of the OpenCode you are running.
+- **Version:** from a terminal, run `bun --no-env-file --config=<your installed ICM folder>/bunfig.toml <your installed ICM folder>/cli.js version` (the two flags keep the folder you run it in from adding its own `.env` or `bunfig.toml`, as `icm-cmd` does). In a session's `!` shell, `!icm-cmd version` also works, but its output joins the conversation the model sees. It prints ICM's version, the commit the packet was built from, and its host pin: the acf-opencode commit whose context API the build was made against, not a reading of the OpenCode you are running.
 - **Settings:** ICM reads `icm.jsonc` from up to three places: global, `$OPENCODE_CONFIG_DIR`, and the project's nearest `.opencode` folder. [Where settings live](docs/configuration.md#where-settings-live) gives the order and rules. Restart the OpenCode service so every project picks up a change.
 - **Logs:** under `$XDG_DATA_HOME/opencode/log/icm/` (by default `~/.local/share/opencode/log/icm/`, on every platform, Windows included), beside OpenCode's own log files. They are **off by default**:
   - `"debug": true` writes `daily/<date>/<date>_<sessionID>.log`;

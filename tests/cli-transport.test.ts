@@ -14,9 +14,11 @@ import { bypassProxiesForLoopback, loopbackCommandUrl } from "../lib/cli-transpo
 const ROOT = fileURLToPath(new URL("..", import.meta.url))
 const TOKEN = "cli-transport-synthetic-token"
 
-test("cli transport: only an exact http://127.0.0.1:<port> address is accepted", () => {
+test("cli transport: only an exact http://127.0.0.1:<port> address is accepted, as written", () => {
     assert.equal(loopbackCommandUrl("http://127.0.0.1:4567"), "http://127.0.0.1:4567/command")
     assert.equal(loopbackCommandUrl("http://127.0.0.1:4567/"), "http://127.0.0.1:4567/command")
+    assert.equal(loopbackCommandUrl("http://127.0.0.1:80"), "http://127.0.0.1:80/command")
+    assert.equal(loopbackCommandUrl("http://127.0.0.1:65535"), "http://127.0.0.1:65535/command")
     for (const refused of [
         "https://127.0.0.1:4567",
         "http://localhost:4567",
@@ -24,8 +26,17 @@ test("cli transport: only an exact http://127.0.0.1:<port> address is accepted",
         "http://[::1]:4567",
         "http://example.com:4567",
         "http://127.0.0.1",
-        "http://127.0.0.1:80",
+        // Spellings a URL parser normalizes to the same destination are refused, not rewritten.
+        "http://127.0.0.1.:4567",
+        "HTTP://127.0.0.1:4567",
+        "http://127.0.0.1:04567",
+        "http://127.0.0.1:0",
+        "http://127.0.0.1:65536",
+        "http://127.0.0.1:4567//",
+        " http://127.0.0.1:4567",
+        "http://127.0.0.1:4567\n",
         "http://user:pass@127.0.0.1:4567",
+        "http://@127.0.0.1:4567",
         "http://127.0.0.1:4567/elsewhere",
         "http://127.0.0.1:4567/?q=1",
         "http://127.0.0.1:4567/#h",

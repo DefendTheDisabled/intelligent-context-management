@@ -1,6 +1,6 @@
 import { after, before, describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -124,7 +124,21 @@ describe("the config-dir layer is skipped when it is the global file", () => {
             const nextProject = join(TEST_ROOT, `project-${projects + 1}`, ".opencode")
             mkdirSync(nextProject, { recursive: true })
             writeFileSync(join(nextProject, name), JSON.stringify({ snapshots: "all", sameFileProbeKey: 1 }))
-            const result = load(configDir)
+            const dcpBytes = readFileSync(join(GLOBAL_DIR, name))
+            const warned: string[] = []
+            const originalWarn = console.warn
+            console.warn = (...args: unknown[]) => void warned.push(args.map(String).join(" "))
+            let result: ReturnType<typeof load>
+            try {
+                result = load(configDir)
+            } finally {
+                console.warn = originalWarn
+            }
+            // 2.x warned on the console that it was reading the DCP name; nothing is said now, the
+            // example icm.jsonc is written as for an empty folder, and the DCP file is left as it was.
+            assert.deepEqual(warned, [], `no console warning for the lone ${name}`)
+            assert.ok(existsSync(join(GLOBAL_DIR, "icm.jsonc")), `the example icm.jsonc is written beside the lone ${name}`)
+            assert.deepEqual(readFileSync(join(GLOBAL_DIR, name)), dcpBytes, `the global ${name} keeps its bytes`)
             assert.equal(
                 result.config.snapshotRetention.plainDays,
                 configApi.defaultConfig.snapshotRetention.plainDays,

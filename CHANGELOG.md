@@ -177,11 +177,13 @@ interval or tool changes.
   300,000 tokens by default, and `cyclic` when the window is smaller or not yet known. Before, it always ran
   `cyclic`. This is the choice `"mode": "auto"` makes, and the one our daily use runs. Such a model with a window
   of 300,000 or more now receives the `optimize` system prompt and assessment checkpoints; no ICM text changes.
+  The choice reads each request's own window, also when ICM prepares a request late.
   The built-in `compact` choice, an explicit mode and model or agent rules are unchanged. `mode` stays unset in
   the loaded settings, and the schema still declares no default, so an editor's completion writes none.
 - **`accumulationInterval.optimize` defaults to 200,000.** It was 150,000, which interrupted work more often than
   our use found worthwhile; 200,000 is the interval our daily use runs. A configured interval is unchanged.
-- **The schema describes `positionHints` as it is.** The key has no effect in 3.x: `icm-cmd enumerate` always shows
+- **The schema describes `positionHints` as it is.** 
+
   `pos ~N%`, and promote confirmations show no position. It is still accepted.
 - **The schema's tool `permission` descriptions** now say that ICM does not prompt on its own but OpenCode's
   permission rules still apply to its tools, instead of saying that ICM's tools never request permission.
@@ -198,7 +200,8 @@ interval or tool changes.
   that project, that links placed inside the log folder escape its retention, and that snapshots need a
   filesystem with hard links (without them, `.part` files are left in `context/`). INSTALL's `compaction.buffer`
   example says the buffer applies to every model and is for large windows only, with a small-window
-  calculation. CONTRIBUTING says that on stock OpenCode, or when disabled, ICM still creates its example
+  calculation. 
+
   `icm.jsonc` and an empty log folder.
 
 ### Logs follow OpenCode's data folder (CP-ctx-100)
@@ -222,15 +225,19 @@ interval or tool changes.
 
 - **icm-cmd's request goes only to ICM's own listener.** Its request carries ICM's token, the session ID and
   the command, and Bun's `fetch` sent it through `HTTP_PROXY` when that was set, including by a project's
-  `.env`. The CLI now accepts only an exact `http://127.0.0.1:<port>` address, refusing any other before the
+  `.env`. 
+
   token is attached, sets `NO_PROXY` to `127.0.0.1` for its own process (the form every supported Bun
   honours), and passes `proxy: false` and `redirect: "error"`.
 - **icm-cmd ignores the current folder's `.env` and `bunfig.toml`.** The shims started Bun in the folder the
   agent ran `icm-cmd` in, so a project's `bunfig.toml` preload ran there and its `.env` could set a proxy. They
   now pass `--no-env-file --no-install --config=<packet>/bunfig.toml`, and the packet ships that
-  `bunfig.toml` empty. The packet check (`scripts/v2/verify-packet.ts`) runs the shim from a folder holding a
+  `bunfig.toml` empty. On POSIX the shim finds the packet folder by shell expansion, so no helper program from
+  `PATH` runs before Bun; on Windows it turns off delayed expansion, so a `!` in the packet path survives. The
+  packet check (`scripts/v2/verify-packet.ts`) runs the shim from a folder holding a
   marker `.env` that names a fake proxy and a `bunfig.toml` preload, with `HTTP_PROXY` set too, and requires
-  the request to reach ICM's stub with nothing at the proxy and no preload.
+  the request to reach ICM's stub with nothing at the proxy and no preload, and a probe run through the shim
+  there to see no `.env` value and exactly those three flags.
 
 ### Removed
 

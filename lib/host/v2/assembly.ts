@@ -285,6 +285,8 @@ export async function assembleIcmV2Driver(
                     // (CP-ctx-089); the request-only compact warning goes to the session log.
                     resolveRequestMode(fallback, config, undefined,
                         (message, detail) => logger.forSession(event.sessionID).warn(message, detail),
+                        // No window is known on this failure path (the context event carries none, and no
+                        // preparation bound one): `auto` stays unresolved and renders as `cyclic`, as before.
                         { apiModelId: event.apiModelID, agentName: event.agent })
                     const text = renderIcmSystemPrompt(fallback, config, { instructionRefresh: instructionRefresh !== undefined })
                     if (text !== undefined) event.system.push({ type: "text", text })

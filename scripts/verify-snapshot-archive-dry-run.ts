@@ -3,7 +3,7 @@
 import { spawn } from "node:child_process"
 import { createReadStream, createWriteStream } from "node:fs"
 import { lstat, mkdir, open, readdir, realpath, rm } from "node:fs/promises"
-import { basename, dirname, isAbsolute, join, parse, relative, resolve } from "node:path"
+import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path"
 import { pipeline } from "node:stream/promises"
 import { fileURLToPath } from "node:url"
 import {
@@ -99,20 +99,28 @@ class UsageError extends Error {}
 class SafetyRefusal extends Error {}
 
 function comparablePath(path: string): string {
-    const normalized = resolve(path).replace(/[\\/]+$/, "")
+    // `resolve` already drops trailing separators except a filesystem root's, which stays whole: `C:\`
+    // trimmed to `C:` would mean that drive's working folder.
+    const absolute = resolve(path)
+    const normalized = absolute === parse(absolute).root ? absolute : absolute.replace(/[\\/]+$/, "")
     return process.platform === "win32" ? normalized.toLowerCase() : normalized
 }
+
+// Outside means exactly `..` or a leading `..` segment, split on this platform's own separator. A
+// descendant whose name starts with two dots, such as `..scratch` (or, on POSIX, `..\x`, where `\` is a
+// name character), is inside (CP-ctx-100 C2).
+const OUTSIDE = new RegExp(`^\\.\\.(?:${sep === "\\" ? "\\\\" : "/"}|$)`)
 
 function isSameOrInside(candidate: string, parent: string): boolean {
     const child = comparablePath(candidate)
     const ancestor = comparablePath(parent)
     const pathFromParent = relative(ancestor, child)
-    // Outside means exactly `..` or a leading `..` segment. A descendant whose own name starts
-    // with two dots, such as `..scratch`, is inside (CP-ctx-100 C2).
-    return (
-        pathFromParent === "" ||
-        (!/^\.\.(?:[\\/]|$)/.test(pathFromParent) && !isAbsolute(pathFromParent))
-    )
+    return pathFromParent === "" || (!OUTSIDE.test(pathFromParent) && !isAbsolute(pathFromParent))
+}
+
+/** A path that names one place whatever the working folder or drive: on Windows a drive with a separator, or UNC. */
+function isFullyQualified(path: string): boolean {
+    return process.platform === "win32" ? /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/])/.test(path) : isAbsolute(path)
 }
 
 function isErrno(error: unknown, code: string): boolean {
@@ -182,7 +190,7 @@ async function canonicalSpelling(target: string): Promise<string> {
  */
 async function guardedLiveRootSpellings(extra: readonly string[]): Promise<string[]> {
     for (const root of extra) {
-        if (!isAbsolute(root)) throw new UsageError(`--live-log-root must be an absolute path: ${root}`)
+        if (!isFullyQualified(root)) throw new UsageError(`--live-log-root must be an absolute path: ${root}`)
     }
     let configured: string
     try {
@@ -251,6 +259,11 @@ async function resolveAndGuardRoots(
     }
 
     await assertNoLinkedExistingComponents(outputCandidate)
+    // Before anything is created: the output's real location, through its longest existing ancestor.
+    const outputBeforeCreate = await canonicalSpelling(outputCandidate)
+    if (insideAny(outputBeforeCreate, liveRoots)) {
+        throw new SafetyRefusal(`output root resolves into the live ICM log root: ${outputBeforeCreate}`)
+    }
     let outputExists = true
     try {
         const outputStats = await lstat(outputCandidate)
@@ -929,7 +942,7 @@ function parseCli(argv: readonly string[]): {
         else if (token === "--output-root") outputRoot = takeValue(token)
         else if (token === "--live-log-root") {
             const value = takeValue(token)
-            if (!isAbsolute(value)) {
+            if (!isFullyQualified(value)) {
                 throw new UsageError(`--live-log-root must be an absolute path: ${value}`)
             }
             liveLogRoots.push(value)

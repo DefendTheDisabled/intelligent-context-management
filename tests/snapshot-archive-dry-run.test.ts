@@ -2,7 +2,7 @@ import { after, before, describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, parse } from "node:path"
 import {
     archiveInventoryDiscrepancies,
     copySourceFileStreaming,
@@ -229,6 +229,8 @@ describe("CP-ctx-100 T-7 dry-run live-root guard", () => {
         try {
             await symlink(realLog, join(dataHome, "opencode", "log"), LINK_TYPE)
         } catch (error) {
+            // Only a platform that cannot make the link skips; any other failure is the test's own.
+            if (!["EPERM", "EACCES", "ENOSYS", "ENOTSUP"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error
             t.skip(`cannot create a ${LINK_TYPE} link here: ${(error as Error).message}`)
             return
         }
@@ -351,6 +353,43 @@ describe("CP-ctx-100 T-7 dry-run live-root guard", () => {
             /must be an absolute path/,
         )
         await assert.rejects(readFile(outputRoot), /ENOENT/)
+    })
+
+    // 3.1.0 review finding 2: a filesystem root stays a root when compared, a Windows drive-less rooted path is
+    // not accepted as a guarded root, and on POSIX `\` is a name character, not a separator.
+    it("3.1.0 T-7: a guarded filesystem root refuses everything below it", async () => {
+        const driveRoot = parse(root).root
+        await assert.rejects(
+            runSnapshotArchiveDryRun({
+                corpusRoot: join(root, `${++counter}-t7-root-corpus`),
+                outputRoot: join(root, `${counter}-t7-root-out`),
+                liveLogRoots: [driveRoot],
+                report: () => {},
+            }),
+            /corpus root is the live ICM log root or one of its descendants/,
+        )
+    })
+
+    it("3.1.0 T-7: a Windows path rooted without a drive is not a fully qualified --live-log-root",
+        { skip: process.platform !== "win32" }, async () => {
+            const isolated = join(root, `${++counter}-t7-driveless-isolated`)
+            await seedContext(isolated)
+            const outputRoot = join(root, `${counter}-t7-driveless-out`)
+            assert.equal(await main(["--corpus-root", isolated, "--output-root", outputRoot, "--live-log-root", "\\some\\live\\root"]), 2)
+            await assert.rejects(readFile(outputRoot), /ENOENT/)
+        })
+
+    it("3.1.0 T-7: on POSIX a descendant named ..\\x is inside the live root", { skip: process.platform === "win32" }, async () => {
+        const declaredLive = join(root, `${++counter}-t7-backslash-live`)
+        await assert.rejects(
+            runSnapshotArchiveDryRun({
+                corpusRoot: join(declaredLive, "..\\x"),
+                outputRoot: join(root, `${counter}-t7-backslash-out`),
+                liveLogRoots: [declaredLive],
+                report: () => {},
+            }),
+            /corpus root is the live ICM log root or one of its descendants/,
+        )
     })
 
     it("treats a descendant named ..scratch as inside the live root", async () => {

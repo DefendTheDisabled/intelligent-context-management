@@ -284,11 +284,47 @@ try {
         assert.doesNotMatch(marked.out, /ICM-PACKET-PRELOAD-RAN/)
         assert.equal(request?.sessionId, "packet-session", "the stub received the request directly")
         assert.equal(proxied, 0, "the proxy received nothing")
+        // The shim's startup flags, each observed on its own: the CLI's transport bypasses a proxy by
+        // itself, so the request above does not show --no-env-file. A probe in the copied packet folder
+        // stands in for cli.js, so the shim's --config still names the packet's bunfig.toml, and it
+        // reports the .env marker and its own process.execArgv. The control above loaded that marker.
+        const probe = join(packet, "flag-probe.mjs")
+        await writeFile(
+            probe,
+            'console.log("ICM-FLAG-PROBE " + JSON.stringify({ execArgv: process.execArgv, marker: process.env.ICM_PACKET_DOTENV_MARKER ?? null }))\n',
+        )
+        try {
+            const probed = await collect(
+                spawn(command, args, {
+                    cwd: project,
+                    env: { ...bare, ICM_CLI: probe },
+                    windowsVerbatimArguments: process.platform === "win32",
+                    windowsHide: true,
+                }),
+            )
+            assert.equal(probed.code, 0, probed.err)
+            assert.doesNotMatch(probed.out, /ICM-PACKET-PRELOAD-RAN/)
+            const line = probed.out.split(/\r?\n/).find((text) => text.startsWith("ICM-FLAG-PROBE "))
+            assert.ok(line, `the probe ran through the shim: ${probed.out}`)
+            const seen = JSON.parse(line.slice("ICM-FLAG-PROBE ".length)) as { execArgv: string[]; marker: string | null }
+            assert.equal(seen.marker, null, "--no-env-file: the folder's .env was not loaded")
+            const same = (a: string) => (process.platform === "win32" ? a.toLowerCase() : a)
+            assert.deepEqual(
+                seen.execArgv.map(same),
+                ["--no-env-file", "--no-install", `--config=${join(packet, "bunfig.toml")}`].map(same),
+                "the shim starts Bun with exactly its three flags",
+            )
+        } finally {
+            await rm(probe, { force: true })
+        }
     } finally {
         proxy.stop(true)
     }
     checks.push(
         "from a folder whose .env names a proxy and whose bunfig.toml preloads a marker, with HTTP_PROXY set too, the packet's shim ran the CLI without the preload and its request reached the loopback stub, not the proxy (controls: plain Bun there ran the preload, loaded the .env and reached the proxy)",
+    )
+    checks.push(
+        "a probe run through the packet's shim from that folder saw no .env marker, no preload, and exactly --no-env-file, --no-install and --config=<packet>/bunfig.toml as Bun's flags",
     )
     // A stock host and the packed ACF host, on the packed server.js (C-23). The host's plugin
     // package is read at the C0 pin and packed as the host's pack step does

@@ -19,6 +19,7 @@ import { observeManagementTools } from "./management-capabilities"
 import { rearmStoredNoticeKeys } from "../../state/notice-delivery"
 import { markPersistPending } from "../../state/persistence"
 import { accumulationAnchorFor } from "./state"
+import { knownWindow } from "./accounting-facts"
 import type { LifecycleEvent } from "./owner-contract"
 import type { FloorFacts, FloorReceipt } from "./floor"
 import { CorePreInstallRefusal } from "./records/errors"
@@ -526,6 +527,9 @@ export function createIcmV2RequestDriver(options: {
             {
                 apiModelId: event.apiModelID,
                 agentName: event.agent,
+                // `auto` chooses by this request's own window (its preRender capacity): a preparation skipped
+                // behind ICM's own application has not yet bound it, and the cached one is the previous request's.
+                contextLimit: facts && knownWindow(facts.capacity.context) ? facts.capacity.context : undefined,
                 debug: (message, detail) => logger(event.sessionID).debug(message, detail),
             },
         )

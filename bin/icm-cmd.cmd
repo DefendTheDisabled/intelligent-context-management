@@ -1,5 +1,5 @@
 @echo off
-setlocal
+setlocal DisableDelayedExpansion
 if not defined ICM_RUNTIME (
     echo icm-cmd: run this inside an OpenCode session with the ICM plugin loaded >&2
     exit /b 127

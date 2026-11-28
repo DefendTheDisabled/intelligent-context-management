@@ -441,11 +441,13 @@ test("CP-ctx-100 T-4: diagnostics off from an empty data folder creates only an 
 })
 
 /**
- * CP-ctx-100 T-3: an old `<config>/opencode/logs/icm` is not read, maintained, archived or deleted
- * by the new build. It is seeded with exactly what a sweep acts on (a plain debug log past its plain
- * period, a plain snapshot session past its own, an archive whose originals still sit in staging, a
- * stale sweep record, an old reader copy), so a sweep or logger aimed at it could not leave it as it
+ * CP-ctx-100 T-3: nothing in an old `<config>/opencode/logs/icm` is written, archived, moved or
+ * deleted by the new build. It is seeded with exactly what a sweep acts on (a plain debug log past its
+ * plain period, a plain snapshot session past its own, an archive whose originals still sit in staging,
+ * a stale sweep record, an old reader copy), so a sweep or logger aimed at it could not leave it as it
  * was. The activation runs with diagnostics on, then an on-demand sweep runs on the process's root.
+ * A tree digest cannot see a read: that nothing reads the old root rests on every log consumer
+ * resolving through `currentLogRoot()`, which never names it.
  */
 test("CP-ctx-100 T-3: an old <config>/opencode/logs/icm holding files is left byte-identical by activation and a sweep with diagnostics on", async () => {
     const DAY = 24 * 60 * 60 * 1000

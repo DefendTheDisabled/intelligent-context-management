@@ -535,7 +535,7 @@
                 "positionHints": {
                     "type": "boolean",
                     "default": true,
-                    "description": "No effect in ICM 3.x; accepted so older configs still load. icm-cmd enumerate always shows each row's position (pos ~N%: where the item sits, from the oldest message at 0% to the newest at 100%), and promote confirmations show none. Position locates content and never prohibits early-region management."
+                    "description": "No effect in ICM 3.x; accepted so older configs still load. It does not control whether icm-cmd enumerate shows a row's position (pos ~N%: where the item sits, from the oldest message at 0% to the newest at 100%), which it shows wherever a current position is available; promote confirmations show none. Position locates content and never prohibits early-region management."
                 },
                 "topologyAtCheckpoint": {
                     "type": "boolean",

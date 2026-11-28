@@ -15,7 +15,7 @@ import {
 import { syncBuiltinESMExports } from "node:module"
 import { symlink, unlink } from "node:fs/promises"
 import os, { tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, parse, resolve } from "node:path"
 
 /**
  * CP-ctx-072 Part D - one log root per process (T-D1 to T-D4) - and Part F - ICM's own
@@ -306,6 +306,33 @@ describe("CP-ctx-100 T-1 - the root is <data>/opencode/log/icm and follows XDG_D
                 assert.equal(root.available && root.path, realpathSync.native(expected))
             })
             assert.deepEqual(readdirSync(config), [], "the config home stays untouched")
+        }
+    })
+
+    // 3.1.0 review finding 1: the data folder is joined as the host joins it (`path.join`, global-roots.ts)
+    // before it is made absolute. On Windows a bare drive is that drive's root to `join` but its working
+    // folder to `resolve`; a relative value follows the working folder either way, as the host's does.
+    // Only the pure resolver is called: nothing is created at these paths.
+    it("3.1.0 T-1: the data folder is joined as the host joins it, for a bare drive and a relative value", () => {
+        const original = process.env.XDG_DATA_HOME
+        try {
+            const cases = process.platform === "win32"
+                ? [parse(tmpdir()).root.slice(0, 2), "relative-data-home"]
+                : ["relative-data-home"]
+            for (const value of cases) {
+                process.env.XDG_DATA_HOME = value
+                const host = join(join(value, "opencode"), "log")
+                assert.equal(logPaths.configuredIcmLogFolder(), resolve(join(host, "icm")), `XDG_DATA_HOME=${value}`)
+            }
+            if (process.platform === "win32") {
+                const drive = parse(tmpdir()).root.slice(0, 2)
+                process.env.XDG_DATA_HOME = drive
+                assert.equal(logPaths.configuredIcmLogFolder(), join(`${drive}\\`, "opencode", "log", "icm"),
+                    "a bare drive is that drive's root, never the working folder")
+            }
+        } finally {
+            if (original === undefined) delete process.env.XDG_DATA_HOME
+            else process.env.XDG_DATA_HOME = original
         }
     })
 

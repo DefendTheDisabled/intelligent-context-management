@@ -34,7 +34,9 @@ export function configuredIcmLogFolder(): string {
     const home = homedir()
     const dataHome = process.env.XDG_DATA_HOME || (home ? join(home, ".local", "share") : "")
     if (!dataHome) throw new Error("no data folder: XDG_DATA_HOME is unset and there is no home directory")
-    return resolve(dataHome, "opencode", "log", "icm")
+    // Joined first, as the host joins (`global-roots.ts`), then made absolute: on Windows `resolve("C:", ...)`
+    // would read a bare drive as that drive's working folder, where the host's `join` reads it as its root.
+    return resolve(join(dataHome, "opencode", "log", "icm"))
 }
 
 /**

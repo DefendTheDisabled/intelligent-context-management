@@ -228,10 +228,10 @@ export async function createA3Fixture(options: {
         },
     }))!
     assert.ok(runtime, "real assembly must install; missing assembly cannot pass")
-    let carrier = options.carrier ?? "refuse", inputLimit = 1_000_000, usableCapacity = inputLimit, previous: string | undefined
+    let carrier = options.carrier ?? "refuse", inputLimit = 1_000_000, usableCapacity = inputLimit, contextWindow = 1_000_000, previous: string | undefined
     const baseFacts = (): PreRenderFacts => ({ ...facts(core.drive.snapshot().revision), sessionID: sid, model,
         apiModelID: options.apiModelID ?? model.id, notices: { requestOnly: carrier, source: "user" },
-        capacity: { context: 1_000_000, input: inputLimit, output: inputLimit - usableCapacity,
+        capacity: { context: contextWindow, input: inputLimit, output: inputLimit - usableCapacity,
             auto: options.capacityAuto ?? false, buffer: 0, ceiling: usableCapacity } })
     await core.drive.enroll(baseFacts())
     if (!options.snapshot) {
@@ -324,7 +324,7 @@ export async function createA3Fixture(options: {
         () => core.domain.bodies(sid, undefined, { presented: false }))
     return { core, context, faults, hookFailures, runtime, services, config, calls, selectionViews, commits, logs, writes, inbox, host, sid, state, entry, activation, primeIndex,
         append, promote, reading, prepare, invocation, toolContext,
-        carrier: (value: Carrier) => { carrier = value }, window: (value: number, input = value) => { inputLimit = input; usableCapacity = value },
+        carrier: (value: Carrier) => { carrier = value }, window: (value: number, input = value) => { inputLimit = input; usableCapacity = value }, contextWindow: (value: number) => { contextWindow = value },
         /** Diagnostic metadata only. Public Core facts are sampled independently of
          * the live accounting cache, so a cold-seed omission cannot hide in the latter. */
         async accountingWitness() {
