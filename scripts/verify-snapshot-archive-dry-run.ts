@@ -99,11 +99,11 @@ class UsageError extends Error {}
 class SafetyRefusal extends Error {}
 
 function comparablePath(path: string): string {
-    // `resolve` already drops trailing separators except a filesystem root's, which stays whole: `C:\`
-    // trimmed to `C:` would mean that drive's working folder.
+    // `resolve` drops trailing separators, this platform's own only, and keeps a filesystem root whole
+    // (`C:\` trimmed to `C:` would mean that drive's working folder). Nothing more is trimmed: on POSIX
+    // a trailing `\` is part of a name.
     const absolute = resolve(path)
-    const normalized = absolute === parse(absolute).root ? absolute : absolute.replace(/[\\/]+$/, "")
-    return process.platform === "win32" ? normalized.toLowerCase() : normalized
+    return process.platform === "win32" ? absolute.toLowerCase() : absolute
 }
 
 // Outside means exactly `..` or a leading `..` segment, split on this platform's own separator. A
@@ -118,9 +118,15 @@ function isSameOrInside(candidate: string, parent: string): boolean {
     return pathFromParent === "" || (!OUTSIDE.test(pathFromParent) && !isAbsolute(pathFromParent))
 }
 
-/** A path that names one place whatever the working folder or drive: on Windows a drive with a separator, or UNC. */
+/**
+ * A path that names one place whatever the working folder or drive: on Windows a drive with a
+ * separator, or a UNC path with both its server and its share (`\\server` alone resolves onto the
+ * caller's drive).
+ */
 function isFullyQualified(path: string): boolean {
-    return process.platform === "win32" ? /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/])/.test(path) : isAbsolute(path)
+    return process.platform === "win32"
+        ? /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/]+[^\\/]+)/.test(path)
+        : isAbsolute(path)
 }
 
 function isErrno(error: unknown, code: string): boolean {
@@ -137,7 +143,7 @@ async function assertNoLinkedExistingComponents(target: string): Promise<void> {
     const root = parse(absolute).root
     const components = absolute
         .slice(root.length)
-        .split(/[\\/]+/)
+        .split(sep)
         .filter(Boolean)
     let current = root
 

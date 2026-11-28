@@ -529,7 +529,8 @@ export function createIcmV2RequestDriver(options: {
                 agentName: event.agent,
                 // `auto` chooses by this request's own window (its preRender capacity): a preparation skipped
                 // behind ICM's own application has not yet bound it, and the cached one is the previous request's.
-                contextLimit: facts && knownWindow(facts.capacity.context) ? facts.capacity.context : undefined,
+                // An unknown window, or no preRender facts at all, is 0 (unknown), never the cached window.
+                contextLimit: facts && knownWindow(facts.capacity.context) ? facts.capacity.context : 0,
                 debug: (message, detail) => logger(event.sessionID).debug(message, detail),
             },
         )

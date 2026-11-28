@@ -392,6 +392,35 @@ describe("CP-ctx-100 T-7 dry-run live-root guard", () => {
         )
     })
 
+    // Re-review: a trailing `\` is a name character on POSIX, so `..\` is a child, not the parent.
+    it("3.1.0 T-7: on POSIX a descendant named ..\\ (trailing backslash) is inside the live root", { skip: process.platform === "win32" }, async () => {
+        const declaredLive = join(root, `${++counter}-t7-trailing-live`)
+        await assert.rejects(
+            runSnapshotArchiveDryRun({
+                corpusRoot: join(declaredLive, "..\\"),
+                outputRoot: join(root, `${counter}-t7-trailing-out`),
+                liveLogRoots: [declaredLive],
+                report: () => {},
+            }),
+            /corpus root is the live ICM log root or one of its descendants/,
+        )
+    })
+
+    // Re-review: `\\server` without a share resolves onto the caller's drive; it is not fully qualified.
+    it("3.1.0 T-7: a Windows UNC path without its share is not a fully qualified live root, in the CLI or the API",
+        { skip: process.platform !== "win32" }, async () => {
+            const isolated = join(root, `${++counter}-t7-unc-isolated`)
+            await seedContext(isolated)
+            const outputRoot = join(root, `${counter}-t7-unc-out`)
+            assert.equal(await main(["--corpus-root", isolated, "--output-root", outputRoot, "--live-log-root", "\\\\server"]), 2)
+            await assert.rejects(readFile(outputRoot), /ENOENT/)
+            await assert.rejects(
+                runSnapshotArchiveDryRun({ corpusRoot: isolated, outputRoot, liveLogRoots: ["\\\\server"], report: () => {} }),
+                /--live-log-root must be an absolute path/,
+            )
+            await assert.rejects(readFile(outputRoot), /ENOENT/)
+        })
+
     it("treats a descendant named ..scratch as inside the live root", async () => {
         const declaredLive = join(root, `${++counter}-t7-dots-live`)
         await assert.rejects(

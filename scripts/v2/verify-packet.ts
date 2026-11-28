@@ -43,7 +43,9 @@ try {
         OPENCODE_TOOL_CALL_ID: "packet-call",
     }
     const dropped = new Set(
-        [...Object.keys(own), "ICM_MESSAGE_ID", "ICM_SHELL_SOURCE", "OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG", "ICM_IPC_URL", "ICM_IPC_TOKEN"].map(fold),
+        // BUN_OPTIONS would add flags to the probe's execArgv, and an inherited marker would read as a loaded .env.
+        [...Object.keys(own), "ICM_MESSAGE_ID", "ICM_SHELL_SOURCE", "OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG", "ICM_IPC_URL", "ICM_IPC_TOKEN",
+            "BUN_OPTIONS", "ICM_PACKET_DOTENV_MARKER"].map(fold),
     )
     const env: Record<string, string> = {
         ...Object.fromEntries(

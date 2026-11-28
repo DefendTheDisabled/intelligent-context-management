@@ -310,6 +310,26 @@ test(`3.1.0 F6b: an unset mode chooses by the request's own window across modeAu
     } finally { await h.close() }
 })
 
+// Re-review of finding 6: a request whose own window is unknown (capacity 0) leaves `auto` unresolved, which renders as
+// cyclic. It must not borrow the previous request's 400,000, which a declined preparation leaves bound.
+for (const arm of ["its preparation ran (CONTROL)", "its preparation was declined behind it"] as const)
+test(`3.1.0 F6c: an unset mode with the request's window unknown stays unresolved, not the previous window's choice, when ${arm}`, { timeout: 60_000 }, async () => {
+    const h = await createA3Fixture({ carrier: "allow", initialTotal: 18200, captureWaitMs: 40,
+        model: { providerID: "openai", id: "gpt-6.1-sol" } as any,
+        change(config) { delete (config.contextAwareness as { mode?: unknown }).mode } })
+    try {
+        h.contextWindow(400_000)
+        await h.prepare("msg_f6c_a")
+        await h.complete("msg_f6c_a", 19000, [{ type: "text", text: "a" }])
+        assert.equal(h.state().resolvedMode, "optimize", "PREMISE: a known 400,000 window runs optimize")
+        h.contextWindow(0)
+        const own = arm === "its preparation ran (CONTROL)" ? undefined : ownApplication(h)
+        await h.prepare("msg_f6c_b", 0, { finish: false })
+        assert.equal(h.state().resolvedMode, "auto", "an unknown window leaves auto unresolved (rendered as cyclic)")
+        own?.app.finish()
+    } finally { await h.close() }
+})
+
 // F8 (re-check): the late reprojection shares the floor's Core budget (100 ms, d0532f32 plugin/src/effect/acf-context.ts
 // HOOK_BUDGETS; an async floor timeout marks the owner failing, acf/context/invoke.ts:53-60). Past
 // ICM_FLOOR_REPROJECTION_MS the floor answers nothing, and the continuation, released later, installs no request for a

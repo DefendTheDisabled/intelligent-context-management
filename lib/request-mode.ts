@@ -17,9 +17,11 @@ export interface RequestModeSelection {
     /** The request's own agent (its context event's `agent`). Mode only: the pinned numeric policy stays. */
     readonly agentName?: string
     /**
-     * The request's own context window, when known (its preRender capacity). `auto` chooses by it;
-     * `state.modelContextLimit` is bound by the accounting preparation, which a request can skip
-     * until after its mode is chosen, leaving the previous request's window there.
+     * The request's own context window (its preRender capacity), 0 when that window is unknown. `auto`
+     * chooses by it, and an unknown window leaves `auto` unresolved. Omitted only by a caller with no
+     * request of its own, which then uses `state.modelContextLimit`. That field is bound by the
+     * accounting preparation, which a request can skip until after its mode is chosen, leaving the
+     * previous request's window there.
      */
     readonly contextLimit?: number
     /** Debug witness of the mode actually selected, written on first selection and on change. */
@@ -78,7 +80,7 @@ export function resolveRequestMode(
             })
         }
     }
-    const window = selection?.contextLimit ?? state.modelContextLimit
+    const window = selection?.contextLimit !== undefined ? selection.contextLimit : state.modelContextLimit
     if (mode === "auto" && window) {
         mode = window >= config.contextAwareness.modeAutoThreshold ? "optimize" : "cyclic"
     }
