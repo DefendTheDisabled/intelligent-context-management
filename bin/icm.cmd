@@ -9,5 +9,6 @@ if not defined ICM_CLI (
     exit /b 127
 )
 set "BUN_BE_BUN=1"
-"%ICM_RUNTIME%" "%ICM_CLI%" %*
+for %%I in ("%ICM_CLI%") do set "ICM_PACKET_DIR=%%~dpI"
+"%ICM_RUNTIME%" --no-env-file --no-install "--config=%ICM_PACKET_DIR%bunfig.toml" "%ICM_CLI%" %*
 exit /b %errorlevel%

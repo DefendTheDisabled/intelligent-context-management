@@ -80,6 +80,10 @@ for (const name of [
     await mkdir(dirname(target), { recursive: true })
     await writeFile(target, lf(await readFile(join(root, name), "utf8")))
 }
+// Intentionally empty. The shims start Bun with --no-env-file --no-install and
+// --config=<packet>/bunfig.toml (bin/icm-cmd, bin/icm-cmd.cmd), so the folder an agent runs icm-cmd
+// in supplies neither a .env nor a bunfig.toml (preloads, install settings) to ICM's CLI.
+await writeFile(join(packet, "bunfig.toml"), "")
 // The external-manifest verifier travels with the packet; builtins only.
 await writeFile(join(packet, "external-manifest.ts"), lf(await readFile(join(root, "scripts/v2/external-manifest.ts"), "utf8")))
 await chmod(join(packet, "bin/icm-cmd"), 0o755)

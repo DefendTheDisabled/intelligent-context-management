@@ -226,6 +226,70 @@ try {
     ])
     assert.ok(versionLines[2]?.startsWith(`Host pin ${manifest.hostPin}: `), versionLines.join("\n"))
     checks.push("the copied packet's icm-cmd version reports the version, source commit and host pin of its own MANIFEST.json")
+    // The folder an agent runs icm-cmd in supplies no .env or bunfig.toml to the CLI, and an environment
+    // proxy never receives its credentialed request. Marker files only, created here; no real .env is read.
+    assert.equal(await readFile(join(packet, "bunfig.toml"), "utf8"), "", "the packet ships an empty bunfig.toml")
+    const project = join(scratch, "project with markers")
+    await mkdir(project)
+    let proxied = 0
+    const proxy = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch: () => {
+            proxied++
+            return new Response("proxied", { status: 502 })
+        },
+    })
+    try {
+        const proxyUrl = `http://127.0.0.1:${proxy.port}`
+        // No inherited proxy settings: a NO_PROXY from the calling shell would make the control vacuous.
+        const bare = Object.fromEntries(Object.entries(env).filter(([name]) => !/^(https?_proxy|all_proxy|no_proxy)$/i.test(name)))
+        await writeFile(join(project, ".env"), `HTTP_PROXY=${proxyUrl}\nhttp_proxy=${proxyUrl}\nICM_PACKET_DOTENV_MARKER=1\n`)
+        await writeFile(join(project, "preload-marker.mjs"), 'console.log("ICM-PACKET-PRELOAD-RAN")\n')
+        await writeFile(join(project, "bunfig.toml"), 'preload = ["./preload-marker.mjs"]\n')
+        const collect = (child: ReturnType<typeof spawn>) =>
+            new Promise<{ code: number | null; out: string; err: string }>((yes, no) => {
+                let out = "",
+                    err = ""
+                child.stdout!.on("data", (data) => (out += data))
+                child.stderr!.on("data", (data) => (err += data))
+                child.on("error", no)
+                child.on("close", (code) => yes({ code, out, err }))
+            })
+        // CONTROL: Bun run plainly in that folder runs the preload, loads the .env and sends a plain
+        // request to the fake proxy, so the zeros below are the shim's flags and the CLI's transport.
+        const control = await collect(
+            spawn(
+                process.execPath,
+                ["-e", `fetch(${JSON.stringify(`http://127.0.0.1:${server!.port}/command`)}).catch(() => {}); console.log("marker=" + (process.env.ICM_PACKET_DOTENV_MARKER ?? ""))`],
+                { cwd: project, env: bare, windowsHide: true },
+            ),
+        )
+        assert.equal(control.code, 0, control.err)
+        assert.match(control.out, /ICM-PACKET-PRELOAD-RAN/)
+        assert.match(control.out, /marker=1/)
+        assert.equal(proxied, 1, "control: the fake proxy receives a plain request")
+        proxied = 0
+        request = undefined
+        const marked = await collect(
+            spawn(command, args, {
+                cwd: project,
+                env: { ...bare, HTTP_PROXY: proxyUrl, http_proxy: proxyUrl },
+                windowsVerbatimArguments: process.platform === "win32",
+                windowsHide: true,
+            }),
+        )
+        assert.equal(marked.code, 0, marked.err)
+        assert.match(marked.out, /packet-only-cli/)
+        assert.doesNotMatch(marked.out, /ICM-PACKET-PRELOAD-RAN/)
+        assert.equal(request?.sessionId, "packet-session", "the stub received the request directly")
+        assert.equal(proxied, 0, "the proxy received nothing")
+    } finally {
+        proxy.stop(true)
+    }
+    checks.push(
+        "from a folder whose .env names a proxy and whose bunfig.toml preloads a marker, with HTTP_PROXY set too, the packet's shim ran the CLI without the preload and its request reached the loopback stub, not the proxy (controls: plain Bun there ran the preload, loaded the .env and reached the proxy)",
+    )
     // A stock host and the packed ACF host, on the packed server.js (C-23). The host's plugin
     // package is read at the C0 pin and packed as the host's pack step does
     // (packages/script/src/pack.ts): TypeScript exports point at dist JavaScript, and null or

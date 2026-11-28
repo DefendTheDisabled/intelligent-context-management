@@ -38,7 +38,7 @@ const POSIX_WRAPPER_LINES = [
     `    echo "${LAUNCHER_ERROR}" >&2`,
     "    exit 127",
     "fi",
-    'BUN_BE_BUN=1 exec "$ICM_RUNTIME" "$ICM_CLI" "$@"',
+    'BUN_BE_BUN=1 exec "$ICM_RUNTIME" --no-env-file --no-install --config="$(dirname "$ICM_CLI")/bunfig.toml" "$ICM_CLI" "$@"',
     "",
 ]
 const CANONICAL_POSIX_BYTES = Buffer.from(POSIX_WRAPPER_LINES.join("\n"))
@@ -54,31 +54,48 @@ const WINDOWS_WRAPPER_LINES = [
     "    exit /b 127",
     ")",
     'set "BUN_BE_BUN=1"',
-    '"%ICM_RUNTIME%" "%ICM_CLI%" %*',
+    'for %%I in ("%ICM_CLI%") do set "ICM_PACKET_DIR=%%~dpI"',
+    '"%ICM_RUNTIME%" --no-env-file --no-install "--config=%ICM_PACKET_DIR%bunfig.toml" "%ICM_CLI%" %*',
     "exit /b %errorlevel%",
     "",
 ]
 const LAUNCHER_ARGS = ["alpha beta", "omega", "", "dollar$value", "amp&value"]
+
+/** The shims pass Bun's own flags (--no-env-file, --no-install, --config), so the fake runtime is a
+ *  real Bun: ICM_HOST_BUN, else one on PATH. Without one these launcher tests skip. */
+function findBun(): string | undefined {
+    if (process.env.ICM_HOST_BUN) return process.env.ICM_HOST_BUN
+    const found = spawnSync(process.platform === "win32" ? "where" : "which", ["bun"], {
+        encoding: "utf8",
+        windowsHide: true,
+    })
+    const first = found.status === 0 ? found.stdout.split(/\r?\n/)[0]?.trim() : ""
+    return first ? first : undefined
+}
+const LAUNCHER_BUN = findBun()
+const NO_BUN = LAUNCHER_BUN ? false : "no Bun: set ICM_HOST_BUN"
 
 function launcherFixture() {
     const scratch = mkdtempSync(path.join(tmpdir(), "icm cmd test "))
     const probe = path.join(scratch, "probe fixture.mjs")
     const runtime = path.join(
         scratch,
-        process.platform === "win32" ? "node runtime.exe" : "node runtime",
+        process.platform === "win32" ? "bun runtime.exe" : "bun runtime",
     )
-    if (process.platform === "win32") copyFileSync(process.execPath, runtime)
-    else symlinkSync(process.execPath, runtime)
+    if (process.platform === "win32") copyFileSync(LAUNCHER_BUN!, runtime)
+    else symlinkSync(LAUNCHER_BUN!, runtime)
+    // The packet ships an empty bunfig.toml beside cli.js; the shims name it with --config.
+    writeFileSync(path.join(scratch, "bunfig.toml"), "")
     writeFileSync(
         probe,
-        "console.log(JSON.stringify({ args: process.argv.slice(2), bunMode: process.env.BUN_BE_BUN }))\n" +
+        "console.log(JSON.stringify({ args: process.argv.slice(2), bunMode: process.env.BUN_BE_BUN, marker: process.env.ICM_TEST_DOTENV_MARKER ?? null }))\n" +
             "process.exit(Number(process.env.ICM_TEST_LAUNCHER_EXIT))\n",
     )
     return { scratch, env: { ...process.env, ICM_RUNTIME: runtime, ICM_CLI: probe } }
 }
 
 /** Inspect the environment before/after in the same calling shell, not in Node's parent. */
-function runLauncher(scratch: string, wrapper: string, env: NodeJS.ProcessEnv) {
+function runLauncher(scratch: string, wrapper: string, env: NodeJS.ProcessEnv, cwd?: string) {
     if (process.platform === "win32") {
         const caller = path.join(scratch, "calling cmd fixture.cmd")
         writeFileSync(
@@ -97,6 +114,7 @@ function runLauncher(scratch: string, wrapper: string, env: NodeJS.ProcessEnv) {
             env,
             encoding: "utf8",
             windowsVerbatimArguments: true,
+            ...(cwd ? { cwd } : {}),
         })
     }
     return spawnSync(
@@ -114,7 +132,7 @@ function runLauncher(scratch: string, wrapper: string, env: NodeJS.ProcessEnv) {
             wrapper,
             ...LAUNCHER_ARGS,
         ],
-        { env, encoding: "utf8" },
+        { env, encoding: "utf8", ...(cwd ? { cwd } : {}) },
     )
 }
 
@@ -220,7 +238,7 @@ describe("CP-043 icm-cmd command address", () => {
     for (const windows of [false, true]) {
         it(
             `T-B${windows ? "2" : "1"}: forwards argv and exit 0/3; Bun mode stays in the child`,
-            { skip: windows !== (process.platform === "win32") },
+            { skip: windows !== (process.platform === "win32") || NO_BUN },
             () => {
                 const { scratch, env } = launcherFixture()
                 try {
@@ -241,7 +259,7 @@ describe("CP-043 icm-cmd command address", () => {
                                         .split(/\r?\n/)
                                         .find((line) => line.startsWith("{")) ?? "null",
                                 )
-                                assert.deepEqual(report, { args: LAUNCHER_ARGS, bunMode: "1" })
+                                assert.deepEqual(report, { args: LAUNCHER_ARGS, bunMode: "1", marker: null })
                                 assert.ok(
                                     result.stdout.includes(`ICM_TEST_BEFORE=[${initial ?? ""}]`),
                                     result.stdout,
@@ -260,7 +278,7 @@ describe("CP-043 icm-cmd command address", () => {
         )
         it(
             `T-B${windows ? "2" : "1"}: each missing launcher variable reports stderr and exit 127`,
-            { skip: windows !== (process.platform === "win32") },
+            { skip: windows !== (process.platform === "win32") || NO_BUN },
             () => {
                 const { scratch, env } = launcherFixture()
                 try {
@@ -283,6 +301,45 @@ describe("CP-043 icm-cmd command address", () => {
                         }
                     }
                 } finally {
+                    rmSync(scratch, { recursive: true, force: true })
+                }
+            },
+        )
+        it(
+            `T-B${windows ? "2" : "1"}: the folder icm-cmd runs in supplies no .env and no bunfig.toml preload`,
+            { skip: windows !== (process.platform === "win32") || NO_BUN },
+            () => {
+                const { scratch, env } = launcherFixture()
+                // A project folder with marker files this test creates; no real .env is read.
+                const project = mkdtempSync(path.join(tmpdir(), "icm cmd project "))
+                try {
+                    writeFileSync(path.join(project, ".env"), "ICM_TEST_DOTENV_MARKER=from-dotenv\n")
+                    writeFileSync(path.join(project, "preload marker.mjs"), 'console.log("ICM-TEST-PRELOAD-RAN")\n')
+                    writeFileSync(path.join(project, "bunfig.toml"), 'preload = ["./preload marker.mjs"]\n')
+                    const childEnv: NodeJS.ProcessEnv = { ...env, ICM_TEST_LAUNCHER_EXIT: "0" }
+                    delete childEnv.ICM_TEST_DOTENV_MARKER
+                    // CONTROL: Bun run plainly in that folder loads both markers.
+                    const control = spawnSync(LAUNCHER_BUN!, [env.ICM_CLI!], {
+                        cwd: project,
+                        env: childEnv,
+                        encoding: "utf8",
+                        windowsHide: true,
+                    })
+                    assert.equal(control.status, 0, control.stderr)
+                    assert.ok(control.stdout.includes("ICM-TEST-PRELOAD-RAN"), "control: the preload runs")
+                    assert.ok(control.stdout.includes('"marker":"from-dotenv"'), "control: the .env loads")
+                    for (const name of ["icm-cmd", "icm"]) {
+                        const wrapper = path.join(root, "bin", `${name}${windows ? ".cmd" : ""}`)
+                        const result = runLauncher(scratch, wrapper, childEnv, project)
+                        assert.equal(result.status, 0, result.stderr)
+                        assert.ok(!result.stdout.includes("ICM-TEST-PRELOAD-RAN"), result.stdout)
+                        const report = JSON.parse(
+                            result.stdout.split(/\r?\n/).find((line) => line.startsWith("{")) ?? "null",
+                        )
+                        assert.deepEqual(report, { args: LAUNCHER_ARGS, bunMode: "1", marker: null })
+                    }
+                } finally {
+                    rmSync(project, { recursive: true, force: true })
                     rmSync(scratch, { recursive: true, force: true })
                 }
             },
