@@ -106,7 +106,6 @@ output together.
 
 These are estimates at API list prices, not billed amounts.
 
-
 ## Results
 
 | Component | Estimated $ | Share | Tokens (millions) |
