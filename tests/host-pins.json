@@ -54,7 +54,7 @@
     ],
     "public": [
         {
-            "commit": "c9bb925cd748e24d325eb41a5bb70917aebfdea7",
+            "commit": "a39968a9be6e83e04bccabae5a8bdfb528e812e3",
             "sites": [
                 "c0-pin.json",
                 "tests/fixtures/icm3-a1.json"

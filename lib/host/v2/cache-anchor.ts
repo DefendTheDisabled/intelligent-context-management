@@ -17,13 +17,12 @@
  * (context-management:1987), so neither do its anchors (CP-ctx-099 D9).
  */
 import type { Message } from "@opencode/ai/effect"
-import type { SessionMessage } from "@opencode/schema/session-message"
 import type { StagedOperation } from "../../state/types"
 import { isBlockPrune, isRegionExtractDistill, isRegionPrune, regionTargetsOf } from "../../state/staged-queue"
 import { buildRawMessageIndex } from "../../messages/active-representation"
 import { admittedCompressBlocks } from "./applied-call-display"
 import type { PolicyBasis } from "./policy-view"
-import type { Reading } from "./owner-contract"
+import type { Projection, Reading } from "./owner-contract"
 import type { OwnApplicationTransition } from "./cold-selection"
 
 /** Core's feature name for `Projection.cacheAnchor` (CP-ctx-099 §2.1). */
@@ -31,10 +30,8 @@ export const CACHE_ANCHOR_FEATURE = "cache-anchor"
 /** A pending anchor dispatched this many times without a reading prepared after its application is dropped (D15). */
 export const PENDING_DISPATCH_CAP = 3
 
-export type AnchorRow = SessionMessage.ID | `ctx_${string}`
-/** The `project` answer with CP-ctx-099 §2.1's field. Kept here, not in `owner-contract.ts`, until Core's C0 pin carries
- * the field: the local contract mirrors the pinned Core key for key (`host-v2-m1c.test.ts`), and moves at the re-pin. */
-export type AnchoredProjection = import("./owner-contract").Projection & { readonly cacheAnchor?: { readonly row: AnchorRow } }
+/** The row a `Projection.cacheAnchor` names (`owner-contract.ts`, mirrored from C0 a39968a9be). */
+export type AnchorRow = NonNullable<Projection["cacheAnchor"]>["row"]
 type AnchorSources = ReadonlyMap<Message, { readonly row: AnchorRow; readonly item?: number }>
 /** A declared row and its stored seq, so two anchors compare without a request. */
 export interface Anchor { readonly row: AnchorRow; readonly seq: number }

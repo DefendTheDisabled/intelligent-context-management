@@ -4,20 +4,21 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { createA3Fixture, tool } from "./host-v2-a3-phaseb-fixture"
-import { CACHE_ANCHOR_FEATURE } from "../lib/host/v2/cache-anchor"
 
 const SUMMARY = "The prior reading's findings are carried forward."
 
-async function run(features?: readonly string[]) {
-    const h = await createA3Fixture(features ? { apiFeatures: features } : {})
+/** `older`: the C0 fake as a host that does not advertise "cache-anchor" (FakeOptions `cacheAnchor: false`). */
+async function run(older = false) {
+    const h = await createA3Fixture(older ? { cacheAnchor: false } : {})
     try {
         h.window(12000)
-        const answers: Array<{ id: string; anchor: string | null; answer: string }> = []
+        const answers: Array<{ id: string; anchor: string | null; governed: string | null; answer: string }> = []
         let lastRows: string[] = []
         const step = async (id: string) => {
             const s = await h.prepare(id)
             const { cacheAnchor, ...rest } = s.projection as any
-            answers.push({ id, anchor: cacheAnchor?.row ?? null, answer: JSON.stringify(rest) })
+            // Core's readback (C0 a39968a9be): the anchor of the project answer that governed this attempt.
+            answers.push({ id, anchor: cacheAnchor?.row ?? null, governed: (s.prepared as any)?.cacheAnchor?.row ?? null, answer: JSON.stringify(rest) })
             lastRows = [...new Set(s.request.messages.flatMap((message) => { const row = s.sources.get(message)?.row; return row ? [row] : [] }))]
             return s
         }
@@ -36,7 +37,7 @@ async function run(features?: readonly string[]) {
 }
 
 test("CP-ctx-099: staged and first post-application requests carry the last row before the compress range", async () => {
-    const on = await run([CACHE_ANCHOR_FEATURE])
+    const on = await run()
     const anchor = on.operation.anchorMessageId as string
     const index = on.rowsBefore.indexOf(anchor)
     assert.ok(index > 0, `PREMISE: the range's anchor row ${anchor} is in the request after its first row`)
@@ -48,6 +49,8 @@ test("CP-ctx-099: staged and first post-application requests carry the last row 
         ["msg_after", expected],
         ["msg_next", null],
     ])
+    assert.deepEqual(on.answers.map(({ governed }) => governed), on.answers.map(({ anchor }) => anchor),
+        "Core's readback shows each answer's anchor governing its attempt")
     const messages = on.logs.map((entry) => entry.message)
     assert.ok(messages.includes("ICM cache anchor dispatched"), "the staged anchor went out on a prepared request")
     assert.ok(messages.includes("ICM cache anchor armed"), JSON.stringify(on.logs.filter((entry) => entry.message.startsWith("ICM cache anchor"))))
@@ -57,7 +60,7 @@ test("CP-ctx-099: staged and first post-application requests carry the last row 
 // Review r3 S02: a real compress `replace` supersedes the earlier block's carrier and its linked omission; the compiled
 // records' footprint places them, so the second application arms like the first.
 test("CP-ctx-099 S02: an execute that replaces an earlier block arms the anchor before that block", async () => {
-    const h = await createA3Fixture({ apiFeatures: [CACHE_ANCHOR_FEATURE] })
+    const h = await createA3Fixture()
     try {
         h.window(12000)
         const anchorOf = (step: any) => (step.projection as any).cacheAnchor?.row ?? null
@@ -84,7 +87,7 @@ test("CP-ctx-099 S02: an execute that replaces an earlier block arms the anchor 
 // request's accounting refresh. The refresh sets recordRevision to the head, but the record watermark stays at the last
 // record change, so the pending anchor still serves the request it exists for.
 test("CP-ctx-099 r3 M04: an unobserved state-only commit after execute keeps the pending anchor for the next request", async () => {
-    const h = await createA3Fixture({ apiFeatures: [CACHE_ANCHOR_FEATURE] })
+    const h = await createA3Fixture()
     try {
         h.window(12000)
         const anchorOf = (step: any) => (step.projection as any).cacheAnchor?.row ?? null
@@ -106,7 +109,7 @@ test("CP-ctx-099 r3 M04: an unobserved state-only commit after execute keeps the
 // watermark cannot see the deletion, so the lifecycle reset is what keeps the stale anchor from going out.
 test("CP-ctx-099 r4 M01: reverting an applied execute discards its pending anchor, though the anchor row survives", async () => {
     const run = async (revert: boolean) => {
-        const h = await createA3Fixture({ apiFeatures: [CACHE_ANCHOR_FEATURE] })
+        const h = await createA3Fixture()
         try {
             h.window(12000)
             const anchorOf = (step: any) => (step.projection as any).cacheAnchor?.row ?? null
@@ -143,7 +146,7 @@ const WRITE = { filePath: "a.ts", content: BIG }
 const tokens = (input: number, output: number) => ({ input, output, reasoning: 0, cache: { read: 0, write: 0 } })
 
 test("CP-ctx-099: a floor tier-zero application of the staged queue arms the anchor its earlier request dispatched", async () => {
-    const h = await createA3Fixture({ carrier: "refuse", mode: "compact", model: GPT, apiFeatures: [CACHE_ANCHOR_FEATURE] })
+    const h = await createA3Fixture({ carrier: "refuse", mode: "compact", model: GPT })
     try {
         const at = () => (h.core.drive.snapshot().clock + 1) * 100
         const anchorOf = (step: any) => (step.projection as any).cacheAnchor?.row ?? null
@@ -175,9 +178,9 @@ test("CP-ctx-099: a floor tier-zero application of the staged queue arms the anc
 })
 
 test("CP-ctx-099: without Core's feature no answer carries the field, and every other answer field is unchanged", async () => {
-    const off = await run()
-    const on = await run([CACHE_ANCHOR_FEATURE])
-    assert.ok(off.answers.every((answer) => answer.anchor === null))
+    const off = await run(true)
+    const on = await run()
+    assert.ok(off.answers.every((answer) => answer.anchor === null && answer.governed === null))
     assert.deepEqual(on.answers.map((answer) => answer.answer), off.answers.map((answer) => answer.answer))
     assert.ok(!off.logs.some((entry) => entry.message.startsWith("ICM cache anchor")), "no work without the feature")
 })

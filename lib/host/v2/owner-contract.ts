@@ -235,11 +235,16 @@ export type LifecycleEvent =
 /** A project answer. `outputBudget: "separate"` (C0 dc53, CP-ocp-097 §17.42 Q-AX) claims the route bills output
  * separately from input, so Core fits the primary request's output without subtracting input. ICM states it only
  * where `separateOutputBudget` holds (first-party Gemini 3 and 2.5 on `google`, not Antigravity); every other ICM
- * request keeps the shared-window fit. Mirrored for the contract key checks. */
+ * request keeps the shared-window fit. `cacheAnchor` (C0 a39968a9be, CP-ocp-126; CP-ctx-099 §2.1) states that this
+ * request's messages through the last one sourced to `row`, and its first user message, stay unchanged in the requests
+ * that follow, and asks Core to keep a cache breakpoint there on this request. Core may decline; a declined anchor
+ * leaves today's layout byte-identical. ICM declares it only when `api.features` lists "cache-anchor", never in
+ * `requires`. Mirrored for the contract key checks. */
 export interface Projection {
     readonly figure: number
     readonly overTrigger: boolean
     readonly outputBudget?: "separate"
+    readonly cacheAnchor?: { readonly row: SessionMessage.ID | `ctx_${string}` }
 }
 /** Core awaits a hook or takes its plain value; ICM's own hooks are async and every ICM caller awaits them. */
 export interface OwnerHooks {

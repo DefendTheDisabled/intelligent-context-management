@@ -24,7 +24,7 @@ import { mapRows, type StoredRow } from "./evidence"
 import { loadContextRuntime } from "./capability"
 import { enrollmentReading, loadIcmV2State, pendingIcmV2Normalizations } from "./loaded-state"
 import type { IcmV2OwnerSession } from "./owner"
-import type { ContextDomain, OwnerHooks, PreRenderFacts, View } from "./owner-contract"
+import type { ContextDomain, OwnerHooks, PreRenderFacts, Projection, View } from "./owner-contract"
 import type { IcmV2Boundary } from "./session-state"
 import { detachedAttempt, IcmV2LiveWriteViolation, readPolicyView, selectPolicyBoundary } from "./policy-view"
 import { reconcileIcmV2Phases, refreshIcmV2CriticalOnOverflowFigure } from "./phases"
@@ -53,7 +53,7 @@ import { testFreezeActive } from "../../state/test-freeze"
 class RestoreConsumerMiss extends Error { constructor() { super("ICM lifecycle restore read an unloaded body; re-running on the full read") } }
 import { storedWithholdingRegion, type WithholdingPublicationFence } from "./withholding"
 import { applyPolicyHistory, enrollColdPolicy, restoreSavedCurrency } from "./lifecycle"
-import { CACHE_ANCHOR_FEATURE, createCacheAnchors, type AnchoredProjection } from "./cache-anchor"
+import { CACHE_ANCHOR_FEATURE, createCacheAnchors } from "./cache-anchor"
 import { handoverBoundaryOf, readHandoverBoundary, scopeToHandover, scopeHandoverBodies } from "./handover"
 
 export { IcmV2RestoreSelectionRefusal } from "./cold-selection"
@@ -669,7 +669,7 @@ export function createIcmV2DriverServices(options: {
             if (slot !== ticket.slot || slot.policy !== ticket.policy) return result
             const row = cacheAnchors.project(slot, input, slot.policy!.stagedOps, slot.queueBasis, logger.forSession(input.sessionID),
                 anchorWatermark(slot), ticket.claim)
-            return row ? { ...result, cacheAnchor: { row } } satisfies AnchoredProjection : result
+            return row ? { ...result, cacheAnchor: { row } } satisfies Projection : result
         } catch { return result }
     }
     const accounting = { ...kernel, select, applied, preRender, prepared, project, floor: floor.floor }

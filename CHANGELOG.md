@@ -29,6 +29,8 @@ This is daily trial build 3.2.0-trial.1; it is not published.
 - **No change to what the model sees.**
 - **Routes.** Anthropic routes only: the ChatGPT-sign-in GPT route refuses explicit cache markers.
 - **Without the host feature** every `project` answer is unchanged.
+- **Host pin.** The C0 contract is re-pinned to acf-opencode `a39968a9be` (CP-ocp-126: `Projection.cacheAnchor` and
+  the feature `cache-anchor`), the child of CP-ocp-124's `8034b73dfe`. The local contract now mirrors the field.
 
 ## [3.1.0] — 2026-11-28
 
