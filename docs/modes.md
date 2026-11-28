@@ -140,8 +140,8 @@ notice delivery. A session that continues under a new mode receives that mode's 
 next request, a change to earlier context that can invalidate reusable reasoning on a route that
 checks its prefix.
 
-As of November 2026 we use `compact` for our prefix-checked Claude routes and plan to move our daily
-GPT-6.2 routes to it at a later restart. If Anthropic or OpenAI removes or fixes this behavior, we will
+As of November 2026 we use `compact` for our prefix-checked Claude routes and our daily GPT-6.2
+routes. If Anthropic or OpenAI removes or fixes this behavior, we will
 revisit the built-in choice for those models, with the aim of moving them back to `optimize`.
 
 ## Thresholds and phases
