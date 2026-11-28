@@ -39,8 +39,9 @@ toward the request's input.
 Antigravity OAuth is not accessible in OpenCode, and I don't have the budget to burn API-priced tokens
 building support for a model I can't afford to use in my normal workflows. Google hasn't published a
 Gemini 4 tokenizer, so ICM can only estimate Gemini 4 token counts.
-If you need Gemini supported, you'll need to build a tokenizer up to ACF and ICM standards and submit
-it as a PR.
+If you need Gemini supported, it takes a contribution up to ACF and ICM standards: for Gemini 3.x, ICM
+already ships the matching tokenizer table, so what's needed is route evidence and a registration (see
+[CONTRIBUTING's Gemini note](../CONTRIBUTING.md)); Gemini 4 first needs a tokenizer.
 
 On the Antigravity Gemini 3.8 route, the transport does not charge carriage returns in tool output
 as ICM counts them: on a measured tool output with eight Windows (CRLF) line endings, ICM counted 18
