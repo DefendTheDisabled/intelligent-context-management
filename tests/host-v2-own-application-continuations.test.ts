@@ -310,10 +310,10 @@ test(`3.1.0 F6b: an unset mode chooses by the request's own window across modeAu
     } finally { await h.close() }
 })
 
-// Re-review of finding 6: a request whose own window is unknown (capacity 0) leaves `auto` unresolved, which renders as
-// cyclic. It must not borrow the previous request's 400,000, which a declined preparation leaves bound.
+// Re-review of finding 6: a request whose own window is unknown (capacity 0) runs cyclic. It must not borrow the
+// previous request's 400,000, which a declined preparation leaves bound.
 for (const arm of ["its preparation ran (CONTROL)", "its preparation was declined behind it"] as const)
-test(`3.1.0 F6c: an unset mode with the request's window unknown stays unresolved, not the previous window's choice, when ${arm}`, { timeout: 60_000 }, async () => {
+test(`3.1.0 F6c: an unset mode with the request's window unknown runs cyclic, not the previous window's choice, when ${arm}`, { timeout: 60_000 }, async () => {
     const h = await createA3Fixture({ carrier: "allow", initialTotal: 18200, captureWaitMs: 40,
         model: { providerID: "openai", id: "gpt-6.1-sol" } as any,
         change(config) { delete (config.contextAwareness as { mode?: unknown }).mode } })
@@ -325,14 +325,16 @@ test(`3.1.0 F6c: an unset mode with the request's window unknown stays unresolve
         h.contextWindow(0)
         const own = arm === "its preparation ran (CONTROL)" ? undefined : ownApplication(h)
         await h.prepare("msg_f6c_b", 0, { finish: false })
-        assert.equal(h.state().resolvedMode, "auto", "an unknown window leaves auto unresolved (rendered as cyclic)")
+        assert.equal(h.state().resolvedMode, "cyclic", "an unknown window selects cyclic, not the earlier 400,000's optimize")
         own?.app.finish()
     } finally { await h.close() }
 })
 
-// Third review of finding 6: a warm request with no preRender of its own (Core can skip the owner's preparation, as while
-// a handover is deferred) must not take its window from the session's latest facts, which belong to the earlier
-// 400,000 request. Its own window is unknown to ICM, so `auto` stays unresolved; with its preparation it runs cyclic.
+// Third and fourth reviews of finding 6: a warm request with no preRender of its own (Core can skip the owner's
+// preparation, as while a handover is deferred) must not take its window from the session's latest facts, which belong
+// to the earlier 400,000 request. Its own window is unknown to ICM, so it runs cyclic, prompt and phase policy alike:
+// with an optimize checkpoint due, none fires and the accumulation counter is kept. With its preparation it runs cyclic
+// by its own 200,000 window.
 for (const arm of ["its preparation ran (CONTROL)", "it had no preparation of its own"] as const)
 test(`3.1.0 F6d: an unset mode does not take an earlier request's window for a request without its own preparation, when ${arm}`, { timeout: 60_000 }, async () => {
     const h = await createA3Fixture({ carrier: "allow", initialTotal: 18200, captureWaitMs: 40,
@@ -343,11 +345,19 @@ test(`3.1.0 F6d: an unset mode does not take an earlier request's window for a r
         await h.prepare("msg_f6d_a")
         await h.complete("msg_f6d_a", 19000, [{ type: "text", text: "a" }])
         assert.equal(h.state().resolvedMode, "optimize", "PREMISE: a known 400,000 window runs optimize")
+        assert.notEqual(h.state().assessmentCheckpointActive, true, "PREMISE: no checkpoint open yet")
+        // An optimize checkpoint is due: the counter stands past optimize's interval.
+        const due = 10 * 200_000
+        h.state().accumulationCounter = due
         h.contextWindow(200_000)
         const prepared = arm === "its preparation ran (CONTROL)"
-        await h.prepare("msg_f6d_b", 0, prepared ? { finish: false } : { skipPreRender: true })
-        assert.equal(h.state().resolvedMode, prepared ? "cyclic" : "auto",
-            prepared ? "its own 200,000 window chose cyclic" : "no window of its own: auto unresolved, not the earlier 400,000's optimize")
+        const step = await h.prepare("msg_f6d_b", 0, prepared ? { finish: false } : { skipPreRender: true })
+        assert.equal(h.state().resolvedMode, "cyclic",
+            prepared ? "its own 200,000 window chose cyclic" : "no window of its own: cyclic, not the earlier 400,000's optimize")
+        assert.notEqual(h.state().assessmentCheckpointActive, true, "no optimize checkpoint fires")
+        assert.ok(h.state().accumulationCounter >= due, `the accumulation counter is kept (${h.state().accumulationCounter})`)
+        const system = step.event.system.map((part: { text?: string }) => part.text ?? "").join("\n")
+        assert.doesNotMatch(system, /ASSESSMENT CHECKPOINT/, "no checkpoint text in the request")
     } finally { await h.close() }
 })
 

@@ -18,7 +18,7 @@ export interface RequestModeSelection {
     readonly agentName?: string
     /**
      * The request's own context window (its preRender capacity), 0 when that window is unknown. `auto`
-     * chooses by it, and an unknown window leaves `auto` unresolved. Omitted only by a caller with no
+     * chooses by it, and an unknown window selects `cyclic`. Omitted only by a caller with no
      * request of its own, which then uses `state.modelContextLimit`. That field is bound by the
      * accounting preparation, which a request can skip until after its mode is chosen, leaving the
      * previous request's window there.
@@ -80,9 +80,14 @@ export function resolveRequestMode(
             })
         }
     }
-    const window = selection?.contextLimit !== undefined ? selection.contextLimit : state.modelContextLimit
-    if (mode === "auto" && window) {
-        mode = window >= config.contextAwareness.modeAutoThreshold ? "optimize" : "cyclic"
+    const requestWindow = selection?.contextLimit
+    const window = requestWindow !== undefined ? requestWindow : state.modelContextLimit
+    if (mode === "auto") {
+        if (window) mode = window >= config.contextAwareness.modeAutoThreshold ? "optimize" : "cyclic"
+        // A request whose own window is unknown runs cyclic, its prompt and its phase policy alike. Left
+        // unresolved, `auto` would be resolved again by the phase policy (sync.ts) from the window an
+        // earlier request bound.
+        else if (requestWindow !== undefined) mode = "cyclic"
     }
     state.resolvedMode = mode
     if (
