@@ -2,6 +2,7 @@ import { fileURLToPath } from "node:url"
 import { ICM_CLI_COMMANDS } from "./commands/types.js"
 import { formatVersion, readVersionInfo } from "./commands/version.js"
 import { cliIdentity } from "./host/cli-env.js"
+import { LOOPBACK_FETCH_OPTIONS, bypassProxiesForLoopback, loopbackCommandUrl } from "./cli-transport.js"
 
 const USAGE = `Usage: icm-cmd <command> [args]
 
@@ -33,10 +34,6 @@ function requireEnv(name: string): string {
     return value
 }
 
-function buildCommandUrl(ipcUrl: string): string {
-    return `${ipcUrl.replace(/\/$/, "")}/command`
-}
-
 async function readIpcResponse(response: Response): Promise<IpcResponse> {
     try {
         const parsed = (await response.json()) as Partial<IpcResponse>
@@ -65,7 +62,9 @@ async function main(): Promise<void> {
         fail(USAGE)
     }
 
-    const ipcUrl = requireEnv("ICM_IPC_URL")
+    // Only ICM's own listener receives the token: refuse any other address before attaching it.
+    const commandUrl =
+        loopbackCommandUrl(requireEnv("ICM_IPC_URL")) ?? fail("ICM CLI unavailable in this session.")
     const ipcToken = requireEnv("ICM_IPC_TOKEN")
     const identity = cliIdentity(process.env)
     const sessionId = identity.sessionID || fail("ICM CLI unavailable in this session.")
@@ -85,8 +84,10 @@ async function main(): Promise<void> {
     const controller = new AbortController()
     const timeout = setTimeout(() => controller.abort(), 5_000)
 
+    bypassProxiesForLoopback()
     try {
-        const response = await fetch(buildCommandUrl(ipcUrl), {
+        const response = await fetch(commandUrl, {
+            ...LOOPBACK_FETCH_OPTIONS,
             method: "POST",
             headers: {
                 Authorization: `Bearer ${ipcToken}`,
