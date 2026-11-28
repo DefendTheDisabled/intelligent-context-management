@@ -39,8 +39,10 @@ numeric settings it was enrolled with until it is next enrolled, for example aft
 
 ## Diagnostics are off by default
 
-ICM captures no diagnostics unless you turn them on. Two independent settings control capture; both
-are off by default, and either can be turned on alone:
+ICM captures no diagnostics unless they are turned on: in the global settings, or for one project in
+that project's own `.opencode/icm.jsonc`. A project you open can therefore turn capture on for itself,
+as its `.opencode` folder can also add OpenCode plugins. Two independent settings control capture;
+both are off by default, and either can be turned on alone:
 
 - **`"debug": true`** writes a structured debug log per session in `daily/` (context figures, phase
   changes and management events, one line each), plus ICM's base daily log there.
@@ -91,6 +93,10 @@ records and, if maintenance fails, a line in `daily/<UTC date>.log`. `icm-cmd lo
 sweep whenever you run it, whatever the settings: it installs the reader and sweeps unless another
 sweep holds the lock.
 
+To move ICM's logs to another drive, move or link the whole log folder, not a folder inside it. Do not
+place links inside it: ICM's writers follow a link there, but its maintenance sweep refuses links, so
+retention would silently stop for whatever the link holds.
+
 ## Log retention and `icm-cmd log-sweep`
 
 Whenever ICM maintains the log folder, which can happen with both settings off (see *Diagnostics are
@@ -134,6 +140,11 @@ scheme, host and path, limits); HTTP settings and provider options keep only the
 field is written as `{"icm":"omitted"}`. A snapshot is an observation, not a replayable request.
 `"snapshots": "all"` serializes every request on the server's main thread after ICM's hook returns;
 for sustained high-rate work with many concurrent agents, use `"management"`.
+
+Snapshots need a filesystem with hard links, as NTFS and the usual Linux and macOS filesystems have:
+each is written as a `.part` file and then linked to its final name. On one without them, such as
+FAT32, exFAT or some network shares, no snapshot is published and each attempt leaves its `.part` file
+in `context/`, which the sweep does not remove.
 
 **The archive reader.** ICM installs a dependency-free reader beside the archives:
 `bun run <log root>/archive-reader/read-archive.mjs` with `search`, `sessions`, `list`, `cat`,

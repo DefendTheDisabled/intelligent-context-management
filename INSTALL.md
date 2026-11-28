@@ -144,11 +144,13 @@ OpenCode configuration still matter:
 
 ```jsonc
 {
-    "compaction": { "buffer": 20000 }
+    "compaction": { "buffer": 20000 }   // large windows only: it applies to every model
 }
 ```
 
-- **Set `compaction.buffer`** (optional; recommended for large windows). ICM's percentage thresholds
+- **Set `compaction.buffer`** (optional; for large windows only). It applies to every model in this
+  OpenCode configuration, so leave it unset if any model you use has an input window under about
+  100,000 tokens. ICM's percentage thresholds
   (the management-phase threshold and its notice thresholds) are percentages of the usable capacity
   OpenCode reports for the model in use; overflow protection instead starts from the model's input
   window, before the buffer is subtracted, so the buffer does not change it. OpenCode starts from the
@@ -157,7 +159,8 @@ OpenCode configuration still matter:
   window minus the buffer. Otherwise (no buffer, or a buffer at least as large as the window), it is
   the window minus the larger of 15% of the window and 16,000 tokens, or minus 15% for windows under
   32,000 tokens. On a 1,000,000-token input window, a buffer of 20,000 gives 980,000 usable tokens,
-  against 850,000 without one. The default reserve is native compaction's headroom; under ICM, whose
+  against 850,000 without one. On a 24,000-token input window, the same buffer leaves only 4,000
+  usable tokens, against 20,400 without one. The default reserve is native compaction's headroom; under ICM, whose
   management-phase threshold already sits below usable capacity, it holds back room on a large window
   that the work could use. A smaller buffer moves those thresholds closer to the input window; it does not
   raise the model's input limit, and in sessions ICM does not manage it also moves the point at which

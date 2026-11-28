@@ -193,6 +193,26 @@ interval or tool changes.
   Claude engines' source, generators and much of their evidence are held by ICM's maintainers and not published,
   that the `sourcePath` and `evidenceRef` fields name those maintainer-held references, and what a public builder
   can verify.
+- **Docs.** `docs/configuration.md` says that a project's own `.opencode/icm.jsonc` can turn diagnostics on for
+  that project, that links placed inside the log folder escape its retention, and that snapshots need a
+  filesystem with hard links (without them, `.part` files are left in `context/`). INSTALL's `compaction.buffer`
+  example says the buffer applies to every model and is for large windows only, with a small-window
+  calculation. CONTRIBUTING says that on stock OpenCode, or when disabled, ICM still creates its example
+  `icm.jsonc` and an empty log folder.
+
+### icm-cmd's request and startup
+
+- **icm-cmd's request goes only to ICM's own listener.** Its request carries ICM's token, the session ID and
+  the command, and Bun's `fetch` sent it through `HTTP_PROXY` when that was set, including by a project's
+  `.env`. The CLI now accepts only an exact `http://127.0.0.1:<port>` address, refusing any other before the
+  token is attached, sets `NO_PROXY` to `127.0.0.1` for its own process (the form every supported Bun
+  honours), and passes `proxy: false` and `redirect: "error"`.
+- **icm-cmd ignores the current folder's `.env` and `bunfig.toml`.** The shims started Bun in the folder the
+  agent ran `icm-cmd` in, so a project's `bunfig.toml` preload ran there and its `.env` could set a proxy. They
+  now pass `--no-env-file --no-install --config=<packet>/bunfig.toml`, and the packet ships that
+  `bunfig.toml` empty. The packet check (`scripts/v2/verify-packet.ts`) runs the shim from a folder holding a
+  marker `.env` that names a fake proxy and a `bunfig.toml` preload, with `HTTP_PROXY` set too, and requires
+  the request to reach ICM's stub with nothing at the proxy and no preload.
 
 ### Removed
 
