@@ -256,7 +256,8 @@ trigger it. ICM edits that rewrite a tool result or insert a summary can trigger
 ([Choosing a mode](modes.md#modes)).
 
 Notices are separate from the notes ICM keeps for the user in chat (receipts, which are configurable
-reports it can post after `execute-management` applies a staged queue, `/icm` output and warnings):
+reports it can post when the agent stages an edit and after `execute-management` applies a staged
+queue, `/icm` output and warnings):
 the model does not see those notes.
 
 ## Protection
