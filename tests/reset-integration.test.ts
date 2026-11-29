@@ -1,4 +1,4 @@
-import { describe, it, before } from "node:test"
+import { describe, it, before, type TestContext } from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync, readdirSync, statSync } from "node:fs"
 import path from "node:path"
@@ -1305,8 +1305,13 @@ describe("CP-036 Appendix H — the SPEC reproduces the shipped reset prompt", (
 
     const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
-    /** The SPEC sits beside the ICM repo; for a linked worktree the root is behind a `.git` FILE. */
-    const specPath = (): string | null => {
+    /**
+     * The SPEC sits beside the ICM repo, in the project tree's `Artifacts_Agents` folder; for a
+     * linked worktree the root is behind a `.git` FILE. A checkout without the project tree (a
+     * public clone) has no such folder, and these pins then skip with a reason. Where the folder
+     * exists, a missing SPEC still fails: that is a moved or renamed SPEC, not an absent tree.
+     */
+    const specPath = (): { outer: boolean; p: string | null } => {
         let main = REPO
         try {
             const dotGit = path.join(REPO, ".git")
@@ -1317,11 +1322,18 @@ describe("CP-036 Appendix H — the SPEC reproduces the shipped reset prompt", (
         } catch {
             /* not a git checkout — the reachability assertion below reports it */
         }
-        const p = path.resolve(main, "..", "Artifacts_Agents", "SPEC-icm-v2-mode-optimize.md")
+        const dir = path.resolve(main, "..", "Artifacts_Agents")
+        let outer = false
         try {
-            return statSync(p).isFile() ? p : null
+            outer = statSync(dir).isDirectory()
         } catch {
-            return null
+            outer = false
+        }
+        const p = path.join(dir, "SPEC-icm-v2-mode-optimize.md")
+        try {
+            return { outer, p: statSync(p).isFile() ? p : null }
+        } catch {
+            return { outer, p: null }
         }
     }
 
@@ -1342,8 +1354,12 @@ describe("CP-036 Appendix H — the SPEC reproduces the shipped reset prompt", (
     }
 
     /** Both sides re-read FROM DISK every call — never compared against an in-memory ancestor. */
-    const located = () => {
-        const p = specPath()
+    const located = (t: TestContext) => {
+        const { outer, p } = specPath()
+        if (!outer) {
+            t.skip("outer project tree not reachable from this checkout")
+            return null
+        }
         assert.ok(p, "Appendix H's SPEC must be reachable for this guard to mean anything")
         const spec = readFileSync(p as string, "utf8").split(/\r?\n/)
         const body = shipped()
@@ -1352,29 +1368,37 @@ describe("CP-036 Appendix H — the SPEC reproduces the shipped reset prompt", (
         return { spec, body, open }
     }
 
-    it("is content-identical to the reset.md payload after newline normalization", () => {
-        const { spec, body, open } = located()
+    it("is content-identical to the reset.md payload after newline normalization", (t) => {
+        const at = located(t)
+        if (!at) return
+        const { spec, body, open } = at
         assert.deepEqual(spec.slice(open + 1, open + 1 + body.length), body)
     })
 
-    it("closes immediately after the body — no stray line inside the fence", () => {
-        const { spec, body, open } = located()
+    it("closes immediately after the body — no stray line inside the fence", (t) => {
+        const at = located(t)
+        if (!at) return
+        const { spec, body, open } = at
         assert.equal(spec[open + 1 + body.length], "```")
     })
 
-    it("CONTROL: a one-character mutation is detected", () => {
+    it("CONTROL: a one-character mutation is detected", (t) => {
         // Without this, "identical" could hold because the comparison cannot fail.
-        const { spec, body, open } = located()
+        const at = located(t)
+        if (!at) return
+        const { spec, body, open } = at
         assert.notDeepEqual(
             spec.slice(open + 1, open + 1 + body.length),
             body.map((l, i) => (i === 0 ? l + "X" : l)),
         )
     })
 
-    it("CONTROL: an extra blank line inside the fence is detected", () => {
+    it("CONTROL: an extra blank line inside the fence is detected", (t) => {
         // The EXACT artifact a prior resync introduced, pinned by name so the regression has a
         // dedicated witness rather than relying on the fence-position check alone.
-        const { spec, body, open } = located()
+        const at = located(t)
+        if (!at) return
+        const { spec, body, open } = at
         assert.notDeepEqual(spec.slice(open + 1, open + 2 + body.length), [...body, ""])
     })
 })
