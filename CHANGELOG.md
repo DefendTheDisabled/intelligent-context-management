@@ -8,9 +8,11 @@ development session.
 
 ---
 
-## [Unreleased]
+## [3.2.0-trial.1] - trial build, not released
 
-This is daily trial build 3.2.0-trial.1; it is not published.
+Built for our own use: 3.1.0 with the cache anchor (CP-ctx-099), which needs an acf-opencode build carrying
+CP-ocp-126. The system prompt, tool descriptions, schemas and notices are unchanged from 3.1.0; the configuration
+gains one setting, `tools.settings.cacheAnchor`.
 
 ### Cache anchor for the request after an application (CP-ctx-099)
 
@@ -29,6 +31,8 @@ This is daily trial build 3.2.0-trial.1; it is not published.
 - **No change to what the model sees.**
 - **Routes.** Anthropic routes only: the ChatGPT-sign-in GPT route refuses explicit cache markers.
 - **Without the host feature** every `project` answer is unchanged.
+- **The switch.** `tools.settings.cacheAnchor` (default `true`). With `false`, ICM declares no anchor, so every
+  `project` answer is as on a host without the feature. ICM reads it when it activates for a project.
 - **Host pin.** The C0 contract is re-pinned to acf-opencode `a39968a9be` (CP-ocp-126: `Projection.cacheAnchor` and
   the feature `cache-anchor`), the child of CP-ocp-124's `8034b73dfe`. The local contract now mirrors the field.
 
