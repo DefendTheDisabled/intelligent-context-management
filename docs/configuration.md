@@ -260,6 +260,18 @@ reports it can post when the agent stages an edit and after `execute-management`
 queue, `/icm` output and warnings):
 the model does not see those notes.
 
+## Cache anchor
+
+On an acf-opencode host whose context API advertises the `cache-anchor` feature, ICM names in each request's
+preparation, while a management queue is staged and on the first request after it is applied, the last
+conversation row the application will leave unchanged. OpenCode keeps a cache breakpoint on that row on
+Anthropic routes, so the request after the application can read the unchanged history from cache
+([acf-opencode](acf-opencode.md)). It changes no request content and nothing the model sees.
+
+`tools.settings.cacheAnchor` (default `true`) turns it off: with `false`, ICM declares no anchor, and each
+request is prepared as on a host without the feature. ICM reads it when it activates for a project, so a
+change takes effect at the next service restart.
+
 ## Protection
 
 Every protection is a setting. **By default ICM protects only user-authored messages and the stored
@@ -395,7 +407,9 @@ The most-used settings and their defaults; [`icm.schema.json`](../icm.schema.jso
             // Tools whose outputs extract-distill and prune must not touch until promoted
             "protectedTools": [],
             // Show applied compress calls as `{}` with a note naming their block, applied distillations as placeholders
-            "appliedCallPlaceholders": true
+            "appliedCallPlaceholders": true,
+            // Name the row a staged application leaves unchanged, so OpenCode can keep a cache breakpoint there
+            "cacheAnchor": true
         },
         // extract-distill. "allow" registers a tool, "deny" does not; "ask" behaves as "allow".
         "distill": { "permission": "allow", "showDistillation": false },

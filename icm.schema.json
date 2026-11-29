@@ -210,6 +210,11 @@
                             "default": true,
                             "description": "Show a qualifying applied compress call with its arguments as {} and its result as a note naming the block it was applied as, its topic and range, and a qualifying applied extract-distill distillation as a short placeholder. A compress call qualifies once execute-management (or a later deliberate application in the session) has applied it and its serialized arguments plus result get shorter; an extract-distill call qualifies when fully applied and its whole serialized input gets shorter; for both, when the step's overflow token counter works, the shorter form must also count fewer tokens (characters alone decide if counting fails). Stored inputs, results and products are unchanged. Later management of a product keeps the old call's shorter form; a later prune or distillation of a compress call's result shows its full arguments again. Read when ICM activates for a project (an OpenCode 2.x Location). Set false to show full authored inputs and results again once each session's pending retirements land; until a provider reading covers that change, each call is charged only its growth over the form a usable bound reading saw (the smallest form it has had when there is none), not the whole view."
                         },
+                        "cacheAnchor": {
+                            "type": "boolean",
+                            "default": true,
+                            "description": "On an acf-opencode host whose context API advertises the cache-anchor feature (CP-ocp-126), declare in each project answer, while a management queue is staged and on the first request after its application, the last conversation row the application will leave unchanged, so OpenCode can keep a cache breakpoint there on Anthropic routes. It changes no request content and nothing the model sees. Set false to declare no anchor: every project answer is then as on a host without the feature. Read when ICM activates for a project (an OpenCode 2.x Location)."
+                        },
                         "protectedTools": {
                             "type": "array",
                             "items": {

@@ -36,6 +36,9 @@ export interface CompressTool {
 export interface ToolSettings {
     protectedTools: string[]
     appliedCallPlaceholders: boolean
+    /** CP-ctx-099: declare the cache anchor on a host that advertises "cache-anchor". false declares none, so every
+     * `project` answer is as on a host without the feature. Read when ICM activates for a Location. */
+    cacheAnchor: boolean
 }
 
 export interface Tools {
@@ -373,6 +376,7 @@ export const VALID_CONFIG_KEYS = new Set([
     "tools.settings",
     "tools.settings.protectedTools",
     "tools.settings.appliedCallPlaceholders",
+    "tools.settings.cacheAnchor",
     "tools.distill",
     "tools.distill.permission",
     "tools.distill.showDistillation",
@@ -917,6 +921,9 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
                 typeof tools.settings.appliedCallPlaceholders !== "boolean") {
                 errors.push({ key: "tools.settings.appliedCallPlaceholders", expected: "boolean",
                     actual: typeof tools.settings.appliedCallPlaceholders })
+            }
+            if (tools.settings.cacheAnchor !== undefined && typeof tools.settings.cacheAnchor !== "boolean") {
+                errors.push({ key: "tools.settings.cacheAnchor", expected: "boolean", actual: typeof tools.settings.cacheAnchor })
             }
             if (
                 tools.settings.protectedTools !== undefined &&
@@ -1490,6 +1497,7 @@ export const defaultConfig: PluginConfig = {
         settings: {
             protectedTools: [...DEFAULT_PROTECTED_TOOLS],
             appliedCallPlaceholders: true,
+            cacheAnchor: true,
         },
         distill: {
             permission: "allow",
@@ -1961,6 +1969,7 @@ function mergeTools(
     return {
         settings: {
             appliedCallPlaceholders: override.settings?.appliedCallPlaceholders ?? base.settings.appliedCallPlaceholders,
+            cacheAnchor: override.settings?.cacheAnchor ?? base.settings.cacheAnchor,
             protectedTools: mergeToolNameList(
                 base.settings.protectedTools,
                 override.settings?.protectedTools,

@@ -503,7 +503,8 @@ export function createIcmV2DriverServices(options: {
     // CP-ctx-099: the cache anchor ICM declares in `project` while a queue is staged and after an accepted application
     // of it. Observational: it reads the queue, the retained basis and the accepted commits, and changes nothing else.
     const cacheAnchors = createCacheAnchors<object>()
-    const anchorFeature = () => context.api?.features?.includes(CACHE_ANCHOR_FEATURE) === true
+    // The switch `tools.settings.cacheAnchor: false` turns the whole service off, as on a host without the feature.
+    const anchorFeature = () => config.tools.settings.cacheAnchor !== false && context.api?.features?.includes(CACHE_ANCHOR_FEATURE) === true
     const anchorSlot = (id: string) => { const slot = options.getSlot(id as Session.ID); return slot?.policy ? slot : undefined }
     // review r3 M04: the anchor service's record watermark. A slot with no accounting facts has none, so nothing it
     // retained is provably current: Infinity declines.

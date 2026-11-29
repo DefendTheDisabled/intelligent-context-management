@@ -3,22 +3,30 @@
  * byte-equal to today's. */
 import assert from "node:assert/strict"
 import { test } from "node:test"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { createA3Fixture, tool } from "./host-v2-a3-phaseb-fixture"
+import { defaultConfig, getConfig, validateConfigTypes } from "../lib/config"
 
 const SUMMARY = "The prior reading's findings are carried forward."
 
-/** `older`: the C0 fake as a host that does not advertise "cache-anchor" (FakeOptions `cacheAnchor: false`). */
-async function run(older = false) {
-    const h = await createA3Fixture(older ? { cacheAnchor: false } : {})
+/** `older`: the C0 fake as a host that does not advertise "cache-anchor" (FakeOptions `cacheAnchor: false`).
+ * `switchOff`: ICM's `tools.settings.cacheAnchor: false` on a host that advertises it. */
+async function run(older = false, switchOff = false) {
+    const h = await createA3Fixture({ ...(older ? { cacheAnchor: false as const } : {}),
+        ...(switchOff ? { change: (config: any) => { config.tools.settings.cacheAnchor = false } } : {}) })
     try {
         h.window(12000)
-        const answers: Array<{ id: string; anchor: string | null; governed: string | null; answer: string }> = []
+        const answers: Array<{ id: string; anchor: string | null; governed: string | null; answer: string; whole: string; request: string }> = []
         let lastRows: string[] = []
         const step = async (id: string) => {
             const s = await h.prepare(id)
             const { cacheAnchor, ...rest } = s.projection as any
             // Core's readback (C0 a39968a9be): the anchor of the project answer that governed this attempt.
-            answers.push({ id, anchor: cacheAnchor?.row ?? null, governed: (s.prepared as any)?.cacheAnchor?.row ?? null, answer: JSON.stringify(rest) })
+            answers.push({ id, anchor: cacheAnchor?.row ?? null, governed: (s.prepared as any)?.cacheAnchor?.row ?? null, answer: JSON.stringify(rest),
+                // A carrier ID embeds a UUID minted per run; it is the only part that differs between two identical runs.
+                whole: JSON.stringify(s.projection), request: JSON.stringify(s.request.messages).replace(/ctx_icm_[0-9a-f-]{36}_/g, "ctx_icm_<run>_") })
             lastRows = [...new Set(s.request.messages.flatMap((message) => { const row = s.sources.get(message)?.row; return row ? [row] : [] }))]
             return s
         }
@@ -183,4 +191,35 @@ test("CP-ctx-099: without Core's feature no answer carries the field, and every 
     assert.ok(off.answers.every((answer) => answer.anchor === null && answer.governed === null))
     assert.deepEqual(on.answers.map((answer) => answer.answer), off.answers.map((answer) => answer.answer))
     assert.ok(!off.logs.some((entry) => entry.message.startsWith("ICM cache anchor")), "no work without the feature")
+})
+
+// The switch: `tools.settings.cacheAnchor: false` on a host that advertises the feature declares nothing. Each
+// project answer, Core's prepared readback and the prepared request equal those of a host without the feature.
+test("CP-ctx-099 switch: cacheAnchor false declares no anchor; answers and requests equal the no-feature host's", async () => {
+    const older = await run(true)
+    const off = await run(false, true)
+    const on = await run()
+    assert.ok(on.answers.some((answer) => answer.anchor !== null), "PREMISE: with the switch on, the same run declares an anchor")
+    assert.ok(off.answers.every((answer) => answer.anchor === null && answer.governed === null))
+    assert.deepEqual(off.answers.map(({ id, whole, request }) => ({ id, whole, request })),
+        older.answers.map(({ id, whole, request }) => ({ id, whole, request })))
+    assert.ok(!off.logs.some((entry) => entry.message.startsWith("ICM cache anchor")), "no anchor work with the switch off")
+    // The anchor itself changes no request content: with it on, each prepared request equals the switch-off one.
+    assert.deepEqual(on.answers.map(({ id, request }) => ({ id, request })), off.answers.map(({ id, request }) => ({ id, request })))
+})
+
+test("CP-ctx-099 switch: default true, boolean only, and a project icm.jsonc false survives the real loader", () => {
+    assert.equal(defaultConfig.tools.settings.cacheAnchor, true)
+    assert.ok(validateConfigTypes({ tools: { settings: { cacheAnchor: "no" } } }).some((e) => e.key === "tools.settings.cacheAnchor"))
+    assert.deepEqual(validateConfigTypes({ tools: { settings: { cacheAnchor: false } } }), [])
+    const root = mkdtempSync(join(tmpdir(), "cp099-config-"))
+    try {
+        mkdirSync(join(root, ".opencode"))
+        writeFileSync(join(root, ".opencode", "icm.jsonc"), JSON.stringify({ tools: { settings: { cacheAnchor: false } } }))
+        const toasts: unknown[] = []
+        const loaded = getConfig({ directory: root, defer: (run: () => void) => run(), client: { tui: { showToast: async (input: unknown) => { toasts.push(input); return {} } } } } as any)
+        assert.equal(loaded.tools.settings.cacheAnchor, false)
+        assert.equal(loaded.tools.settings.appliedCallPlaceholders, true, "the sibling setting keeps its default")
+        assert.deepEqual(toasts, [], "no unknown-key or type warning")
+    } finally { rmSync(root, { recursive: true, force: true }) }
 })
