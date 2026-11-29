@@ -475,7 +475,11 @@ export function createCacheAnchors<Slot extends object>() {
         prepared(slot: Slot, input: { readonly assistantMessageID: string; readonly attempt: number; readonly revision: number
             readonly request: { readonly messages: readonly Message[] } }, log?: CacheAnchorLog) {
             const state = entries.get(slot)
-            if (!state) return
+            if (!state) {
+                // Reset between this request's `project` and its preparation: nothing it declared can be matched.
+                log?.debug("ICM cache anchor none", { reason: "unmatched", attempt: input.attempt, assistantMessageID: input.assistantMessageID })
+                return
+            }
             state.render = undefined
             const answered = (record: { readonly assistantMessageID: string; readonly attempt: number; readonly revision: number
                 readonly messages: WeakRef<readonly Message[]> } | undefined) => record !== undefined &&

@@ -161,6 +161,30 @@ describe("CP-ctx-099 cache anchor: staged, dispatched, pending (§8 items 3-5)",
         assert.equal(anchors.project(slot, facts(s, "d", 11), [prune(1, ["c2"])], s.basis), "msg1", "a changed queue recomputes")
         assert.equal(anchors.project(slot, facts(s, "e", 11), [], s.basis), undefined, "the queue was discarded")
     })
+    it("one line per prepared request: dispatched for each request that carried a row, none with its reason otherwise", () => {
+        const s = scene(), anchors = createCacheAnchors<object>(), slot = {}, ops = [prune(1, ["c6"])]
+        const lines: Array<[string, Record<string, unknown>]> = []
+        const log = { debug: (message: string, data?: Record<string, unknown>) => {
+            if (message === "ICM cache anchor dispatched" || message === "ICM cache anchor none") lines.push([message.slice("ICM cache anchor ".length), data ?? {}])
+        } }
+        const step = (id: string, queue: any[], basis: any = s.basis) => {
+            anchors.project(slot, facts(s, id, 10), queue, basis, log)
+            anchors.prepared(slot, facts(s, id, 10), log)
+        }
+        step("a", ops); step("b", ops)
+        step("c", [compress(1, "msg1", ["msg1"])])
+        step("d", ops, null)
+        step("e", [])
+        anchors.project(slot, facts(s, "f", 10), ops, s.basis, log)
+        anchors.prepared(slot, facts(s, "f", 10, undefined, 1), log) // another attempt than the one answered
+        anchors.project(slot, facts(s, "g", 10), ops, s.basis, log)
+        anchors.reset(slot, log)
+        anchors.prepared(slot, facts(s, "g", 10), log) // reset between project and preparation
+        assert.deepEqual(lines.map(([message, data]) => [message, data.assistantMessageID, data.row ?? data.reason]), [
+            ["dispatched", "a", "ctx_k5"], ["dispatched", "b", "ctx_k5"], ["none", "c", "first-user"],
+            ["none", "d", "no-basis"], ["none", "e", "nothing-staged"], ["none", "f", "unmatched"], ["none", "g", "unmatched"]])
+        assert.ok(lines.every(([, data]) => typeof data.attempt === "number"))
+    })
     it("dispatch: only the attempt whose answer carried the anchor and was prepared", () => {
         const s = scene(), anchors = createCacheAnchors<object>(), slot = {}, ops = [prune(1, ["c6"])]
         anchors.project(slot, facts(s, "a", 10), ops, s.basis)

@@ -75,9 +75,11 @@ test("CP-ctx-099: every prepared request logs one dispatched or none line, by it
     const lines = on.logs.filter((entry) => entry.message === "ICM cache anchor dispatched" || entry.message === "ICM cache anchor none")
     const expected = on.answers.find((answer) => answer.id === "msg_mid")!.anchor
     assert.ok(expected, "PREMISE: the staged request carries an anchor")
-    // The fixture's stage() and execute() prepare their own invoking rows; run() prepares msg_execute once before
-    // execute() does, so that row has two prepared requests, and each gets its line.
+    // The fixture prepares its reading row with no project answer (unmatched); stage() and execute() prepare their own
+    // invoking rows; run() prepares msg_execute once before execute() does, so that row has two prepared requests, and
+    // each gets its line.
     assert.deepEqual(lines.map((entry) => [entry.message.slice("ICM cache anchor ".length), entry.data.assistantMessageID, entry.data.row ?? entry.data.reason]), [
+        ["none", "msg_reading", "unmatched"],
         ["none", "msg_base", "nothing-staged"],
         ["none", "msg_stage", "nothing-staged"],
         ["dispatched", "msg_mid", expected],
