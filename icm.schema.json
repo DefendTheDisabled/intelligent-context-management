@@ -213,7 +213,7 @@
                         "cacheAnchor": {
                             "type": "boolean",
                             "default": true,
-                            "description": "On an acf-opencode host whose context API advertises the cache-anchor feature (CP-ocp-126), declare in each project answer, while a management queue is staged and on the first request after its application, the last conversation row the application will leave unchanged, so OpenCode can keep a cache breakpoint there on Anthropic routes. It changes no request content and nothing the model sees. Set false to declare no anchor: every project answer is then as on a host without the feature. Read when ICM activates for a project (an OpenCode 2.x Location)."
+                            "description": "On an acf-opencode host whose context API advertises the cache-anchor feature (CP-ocp-126), declare in each project answer, while a management queue is staged and on the first request after its application, the last conversation row the application will leave unchanged, so OpenCode can keep a cache breakpoint there on eligible Anthropic requests. It changes no message content and nothing the model sees. Set false to declare no anchor: every project answer is then as on a host without the feature. Applies when ICM next activates for a project (an OpenCode 2.x Location); a value that is not a boolean is ignored, keeping the lower layer's value."
                         },
                         "protectedTools": {
                             "type": "array",

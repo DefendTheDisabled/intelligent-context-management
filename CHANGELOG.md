@@ -10,9 +10,10 @@ development session.
 
 ## [3.2.0-trial.1] - trial build, not released
 
-Built for our own use: 3.1.0 with the cache anchor (CP-ctx-099), which needs an acf-opencode build carrying
-CP-ocp-126. The system prompt, tool descriptions, schemas and notices are unchanged from 3.1.0; the configuration
-gains one setting, `tools.settings.cacheAnchor`.
+Built for our own use: 3.1.0 with the cache anchor (CP-ctx-099). Only the anchor needs an acf-opencode build
+carrying CP-ocp-126; on other hosts ICM works as 3.1.0 does. ICM's own system prompt, tool descriptions, model tool
+schemas and notices are unchanged from 3.1.0. The configuration schema gains one setting,
+`tools.settings.cacheAnchor`.
 
 ### Cache anchor for the request after an application (CP-ctx-099)
 
@@ -22,8 +23,9 @@ gains one setting, `tools.settings.cacheAnchor`.
 - **What ICM declares.** While a queue is staged, ICM names the last conversation row the application will leave
   unchanged, in its `project` answer (`cacheAnchor`). It does so only on a host that advertises the context API
   feature `cache-anchor`.
-- **What OpenCode does.** OpenCode keeps a cache breakpoint on that row, so the request after the application
-  can read the unchanged history from cache, while the provider still holds that entry.
+- **What OpenCode does.** On an eligible Anthropic request OpenCode can keep a cache breakpoint on that row, so the
+  request after the application can read the unchanged history from cache while the provider still holds that
+  entry. OpenCode decides per request and declines in shapes CP-ocp-126 names.
 - **The bound.** ICM bounds the application by the staged operations, by blocks overflow protection created that
   the application will convert, and by live withheld output. It arms the anchor after an accepted
   `execute-management` or overflow application only when the anchor went out on an earlier request and the commit
@@ -32,7 +34,11 @@ gains one setting, `tools.settings.cacheAnchor`.
 - **Routes.** Anthropic routes only: the ChatGPT-sign-in GPT route refuses explicit cache markers.
 - **Without the host feature** every `project` answer is unchanged.
 - **The switch.** `tools.settings.cacheAnchor` (default `true`). With `false`, ICM declares no anchor, so every
-  `project` answer is as on a host without the feature. ICM reads it when it activates for a project.
+  `project` answer is as on a host without the feature. It applies when ICM next activates for a project; restart
+  the OpenCode service so every open project does. Only a boolean overrides a lower layer.
+- **Diagnostics.** With `debug` on, each prepared request ICM answers logs one line: `ICM cache anchor dispatched`
+  with the declared row, or `ICM cache anchor none` with the reason, each with the request's `attempt` and
+  `assistantMessageID`, for matching a request to its provider cache usage.
 - **Host pin.** The C0 contract is re-pinned to acf-opencode `a39968a9be` (CP-ocp-126: `Projection.cacheAnchor` and
   the feature `cache-anchor`), the child of CP-ocp-124's `8034b73dfe`. The local contract now mirrors the field.
 

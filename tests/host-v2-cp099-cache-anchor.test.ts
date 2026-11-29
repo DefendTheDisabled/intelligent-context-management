@@ -25,8 +25,11 @@ async function run(older = false, switchOff = false) {
             const { cacheAnchor, ...rest } = s.projection as any
             // Core's readback (C0 a39968a9be): the anchor of the project answer that governed this attempt.
             answers.push({ id, anchor: cacheAnchor?.row ?? null, governed: (s.prepared as any)?.cacheAnchor?.row ?? null, answer: JSON.stringify(rest),
-                // A carrier ID embeds a UUID minted per run; it is the only part that differs between two identical runs.
-                whole: JSON.stringify(s.projection), request: JSON.stringify(s.request.messages).replace(/ctx_icm_[0-9a-f-]{36}_/g, "ctx_icm_<run>_") })
+                // The prepared request the fixture hands Core: system, messages and tools (review r6 S02; the fixture's tool
+                // list is empty, so that part shows only that ICM adds none). A carrier ID embeds a UUID minted per run; it is
+                // the only part that differs between two identical runs.
+                whole: JSON.stringify(s.projection), request: JSON.stringify({ system: s.request.system, messages: s.request.messages,
+                    tools: (s.request as any).tools }).replace(/ctx_icm_[0-9a-f-]{36}_/g, "ctx_icm_<run>_") })
             lastRows = [...new Set(s.request.messages.flatMap((message) => { const row = s.sources.get(message)?.row; return row ? [row] : [] }))]
             return s
         }
@@ -63,6 +66,31 @@ test("CP-ctx-099: staged and first post-application requests carry the last row 
     assert.ok(messages.includes("ICM cache anchor dispatched"), "the staged anchor went out on a prepared request")
     assert.ok(messages.includes("ICM cache anchor armed"), JSON.stringify(on.logs.filter((entry) => entry.message.startsWith("ICM cache anchor"))))
     assert.ok(messages.includes("ICM cache anchor cleared"))
+})
+
+// One debug line per prepared request, for joining each provider cache read to what ICM declared on it: two
+// consecutive requests with the same staged row give two `dispatched` lines; a request with no anchor gives `none`.
+test("CP-ctx-099: every prepared request logs one dispatched or none line, by its assistant message", async () => {
+    const on = await run()
+    const lines = on.logs.filter((entry) => entry.message === "ICM cache anchor dispatched" || entry.message === "ICM cache anchor none")
+    const expected = on.answers.find((answer) => answer.id === "msg_mid")!.anchor
+    assert.ok(expected, "PREMISE: the staged request carries an anchor")
+    // The fixture's stage() and execute() prepare their own invoking rows; run() prepares msg_execute once before
+    // execute() does, so that row has two prepared requests, and each gets its line.
+    assert.deepEqual(lines.map((entry) => [entry.message.slice("ICM cache anchor ".length), entry.data.assistantMessageID, entry.data.row ?? entry.data.reason]), [
+        ["none", "msg_base", "nothing-staged"],
+        ["none", "msg_stage", "nothing-staged"],
+        ["dispatched", "msg_mid", expected],
+        ["dispatched", "msg_execute", expected],
+        ["dispatched", "msg_execute", expected],
+        ["dispatched", "msg_after", expected],
+        ["none", "msg_next", "nothing-staged"],
+    ])
+    const dispatched = lines.filter((entry) => entry.message === "ICM cache anchor dispatched")
+    assert.deepEqual(dispatched.map((entry) => [entry.data.source, entry.data.counted, entry.data.attempt]),
+        [["staged", true, 0], ["staged", true, 0], ["staged", true, 0], ["pending", true, 0]])
+    assert.equal(lines.at(-1)!.data.cleared, "newer-reading", "the post-application anchor cleared on its reading")
+    assert.ok(lines.every((entry) => entry.level === "debug"))
 })
 
 // Review r3 S02: a real compress `replace` supersedes the earlier block's carrier and its linked omission; the compiled
@@ -194,7 +222,8 @@ test("CP-ctx-099: without Core's feature no answer carries the field, and every 
 })
 
 // The switch: `tools.settings.cacheAnchor: false` on a host that advertises the feature declares nothing. Each
-// project answer, Core's prepared readback and the prepared request equal those of a host without the feature.
+// project answer, Core's prepared readback and the prepared request (system, messages and tools) equal those of a
+// host without the feature.
 test("CP-ctx-099 switch: cacheAnchor false declares no anchor; answers and requests equal the no-feature host's", async () => {
     const older = await run(true)
     const off = await run(false, true)
@@ -204,7 +233,8 @@ test("CP-ctx-099 switch: cacheAnchor false declares no anchor; answers and reque
     assert.deepEqual(off.answers.map(({ id, whole, request }) => ({ id, whole, request })),
         older.answers.map(({ id, whole, request }) => ({ id, whole, request })))
     assert.ok(!off.logs.some((entry) => entry.message.startsWith("ICM cache anchor")), "no anchor work with the switch off")
-    // The anchor itself changes no request content: with it on, each prepared request equals the switch-off one.
+    // The anchor itself changes no request content: with it on, each prepared request (system, messages, tools) equals the
+    // switch-off one. The native lowering's marker is Core's and is checked on the wire, not here.
     assert.deepEqual(on.answers.map(({ id, request }) => ({ id, request })), off.answers.map(({ id, request }) => ({ id, request })))
 })
 
@@ -222,4 +252,32 @@ test("CP-ctx-099 switch: default true, boolean only, and a project icm.jsonc fal
         assert.equal(loaded.tools.settings.appliedCallPlaceholders, true, "the sibling setting keeps its default")
         assert.deepEqual(toasts, [], "no unknown-key or type warning")
     } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+// review r6 S01: a recovery `false` in a lower layer survives an invalid higher-layer value; a valid `true` above it
+// still overrides it. Layers: $OPENCODE_CONFIG_DIR/icm.jsonc, then the project's .opencode/icm.jsonc.
+test("CP-ctx-099 switch: an invalid higher layer keeps an inherited false; a valid true overrides it", () => {
+    const root = mkdtempSync(join(tmpdir(), "cp099-layers-"))
+    const saved = process.env.OPENCODE_CONFIG_DIR
+    try {
+        const dir = join(root, "config"), project = join(root, "project")
+        mkdirSync(dir); mkdirSync(join(project, ".opencode"), { recursive: true })
+        writeFileSync(join(dir, "icm.jsonc"), JSON.stringify({ tools: { settings: { cacheAnchor: false } } }))
+        process.env.OPENCODE_CONFIG_DIR = dir
+        const load = (value: unknown) => {
+            writeFileSync(join(project, ".opencode", "icm.jsonc"), JSON.stringify({ tools: { settings: { cacheAnchor: value } } }))
+            const toasts: unknown[] = []
+            const loaded = getConfig({ directory: project, defer: (run: () => void) => run(),
+                client: { tui: { showToast: async (input: unknown) => { toasts.push(input); return {} } } } } as any)
+            return { value: loaded.tools.settings.cacheAnchor, toasts }
+        }
+        const invalid = load("false")
+        assert.equal(invalid.value, false, "the quoted value does not re-enable the anchor")
+        assert.ok(invalid.toasts.length > 0, "the invalid value is still warned about")
+        assert.equal(load(true).value, true, "a valid higher-layer true overrides the inherited false")
+    } finally {
+        if (saved === undefined) delete process.env.OPENCODE_CONFIG_DIR
+        else process.env.OPENCODE_CONFIG_DIR = saved
+        rmSync(root, { recursive: true, force: true })
+    }
 })

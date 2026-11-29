@@ -264,13 +264,19 @@ the model does not see those notes.
 
 On an acf-opencode host whose context API advertises the `cache-anchor` feature, ICM names in each request's
 preparation, while a management queue is staged and on the first request after it is applied, the last
-conversation row the application will leave unchanged. OpenCode keeps a cache breakpoint on that row on
-Anthropic routes, so the request after the application can read the unchanged history from cache
-([acf-opencode](acf-opencode.md)). It changes no request content and nothing the model sees.
+conversation row the application will leave unchanged. On an eligible Anthropic request OpenCode can keep a
+cache breakpoint on that row, so the request after the application can read the unchanged history from cache
+([acf-opencode](acf-opencode.md)). It changes no message content and nothing the model sees.
 
 `tools.settings.cacheAnchor` (default `true`) turns it off: with `false`, ICM declares no anchor, and each
-request is prepared as on a host without the feature. ICM reads it when it activates for a project, so a
-change takes effect at the next service restart.
+request is prepared as on a host without the feature. Like other settings it applies when ICM next activates
+for a project ([Where settings live](#where-settings-live)), so restart the OpenCode service for projects
+already open. A higher layer can set it back to `true`; a value that is not a boolean is warned about and
+ignored, keeping the lower layer's value.
+
+With `debug` on, each prepared request ICM answers writes one line to the session's debug log:
+`ICM cache anchor dispatched` with the declared `row`, or `ICM cache anchor none` with a `reason`, each with
+the request's `attempt` and `assistantMessageID`.
 
 ## Protection
 

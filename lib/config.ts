@@ -1969,7 +1969,8 @@ function mergeTools(
     return {
         settings: {
             appliedCallPlaceholders: override.settings?.appliedCallPlaceholders ?? base.settings.appliedCallPlaceholders,
-            cacheAnchor: override.settings?.cacheAnchor ?? base.settings.cacheAnchor,
+            // Only a boolean overrides: an invalid higher layer (warned at validation) must not undo a lower `false`.
+            cacheAnchor: typeof override.settings?.cacheAnchor === "boolean" ? override.settings.cacheAnchor : base.settings.cacheAnchor,
             protectedTools: mergeToolNameList(
                 base.settings.protectedTools,
                 override.settings?.protectedTools,

@@ -258,6 +258,11 @@ interface SessionAnchors {
      * record watermark it went out at, and the render revision it presented (review r3 M02). */
     dispatched?: Anchor & { readonly key: string; readonly watermark?: number; readonly revision: number }
     pending?: { readonly anchor: Anchor; readonly revision: number; dispatches: number }
+    /** Why the latest `project` declared nothing, for the attempt it answered; `prepared` logs it once for that request. */
+    none?: { readonly assistantMessageID: string; readonly attempt: number; readonly revision: number
+        readonly messages: WeakRef<readonly Message[]>; readonly reason: string; readonly cleared?: string }
+    /** Why the last `staged` call found no anchor. */
+    declined?: string
     logged?: string
 }
 
@@ -274,31 +279,37 @@ export function createCacheAnchors<Slot extends object>() {
     }
     const staged = (state: SessionAnchors, input: ProjectFacts, ops: readonly StagedOperation[],
         basis: BasisView | null | undefined, log?: CacheAnchorLog, watermark?: number): Anchor | undefined => {
-        if (!ops.length) { state.bound = undefined; return undefined }
+        state.declined = undefined
+        const decline = (reason: string, data: Record<string, unknown>) => {
+            state.declined = reason
+            once(state, log, "ICM cache anchor unavailable", { reason, ...data })
+            return undefined
+        }
+        if (!ops.length) { state.bound = undefined; state.declined = "nothing-staged"; return undefined }
         const key = queueKey(ops)
         // A changed queue retires the evidence that its predecessor's anchor went out (r2 M03).
         if (state.dispatched && state.dispatched.key !== key) state.dispatched = undefined
-        if (!basis) { state.bound = undefined; once(state, log, "ICM cache anchor unavailable", { reason: "no-basis", ops: ops.length }); return undefined }
+        if (!basis) { state.bound = undefined; return decline("no-basis", { ops: ops.length }) }
         // review r3 M04: the retained basis is current for this render only if no record changed after it was read. A
         // state-only commit leaves the watermark (accounting's recordChangeRevision), so it keeps the basis usable.
         if (watermark !== undefined && !(basis.revision >= watermark)) {
             state.bound = undefined
-            once(state, log, "ICM cache anchor unavailable", { reason: "stale-basis", basis: basis.revision, watermark }); return undefined
+            return decline("stale-basis", { basis: basis.revision, watermark })
         }
         // The table is cached per basis and rechecks a late index miss (review r2 M05, r3 M04).
         const table = boundTable(basis)
-        if (!table) { state.bound = undefined; once(state, log, "ICM cache anchor unavailable", { reason: "index-miss", ops: ops.length }); return undefined }
+        if (!table) { state.bound = undefined; return decline("index-miss", { ops: ops.length }) }
         let bound = state.bound?.key === key && state.bound.basis.deref() === basis ? state.bound : undefined
         if (!bound) {
             state.bound = undefined
             const earliest = stagedBound(ops, table)
             if (earliest === "unbounded" || !Number.isFinite(earliest)) {
-                once(state, log, "ICM cache anchor unavailable", { reason: "unbounded", ops: ops.length }); return undefined
+                return decline("unbounded", { ops: ops.length })
             }
             bound = state.bound = { key, basis: new WeakRef(basis), earliest }
         }
         const selected = selectAnchor(bound.earliest, input.request.messages, input.sources, table.row)
-        if (typeof selected === "string") { once(state, log, "ICM cache anchor unavailable", { reason: selected, earliest: bound.earliest }); return undefined }
+        if (typeof selected === "string") return decline(selected, { earliest: bound.earliest })
         return selected
     }
     /** An accepted application committed at `revision`, changing nothing below `lowest`, read through `view` (the
@@ -407,13 +418,18 @@ export function createCacheAnchors<Slot extends object>() {
                 return undefined
             }
             const state = entry(slot)
+            let identity: NonNullable<SessionAnchors["none"]> | undefined
+            let cleared: string | undefined
             try {
+                identity = { assistantMessageID: input.assistantMessageID, attempt: input.attempt, revision: input.revision,
+                    messages: new WeakRef(input.request.messages), reason: "" }
                 // A record change after an anchor's evidence can have changed its prefix, so the evidence is discarded
                 // rather than carried through (review r2 M03).
                 if (watermark !== undefined) {
                     if (state.pending && watermark > state.pending.revision) {
                         once(state, log, "ICM cache anchor cleared", { reason: "intervening-commit", row: state.pending.anchor.row, revision: state.pending.revision, watermark })
                         state.pending = undefined
+                        cleared = "intervening-commit"
                     }
                     if (state.dispatched?.watermark !== undefined && watermark > state.dispatched.watermark) state.dispatched = undefined
                 }
@@ -421,14 +437,17 @@ export function createCacheAnchors<Slot extends object>() {
                 if (pending && input.reading?.revision !== undefined && input.reading.revision >= pending.revision) {
                     once(state, log, "ICM cache anchor cleared", { reason: "newer-reading", row: pending.anchor.row, revision: pending.revision })
                     state.pending = undefined
+                    cleared = "newer-reading"
                 } else if (pending && pending.dispatches >= PENDING_DISPATCH_CAP) {
                     once(state, log, "ICM cache anchor cleared", { reason: "cap", row: pending.anchor.row, revision: pending.revision })
                     state.pending = undefined
+                    cleared = "cap"
                 } else if (pending && input.revision >= pending.revision && !inRequest(pending.anchor.row, input)) {
                     // review r3 M02: a row the request no longer carries cannot hold the prefix it was armed for. Only a render
                     // at or after the application decides that; an older one is not this anchor's request (review r4 S01).
                     once(state, log, "ICM cache anchor cleared", { reason: "absent", row: pending.anchor.row, revision: pending.revision })
                     state.pending = undefined
+                    cleared = "absent"
                 }
                 // A render older than the application it would serve does not carry its anchor (review r3 M02).
                 const held = state.pending && input.revision >= state.pending.revision ? state.pending.anchor : undefined
@@ -436,12 +455,16 @@ export function createCacheAnchors<Slot extends object>() {
                 if (!current) state.dispatched = undefined
                 const chosen = held && current ? (held.seq <= current.seq ? held : current) : held ?? current
                 const source = chosen && chosen === held ? "pending" as const : "staged" as const
-                state.declared = chosen ? { assistantMessageID: input.assistantMessageID, attempt: input.attempt, revision: input.revision,
-                    messages: new WeakRef(input.request.messages), key: state.bound?.key ?? "", watermark, anchor: chosen, source } : undefined
+                const { reason: _unused, ...answered } = identity
+                state.declared = chosen ? { ...answered, key: state.bound?.key ?? "", watermark, anchor: chosen, source } : undefined
+                // A pending anchor this render is older than; else why `staged` found none; else nothing is staged.
+                state.none = chosen ? undefined : { ...identity, ...(cleared ? { cleared } : {}),
+                    reason: state.pending ? "older-render" : ops.length ? state.declined ?? "no-row" : "nothing-staged" }
                 if (chosen) once(state, log, "ICM cache anchor proposed", { row: chosen.row, seq: chosen.seq, source, ops: ops.length })
                 return chosen?.row
             } catch (error) {
                 state.declared = undefined
+                state.none = identity ? { ...identity, reason: "error" } : undefined
                 log?.debug("ICM cache anchor unavailable", { reason: "error", error: String(error) })
                 return undefined
             }
@@ -454,15 +477,31 @@ export function createCacheAnchors<Slot extends object>() {
             const state = entries.get(slot)
             if (!state) return
             state.render = undefined
+            const answered = (record: { readonly assistantMessageID: string; readonly attempt: number; readonly revision: number
+                readonly messages: WeakRef<readonly Message[]> } | undefined) => record !== undefined &&
+                record.assistantMessageID === input.assistantMessageID && record.attempt === input.attempt &&
+                record.revision === input.revision && record.messages.deref() === input.request.messages
             const declared = state.declared
-            if (!declared || declared.assistantMessageID !== input.assistantMessageID || declared.attempt !== input.attempt ||
-                declared.revision !== input.revision || declared.messages.deref() !== input.request.messages) return
-            if (declared.source === "pending" && state.pending?.anchor === declared.anchor) state.pending.dispatches++
-            else if (declared.source === "staged" && state.staged === declared.anchor) {
-                if (state.dispatched?.row !== declared.anchor.row) once(state, log, "ICM cache anchor dispatched", { row: declared.anchor.row, attempt: input.attempt })
-                state.dispatched = { ...declared.anchor, key: declared.key, watermark: declared.watermark, revision: declared.revision }
-            }
+            const none = state.none
             state.declared = undefined
+            state.none = undefined
+            const request = { attempt: input.attempt, assistantMessageID: input.assistantMessageID }
+            // One line per prepared request, for joining each provider cache read to what ICM declared on it (debug only).
+            if (!answered(declared)) {
+                log?.debug("ICM cache anchor none", answered(none)
+                    ? { reason: none!.reason, ...request, ...(none!.cleared ? { cleared: none!.cleared } : {}) }
+                    : { reason: "unmatched", ...request })
+                return
+            }
+            const anchor = declared!.anchor
+            let counted = false
+            if (declared!.source === "pending" && state.pending?.anchor === anchor) { state.pending.dispatches++; counted = true }
+            else if (declared!.source === "staged" && state.staged === anchor) {
+                state.dispatched = { ...anchor, key: declared!.key, watermark: declared!.watermark, revision: declared!.revision }
+                counted = true
+            }
+            // `counted: false`: the request carried the row, but evidence changed after `project`, so it arms nothing.
+            log?.debug("ICM cache anchor dispatched", { row: anchor.row, ...request, seq: anchor.seq, source: declared!.source, counted })
         },
         /** Test seam. */
         inspect(slot: Slot) { const state = entries.get(slot); return state ? { ...state } : undefined },
