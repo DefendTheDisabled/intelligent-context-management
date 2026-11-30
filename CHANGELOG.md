@@ -16,22 +16,26 @@ tool schemas and notices, the configuration schema and the host pin are unchange
 ### Cache anchor: declared on one more request (CP-ctx-099 Revision 14)
 
 - **The field result.** After an application, the next Claude request sometimes read from cache only through the
-  system prompt and rewrote everything after it, though its bytes matched the applying request's through that
-  request's end: after 46 of 144 applications before the cache anchor (2026-11-26 to 29) and 8 of 53 with it
-  (2026-11-29 to 30). Each lost case followed an applying response with no thinking block: 54 of 60 such responses
-  were followed by a loss, and none of 137 with thinking. In 7 of the 8 losses with the anchor, the applying request
-  had read through the anchor, but the next request did not mark it, and it lay beyond the provider's 20-block
-  lookback from that request's own breakpoint.
-- **What ICM now declares.** The row the applying request carried is declared on the next request too, whether or
-  not the applying response had thinking, and on no later request: another application starts its own anchor. It is
-  not declared there when a newly staged queue has its own row, which takes its place; when a staged change starts at
-  or before it, or at a place ICM cannot locate; when the request no longer presents it; or when OpenCode would not
-  mark it. A walked-back row is declared as walked back. Whether the next request then reads up to it is for the
+  system prompt and rewrote everything after it: after 46 of 144 applications before the cache anchor (2026-11-26 to
+  29) and 8 of 53 with it (2026-11-29 to 30). Each lost case followed an applying response with no thinking block:
+  54 of 60 such responses were followed by a loss, and none of 137 with thinking. Rebuilt offline with OpenCode's
+  lowering, the 53 later pairs' next requests equal their applying requests through the applying request's end,
+  apart from cache markers. By where the cache read ended, 7 of the 8 later losses' applying requests had read
+  through the anchor, but the next request did not mark it, and it lay beyond the provider's 20-block lookback from
+  that request's own breakpoint.
+- **What ICM now declares.** The row the applying request carried is declared again on its successor, whether or not
+  the applying response had thinking, and on no later request: another application starts its own anchor. ICM knows
+  the successor by its reading: the usage of the very request and attempt that carried the row. So nothing is held
+  after a request whose final attempt went out without the row, or after a refusal's recovery that did. The row is
+  not declared there when a newly staged queue has its own row, which takes its place; when a staged change starts
+  at or before it, or at a place ICM cannot locate; when the request no longer presents it; or when OpenCode would
+  not key it. A walked-back row is declared as walked back. Whether the successor then reads up to it is for the
   field to show.
-- **Diagnostics.** That request's `ICM cache anchor dispatched` line has `source=held`. Where ICM does not declare
-  the row, `ICM cache anchor held-skipped` gives the `reason`, with the request's `attempt` and `assistantMessageID`.
-  `ICM cache anchor cleared` also reports where a held row ends, `reason=held-spent` on the request after it. Other
-  lines are unchanged.
+- **Diagnostics.** The successor's `ICM cache anchor dispatched` line has `source=held`. Where ICM declines to
+  declare the row there, `ICM cache anchor held-skipped` gives the `reason`, with the request's `attempt` and
+  `assistantMessageID`; a hold can also end, without that line, by the events that end a pending anchor. `ICM cache
+  anchor cleared` reports where a hold ends, `reason=held-spent` on the request after it. A dispatched line records
+  what ICM declared; OpenCode can still leave the row unmarked. Other lines are unchanged.
 
 ## [3.2.0-trial.2] - trial build, not released
 

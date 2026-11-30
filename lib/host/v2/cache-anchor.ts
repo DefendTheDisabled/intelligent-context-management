@@ -8,8 +8,9 @@
  * prefix the request already reads creates a readable entry at no write cost, and an entry outlives its TTL only
  * while it is marked on every request (the report's T1/T2, 2026-11-27). So ICM names, on every request while a queue
  * is staged and on the requests after an accepted application of it, the last row the application leaves unchanged.
- * It names that row on one request more (R14): the first prepared after a reading of the applying request. The
- * provider sometimes returns no entry at the applying request's tail; the held row keeps an earlier entry in reach.
+ * It names that row on one request more (R14): the successor of the request that carried it after the application,
+ * known by that request's own reading. The provider sometimes returns no entry at the applying request's tail; the
+ * held row keeps an earlier entry in reach.
  *
  * Content never changes: a marker changes nothing the model reads. One rule for cost (CP-ctx-099 §0): a declined anchor
  * leaves Core's ordinary layout; an emitted one moves one marker slot and promises no particular read or billed write.
@@ -310,11 +311,15 @@ export function toolResultFollowerWalkBack(anchor: Anchor, earliest: number, mes
 
 /**
  * CP-ctx-099 R14. Why the row the applying request carried is not held on the next request, or undefined to hold it:
- * the declines ICM can predict, so that a `held` dispatched line names a row Core will mark.
  * - `absent`: the request no longer presents the row;
- * - `first-user`: the row's last request message precedes the request's first user message (D14);
- * - `core-key`: Core would key nothing for the row; or, for a walked-back row, not the row's own message (R13);
- * - `ambiguous-id`: the keyed message's ID, or the keyed tool result's ID, is not unique in the request.
+ * - `first-user`: the row's last request message precedes the request's first user message (ICM's D14 policy, not a
+ *   Core decline);
+ * - `core-key`: Core would key nothing for the row (`resolveCacheAnchor`); or, for a walked-back row, not the row's own
+ *   message (R13);
+ * - `ambiguous-id`: Core's endpoint lookup would find the key more than once: the ID on another user or assistant
+ *   message, or the result ID on another client tool result (acf-opencode 1375574 `packages/ai/src/cache-anchor.ts`).
+ * A row that passes can still go unmarked: the route, manual hints, the donor and tail slots and a base-URL or body
+ * override are Core's gates, not predicted here (review r8 S02).
  */
 export function heldDecline(anchor: Anchor, messages: readonly Message[], sources: AnchorSources):
     "absent" | "first-user" | "core-key" | "ambiguous-id" | undefined {
@@ -327,10 +332,10 @@ export function heldDecline(anchor: Anchor, messages: readonly Message[], source
     let count = 0
     if (key.kind === "tool-result") {
         for (const message of messages) if (message.role === "tool")
-            for (const part of message.content) if (part.type === "tool-result" && part.id === key.id) count++
+            for (const part of message.content) if (part.type === "tool-result" && emitsMarker(part, "tool") && part.id === key.id) count++
     } else {
         const id = messages[key.index]!.id
-        for (const message of messages) if (message.id === id) count++
+        for (const message of messages) if ((message.role === "user" || message.role === "assistant") && message.id === id) count++
     }
     return count === 1 ? undefined : "ambiguous-id"
 }
@@ -418,9 +423,12 @@ interface SessionAnchors {
     /** The staged anchor that went out on a prepared request, for the queue it was computed from (D13; r2 M03), the
      * record watermark it went out at, and the render revision it presented (review r3 M02). */
     dispatched?: Anchor & { readonly key: string; readonly watermark?: number; readonly revision: number }
-    pending?: { readonly anchor: Anchor; readonly revision: number; dispatches: number }
-    /** R14: the pending anchor the applying request carried, held on the next request, the first whose reading was
-     * prepared at or after the application: that request only, its retries and re-renders included. */
+    /** `witness`: the latest final preparation that carried this pending anchor (review r8 M01): Core binds a reading to
+     * its request's final preparation by assistant message, attempt and render revision. */
+    pending?: { readonly anchor: Anchor; readonly revision: number; dispatches: number
+        witness?: { readonly assistantMessageID: string; readonly attempt: number; readonly revision: number } }
+    /** R14: the pending anchor the applying request carried, held on that request's successor, the request whose reading
+     * is the witness's own: that request only, its retries and re-renders included. */
     held?: { readonly anchor: Anchor; readonly revision: number; readonly assistantMessageID: string; dispatches: number }
     /** Why the latest `project` declared nothing, for the attempt it answered; `prepared` logs it once for that request. */
     none?: { readonly assistantMessageID: string; readonly attempt: number; readonly revision: number
@@ -617,11 +625,13 @@ export function createCacheAnchors<Slot extends object>() {
                     }
                     if (state.dispatched?.watermark !== undefined && watermark > state.dispatched.watermark) state.dispatched = undefined
                 }
-                // R14: a hold serves one request, its retries and re-renders included, within the dispatch cap.
-                if (state.held && state.held.assistantMessageID !== input.assistantMessageID) {
+                // R14: a hold serves one request, its retries and re-renders included, within the dispatch cap. A render older
+                // than the application neither carries nor spends it (review r8 S01).
+                const heldRender = state.held !== undefined && input.revision >= state.held.revision
+                if (state.held && heldRender && state.held.assistantMessageID !== input.assistantMessageID) {
                     once(state, log, "ICM cache anchor cleared", { reason: "held-spent", row: state.held.anchor.row, revision: state.held.revision })
                     state.held = undefined
-                } else if (state.held && state.held.dispatches >= PENDING_DISPATCH_CAP) {
+                } else if (state.held && heldRender && state.held.dispatches >= PENDING_DISPATCH_CAP) {
                     once(state, log, "ICM cache anchor cleared", { reason: "cap", row: state.held.anchor.row, revision: state.held.revision })
                     state.held = undefined
                 }
@@ -632,10 +642,16 @@ export function createCacheAnchors<Slot extends object>() {
                     once(state, log, "ICM cache anchor cleared", { reason: "newer-reading", row: pending.anchor.row, revision: pending.revision })
                     state.pending = undefined
                     cleared = "newer-reading"
-                    // R14: this is the first request after the applying request. Hold the row that request carried.
-                    if (pending.dispatches > 0) state.held = { anchor: pending.anchor, revision: pending.revision,
-                        assistantMessageID: input.assistantMessageID, dispatches: 0 }
-                    else skipHold("not-dispatched", pending.anchor.row)
+                    // R14: hold the row on the successor of the request that carried it: the reading must be that request's
+                    // own, its final preparation by assistant message, attempt and render revision (review r8 M01). A
+                    // reading of another request, such as an unanchored recovery after a refusal, proves no carried row.
+                    const witness = pending.witness, reading = input.reading
+                    if (!witness) skipHold("not-dispatched", pending.anchor.row)
+                    else if (reading.assistantMessageID !== witness.assistantMessageID || reading.attempt !== witness.attempt
+                        || reading.revision !== witness.revision || input.assistantMessageID === witness.assistantMessageID)
+                        skipHold("unwitnessed", pending.anchor.row)
+                    else if (input.revision < pending.revision) skipHold("older-render", pending.anchor.row)
+                    else state.held = { anchor: pending.anchor, revision: pending.revision, assistantMessageID: input.assistantMessageID, dispatches: 0 }
                 } else if (pending && pending.dispatches >= PENDING_DISPATCH_CAP) {
                     once(state, log, "ICM cache anchor cleared", { reason: "cap", row: pending.anchor.row, revision: pending.revision })
                     state.pending = undefined
@@ -654,7 +670,7 @@ export function createCacheAnchors<Slot extends object>() {
                 // R14: a new staged declaration supersedes the hold; a staged change at or before its row, or at a place
                 // ICM cannot bound, ends it; so does a decline ICM predicts for its row in this request.
                 let carried: Anchor | undefined
-                if (state.held) {
+                if (state.held && input.revision >= state.held.revision) {
                     const hold = state.held.anchor
                     const skip = current ? "superseded"
                         : ops.length && !(state.bound && state.bound.earliest > hold.seq) ? (state.bound ? "change-point" : "change-unknown")
@@ -667,7 +683,7 @@ export function createCacheAnchors<Slot extends object>() {
                 state.declared = chosen ? { ...answered, key: state.bound?.key ?? "", watermark, anchor: chosen, source } : undefined
                 // A pending anchor this render is older than; else why `staged` found none; else nothing is staged.
                 state.none = chosen ? undefined : { ...identity, ...(cleared ? { cleared } : {}),
-                    reason: state.pending ? "older-render" : ops.length ? state.declined ?? "no-row" : "nothing-staged" }
+                    reason: state.pending || state.held ? "older-render" : ops.length ? state.declined ?? "no-row" : "nothing-staged" }
                 if (chosen) once(state, log, "ICM cache anchor proposed", { row: chosen.row, seq: chosen.seq, source, ops: ops.length })
                 return chosen?.row
             } catch (error) {
@@ -707,7 +723,11 @@ export function createCacheAnchors<Slot extends object>() {
             }
             const anchor = declared!.anchor
             let counted = false
-            if (declared!.source === "pending" && state.pending?.anchor === anchor) { state.pending.dispatches++; counted = true }
+            if (declared!.source === "pending" && state.pending?.anchor === anchor) {
+                state.pending.dispatches++
+                state.pending.witness = { assistantMessageID: input.assistantMessageID, attempt: input.attempt, revision: input.revision }
+                counted = true
+            }
             else if (declared!.source === "held" && state.held?.anchor === anchor) { state.held.dispatches++; counted = true }
             else if (declared!.source === "staged" && state.staged === anchor) {
                 state.dispatched = { ...anchor, key: declared!.key, watermark: declared!.watermark, revision: declared!.revision }

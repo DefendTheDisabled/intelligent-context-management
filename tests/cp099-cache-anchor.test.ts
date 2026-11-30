@@ -772,7 +772,7 @@ describe("CP-ctx-099 R13: a tool_result anchor whose staged follower is [reasoni
     it("R14 service: the request after the applying one holds the walked-back row, and its line says so", () => {
         const s = r13Basis(), anchors = createCacheAnchors<object>(), slot = {}, { lines, log } = logged()
         const at = (id: string, revision: number, r?: any) => ({ assistantMessageID: id, attempt: 0, revision, request: { messages: s.messages, model: { provider: "anthropic" } }, sources: s.sources, reading: r })
-        const reading = (id: string, revision: number) => ({ assistantMessageID: id, revision, seq: 0, tokens: {} }) as any
+        const reading = (id: string, revision: number) => ({ assistantMessageID: id, revision, attempt: 0, seq: 0, tokens: {} }) as any
         const ops = [{ ...compress(1, "a6", ["a6", "u7"]), authoredKey: staging("u7") }]
         assert.equal(anchors.project(slot, at("p1", 10), ops, s.basis, log), "a4")
         anchors.prepared(slot, at("p1", 10), log)
@@ -814,7 +814,8 @@ describe("CP-ctx-099 R13: a tool_result anchor whose staged follower is [reasoni
 })
 
 describe("CP-ctx-099 R14: the applying request's row, held on the next request", () => {
-    const reading = (assistantMessageID: string, revision?: number) => ({ assistantMessageID, revision, seq: 0, tokens: {} }) as any
+    /** Core binds a reading to its request's final preparation: assistant message, render revision and attempt. */
+    const reading = (assistantMessageID: string, revision?: number, attempt = 0) => ({ assistantMessageID, revision, attempt, seq: 0, tokens: {} }) as any
     const facts = (s: ReturnType<typeof scene>, id: string, revision: number, r?: any, attempt = 0) =>
         ({ assistantMessageID: id, attempt, revision, request: { messages: s.messages, model: { provider: "anthropic" } }, sources: s.sources, reading: r })
     const quiet = { revision: 12, rows: [1, 2, 3, 4, 6, 7, 8].map((seq) => ({ id: `msg${seq}`, seq })), records: [] } as any
@@ -953,5 +954,88 @@ describe("CP-ctx-099 R14: the applying request's row, held on the next request",
         const cut = build(["u1", said("user", "u1", "task")], ["a2", said("assistant", "a2", "found")])
         cut.messages[1].requestOnly = true
         assert.equal(heldDecline({ row: "a2", seq: 2 } as any, cut.messages, cut.sources), "core-key", "past the request-only cutoff")
+        // review r8 S02: as Core's endpoint lookup, a system message with the same ID and a provider-executed result with
+        // the same ID are not second endpoints.
+        const sys = build(["u1", said("user", "u1", "task")], ["a2", said("assistant", "a2", "found")], ["s3", said("system", "a2", "update")])
+        assert.equal(heldDecline({ row: "a2", seq: 2 } as any, sys.messages, sys.sources), undefined, "a system message's ID")
+        const hosted = { role: "tool", content: [{ type: "tool-result", id: "c2", name: "search", providerExecuted: true, result: { type: "text", value: "r" } }] } as any
+        const served = build(["u1", said("user", "u1", "task")], ["t2", calls("t2", "c2"), done("c2")], ["t3", calls("t3", "c9"), hosted])
+        assert.equal(heldDecline({ row: "t2", seq: 2 } as any, served.messages, served.sources), undefined, "a provider-executed result's ID")
+    })
+    it("review r8 M01: held only on the successor of the request that carried the row, known by that request's reading", () => {
+        // B carried the row and was refused; its recovery C went out unanchored (no project answer); D reads C.
+        let { lines, log } = logged()
+        let run = applying(log)
+        run.anchors.prepared(run.slot, facts(run.s, "c", 12), log)
+        assert.equal(run.anchors.project(run.slot, facts(run.s, "d", 12, reading("c", 12)), [], null, log), undefined)
+        assert.deepEqual(line(lines, "ICM cache anchor held-skipped").map((d) => [d.reason, d.assistantMessageID]), [["unwitnessed", "d"]])
+        // B retried and its final attempt went out unanchored: B's reading is of that attempt, not the one that carried the row.
+        ;({ lines, log } = logged())
+        run = applying(log)
+        run.anchors.prepared(run.slot, facts(run.s, "b", 12, undefined, 1), log)
+        assert.equal(run.anchors.project(run.slot, facts(run.s, "c", 12, reading("b", 12, 1)), [], null, log), undefined)
+        assert.deepEqual(line(lines, "ICM cache anchor held-skipped").map((d) => d.reason), ["unwitnessed"])
+        // A reading bound to another render of B, and a reading of B on B itself, are not the witness's successor either.
+        for (const [id, binding] of [["c", reading("b", 13)], ["b", reading("b", 12)]] as const) {
+            ;({ lines, log } = logged())
+            run = applying(log)
+            assert.equal(run.anchors.project(run.slot, facts(run.s, id, 13, binding, 2), [], null, log), undefined, id)
+            assert.deepEqual(line(lines, "ICM cache anchor held-skipped").map((d) => d.reason), ["unwitnessed"], id)
+        }
+        // Control: B's retry carried the row too; its successor holds it, and the retry took no follow-on slot.
+        ;({ lines, log } = logged())
+        run = applying(log)
+        assert.equal(run.anchors.project(run.slot, facts(run.s, "b", 12, reading("a", 10), 1), [], null, log), "ctx_k5", "B's retry carries the pending row")
+        run.anchors.prepared(run.slot, facts(run.s, "b", 12, undefined, 1), log)
+        assert.equal(run.anchors.project(run.slot, facts(run.s, "c", 12, reading("b", 12, 1)), [], null, log), "ctx_k5")
+        assert.deepEqual(line(lines, "ICM cache anchor held-skipped"), [])
+    })
+    it("review r8 S01: a render older than the application neither creates, carries nor spends a hold", () => {
+        const { lines, log } = logged()
+        const { anchors, slot, s } = holding(log)
+        assert.equal(anchors.project(slot, facts(s, "x", 11, reading("b", 12)), [], null, log), undefined, "an older render of another request")
+        assert.equal(anchors.inspect(slot)!.held?.anchor.row, "ctx_k5", "not spent")
+        assert.equal(anchors.project(slot, facts(s, "c", 11, reading("b", 12), 1), [], null, log), undefined, "an older render of the held request")
+        anchors.prepared(slot, facts(s, "c", 11, undefined, 1), log)
+        assert.equal(line(lines, "ICM cache anchor none").at(-1)?.reason, "older-render")
+        assert.equal(anchors.project(slot, facts(s, "c", 12, reading("b", 12), 2), [], null, log), "ctx_k5", "control: a current render")
+        const second = logged(), run = applying(second.log)
+        assert.equal(run.anchors.project(run.slot, facts(run.s, "c", 11, reading("b", 12)), [], null, second.log), undefined)
+        assert.deepEqual(line(second.lines, "ICM cache anchor held-skipped").map((d) => d.reason), ["older-render"])
+    })
+    it("review r8 S03: a staged change starting at the held row itself ends the hold", () => {
+        const { lines, log } = logged()
+        const s = scene(), anchors = createCacheAnchors<object>(), slot = {}
+        // An extract-distill of c2 (seq 2) anchors at msg1, the first user message (seq 1).
+        anchors.project(slot, facts(s, "a", 10, reading("r0", 9)), [distill(1, "c2")], s.basis, log)
+        anchors.prepared(slot, facts(s, "a", 10), log)
+        anchors.applied(slot, 12, 2, quiet, "arm", log)
+        assert.equal(anchors.project(slot, facts(s, "b", 12, reading("a", 10)), [], null, log), "msg1", "PREMISE: the applying request")
+        anchors.prepared(slot, facts(s, "b", 12), log)
+        assert.equal(anchors.project(slot, facts(s, "c", 12, reading("b", 12)), [compress(2, "msg1", ["msg1"])], s.basis, log), undefined)
+        assert.deepEqual(line(lines, "ICM cache anchor held-skipped").map((d) => [d.reason, d.row]), [["change-point", "msg1"]])
+    })
+    it("review r8 S03: the held request's re-render carries the hold, and only its prepared answer is counted", () => {
+        const { log } = logged()
+        const { anchors, slot, s } = applying(log)
+        assert.equal(anchors.project(slot, facts(s, "c", 12, reading("b", 12)), [], null, log), "ctx_k5")
+        const rerender = { ...facts(s, "c", 12, reading("b", 12)), request: { messages: [...s.messages], model: { provider: "anthropic" } } }
+        assert.equal(anchors.project(slot, rerender, [], null, log), "ctx_k5", "a floor re-render: same request and attempt, a new array")
+        anchors.prepared(slot, rerender, log)
+        assert.equal(anchors.inspect(slot)!.held?.dispatches, 1)
+        assert.equal(anchors.project(slot, facts(s, "c", 12, reading("b", 12), 1), [], null, log), "ctx_k5", "a retry within the cap")
+    })
+    it("review r8 S03: an application in the held request's response starts its own cycle from its own staged evidence", () => {
+        const { lines, log } = logged()
+        const { anchors, slot, s } = holding(log)
+        assert.equal(anchors.project(slot, facts(s, "d", 12, reading("c", 12)), [prune(2, ["s8"])], s.basis, log), "msg7", "the hold's successor, staged")
+        anchors.prepared(slot, facts(s, "d", 12), log)
+        anchors.applied(slot, 13, 8, quiet, "arm", log)
+        assert.equal(anchors.project(slot, facts(s, "e", 13, reading("d", 12)), [], null, log), "msg7", "the second applying request")
+        anchors.prepared(slot, facts(s, "e", 13), log)
+        assert.equal(anchors.project(slot, facts(s, "f", 13, reading("e", 13)), [], null, log), "msg7", "its successor holds the second row")
+        anchors.prepared(slot, facts(s, "f", 13), log)
+        assert.deepEqual(line(lines, "ICM cache anchor dispatched").map((d) => [d.assistantMessageID, d.source, d.row]).slice(2),
+            [["c", "held", "ctx_k5"], ["d", "staged", "msg7"], ["e", "pending", "msg7"], ["f", "held", "msg7"]])
     })
 })
