@@ -265,7 +265,7 @@ the model does not see those notes.
 On an acf-opencode host whose context API advertises the `cache-anchor` feature, ICM names in each request's
 preparation, while a management queue is staged, on the first request after it is applied and on that request's
 successor, the last conversation row the application will leave unchanged; a retried request repeats its
-declaration. On an eligible Anthropic request OpenCode can keep a cache breakpoint on that row, so the requests after
+declaration while it is still eligible. On an eligible Anthropic request OpenCode can keep a cache breakpoint on that row, so the requests after
 the application can read the unchanged history from cache ([acf-opencode](acf-opencode.md)). It changes no message
 content and nothing the model sees.
 

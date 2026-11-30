@@ -423,8 +423,9 @@ interface SessionAnchors {
     /** The staged anchor that went out on a prepared request, for the queue it was computed from (D13; r2 M03), the
      * record watermark it went out at, and the render revision it presented (review r3 M02). */
     dispatched?: Anchor & { readonly key: string; readonly watermark?: number; readonly revision: number }
-    /** `witness`: the latest final preparation that carried this pending anchor (review r8 M01): Core binds a reading to
-     * its request's final preparation by assistant message, attempt and render revision. */
+    /** `witness`: the latest final preparation, if it carried this pending anchor (review r8 M01): Core binds a reading to
+     * its request's final preparation by assistant message, attempt and render revision. A later final preparation that
+     * did not carry it ends the witness (r8 fold check). */
     pending?: { readonly anchor: Anchor; readonly revision: number; dispatches: number
         witness?: { readonly assistantMessageID: string; readonly attempt: number; readonly revision: number } }
     /** R14: the pending anchor the applying request carried, held on that request's successor, the request whose reading
@@ -646,7 +647,7 @@ export function createCacheAnchors<Slot extends object>() {
                     // own, its final preparation by assistant message, attempt and render revision (review r8 M01). A
                     // reading of another request, such as an unanchored recovery after a refusal, proves no carried row.
                     const witness = pending.witness, reading = input.reading
-                    if (!witness) skipHold("not-dispatched", pending.anchor.row)
+                    if (!witness) skipHold(pending.dispatches > 0 ? "unwitnessed" : "not-dispatched", pending.anchor.row)
                     else if (reading.assistantMessageID !== witness.assistantMessageID || reading.attempt !== witness.attempt
                         || reading.revision !== witness.revision || input.assistantMessageID === witness.assistantMessageID)
                         skipHold("unwitnessed", pending.anchor.row)
@@ -714,6 +715,10 @@ export function createCacheAnchors<Slot extends object>() {
             state.declared = undefined
             state.none = undefined
             const request = { attempt: input.attempt, assistantMessageID: input.assistantMessageID }
+            // r8 fold check: a final preparation that did not carry the pending row ends its witness, so a later reading of
+            // the request before it cannot start a hold one request late.
+            if (state.pending && !(answered(declared) && declared!.source === "pending" && declared!.anchor === state.pending.anchor))
+                state.pending.witness = undefined
             // One line per prepared request, for joining each provider cache read to what ICM declared on it (debug only).
             if (!answered(declared)) {
                 log?.debug("ICM cache anchor none", answered(none)

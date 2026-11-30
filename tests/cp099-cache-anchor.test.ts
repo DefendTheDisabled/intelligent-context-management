@@ -982,6 +982,23 @@ describe("CP-ctx-099 R14: the applying request's row, held on the next request",
             assert.equal(run.anchors.project(run.slot, facts(run.s, id, 13, binding, 2), [], null, log), undefined, id)
             assert.deepEqual(line(lines, "ICM cache anchor held-skipped").map((d) => d.reason), ["unwitnessed"], id)
         }
+        // r8 fold check: B succeeded with the row; its successor C went out unanchored (no project answer) and was refused;
+        // the recovery D still reads B. C was B's successor, so D holds nothing. Without C, D would hold the row.
+        for (const intervening of [true, false]) {
+            ;({ lines, log } = logged())
+            run = applying(log)
+            if (intervening) run.anchors.prepared(run.slot, facts(run.s, "c", 12), log)
+            assert.equal(run.anchors.project(run.slot, facts(run.s, "d", 12, reading("b", 12)), [], null, log), intervening ? undefined : "ctx_k5")
+            assert.deepEqual(line(lines, "ICM cache anchor held-skipped").map((d) => d.reason), intervening ? ["unwitnessed"] : [], String(intervening))
+        }
+        // A final preparation that declared a staged row instead also ends the witness (C's reading has no bound revision,
+        // so it starts nothing itself).
+        ;({ lines, log } = logged())
+        run = applying(log)
+        assert.equal(run.anchors.project(run.slot, facts(run.s, "c", 12, reading("b")), [prune(2, ["c2"])], run.s.basis, log), "msg1", "C declares an earlier staged row")
+        run.anchors.prepared(run.slot, facts(run.s, "c", 12), log)
+        assert.equal(run.anchors.project(run.slot, facts(run.s, "d", 12, reading("b", 12)), [], null, log), undefined)
+        assert.deepEqual(line(lines, "ICM cache anchor held-skipped").map((d) => d.reason), ["unwitnessed"])
         // Control: B's retry carried the row too; its successor holds it, and the retry took no follow-on slot.
         ;({ lines, log } = logged())
         run = applying(log)
@@ -1025,7 +1042,7 @@ describe("CP-ctx-099 R14: the applying request's row, held on the next request",
         assert.equal(anchors.inspect(slot)!.held?.dispatches, 1)
         assert.equal(anchors.project(slot, facts(s, "c", 12, reading("b", 12), 1), [], null, log), "ctx_k5", "a retry within the cap")
     })
-    it("review r8 S03: an application in the held request's response starts its own cycle from its own staged evidence", () => {
+    it("review r8 S03: an application after the hold is spent starts its own cycle from its own staged evidence", () => {
         const { lines, log } = logged()
         const { anchors, slot, s } = holding(log)
         assert.equal(anchors.project(slot, facts(s, "d", 12, reading("c", 12)), [prune(2, ["s8"])], s.basis, log), "msg7", "the hold's successor, staged")

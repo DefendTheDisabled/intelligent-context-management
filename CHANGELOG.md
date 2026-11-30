@@ -25,8 +25,9 @@ tool schemas and notices, the configuration schema and the host pin are unchange
   that request's own breakpoint.
 - **What ICM now declares.** The row the applying request carried is declared again on its successor, whether or not
   the applying response had thinking, and on no later request: another application starts its own anchor. ICM knows
-  the successor by its reading: the usage of the very request and attempt that carried the row. So nothing is held
-  after a request whose final attempt went out without the row, or after a refusal's recovery that did. The row is
+  the successor by its reading: the usage of the very request and attempt that carried the row, with no other request
+  prepared between them. So nothing is held after a request whose final attempt went out without the row, or after a
+  recovery that did not carry it. The row is
   not declared there when a newly staged queue has its own row, which takes its place; when a staged change starts
   at or before it, or at a place ICM cannot locate; when the request no longer presents it; or when OpenCode would
   not key it. A walked-back row is declared as walked back. Whether the successor then reads up to it is for the
