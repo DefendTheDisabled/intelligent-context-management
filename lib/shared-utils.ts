@@ -310,6 +310,18 @@ export const isMessageOutsideModelView = (
 export const isReplayExcluded = (msg: WithParts): boolean => msg.host?.row.replayExcluded === true
 
 /**
+ * CP-ctx-101 C8 (review S3, R3-B2): Core sends no reasoning from a row whose reasoning it drops (`host/v2/replay.ts`
+ * `dropsReasoning`: any error, or interrupted reasoning), so every reader that values the request carries none either:
+ * the presented copy (`policy-view.ts::cleanSources`), the application views (`application-accounting.ts::countingForm`)
+ * and compress's staging estimate (`compress.ts::computeLiveRemoved`). Drop only: no `native` mirror (CP-ctx-101 D3).
+ * Returns the message itself when nothing is dropped.
+ */
+export const withoutDroppedReasoning = (msg: WithParts): WithParts =>
+    msg.host?.row.reasoningDropped && msg.parts.some((part) => part.type === "reasoning")
+        ? { ...msg, parts: msg.parts.filter((part) => part.type !== "reasoning") }
+        : msg
+
+/**
  * Which host prompt may ICM treat as the CURRENT TURN?
  *
  * ROUTED BY CP-040 DR-1 to `isIcmTurnBoundaryMessage`, replacing a negated

@@ -13,7 +13,7 @@ import type { RecordApplicationValuation } from "./records/tool-bridge"
 import type { CountingView } from "./canonical-counting"
 import type { AccountingRequestData } from "./accounting-contract"
 import type { Reading } from "./owner-contract"
-import { isNativelyCompacted, isReplayExcluded } from "../../shared-utils"
+import { isNativelyCompacted, isReplayExcluded, withoutDroppedReasoning } from "../../shared-utils"
 import { guardRemovalApplication } from "../../accounting/removal-guard"
 import { omitsReasoningCredit, resolveRemovalRoute } from "../../messages/reasoning-credit"
 import { composeReadingDelta } from "./restoration-pricing"
@@ -36,8 +36,7 @@ import { unloadedLeaves } from "./row-index"
  */
 export function countingForm(message: WithParts, strip: boolean): WithParts {
     let parts: WithParts["parts"] | undefined
-    const kept = message.host?.row.reasoningDropped
-        ? message.parts.filter((part) => part.type !== "reasoning") : message.parts
+    const kept = withoutDroppedReasoning(message).parts
     if (kept !== message.parts) parts = kept
     kept.forEach((part, index) => {
         let next: typeof part | undefined

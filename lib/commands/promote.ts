@@ -523,6 +523,15 @@ function promoteCompoundRef(
         deliveryStep: () => number | undefined
     },
 ): { success: boolean; line?: string; error?: string } {
+    // CP-ctx-101 S1 / review R3-S1: an output in a row Core sends nothing of (`isReplayExcluded`) is in no tool part of
+    // the agent's conversation. Answered first, from the ref's resolved parent, before ambiguity, the admission map, the
+    // tool cache or the active form, so no hidden sibling is described and no cached entry can mint a grant or a ref.
+    const parentTarget = resolved ? undefined : views.refs().resolveParent(ref)
+    const parentId = resolved?.parent.info.id ?? (parentTarget?.kind === "parent" ? parentTarget.target.parentMessageId : undefined)
+    const parentRow = resolved?.parent ?? (parentId ? messages.find((m) => m.info.id === parentId) : undefined)
+    if (parentRow && isReplayExcluded(parentRow)) {
+        return { success: false, error: ABSENT_REJECT(ref) }
+    }
     // An identity-ambiguous compound ref is refused before the admission map is read, so promotion
     // answers it the way `preserve` and the body tools do. The map's binding cannot decide it: for
     // identical stripped forms that binding is arbitrary. A message-scale expansion supplies its
@@ -560,12 +569,10 @@ function promoteCompoundRef(
         // ordinary case for a protected target.
         return { success: false, error: ABSENT_REJECT(ref) }
     }
-    // CP-ctx-101 S1: an output in a refused response is never sent, so no tool part matches it in the agent's
-    // conversation. Answered before the tool cache and the active form, so a cached entry cannot mint a grant or a ref.
-    const parentId = resolved?.parent.info.id ?? occurrence?.parentMessageId
-    const parentRow = resolved?.parent ?? (parentId ? messages.find((m) => m.info.id === parentId) : undefined)
-    if (parentRow && isReplayExcluded(parentRow)) {
-        return { success: false, error: ABSENT_REJECT(ref) }
+    // The map can name an output whose parent the grammar did not resolve; its occurrence parent answers the same way.
+    if (!parentRow && occurrence?.parentMessageId) {
+        const mapped = messages.find((m) => m.info.id === occurrence.parentMessageId)
+        if (mapped && isReplayExcluded(mapped)) return { success: false, error: ABSENT_REJECT(ref) }
     }
 
     const entry = state.toolParameters.get(callID)
@@ -1238,7 +1245,9 @@ function promoteMessageRef(
 
     // Find the message in the array
     const msg = messages.find((m) => m.info.id === rawId)
-    if (!msg) {
+    // CP-ctx-101 review R3-S1: Core sends nothing of a replay-excluded row and plans it no label, so no message in the
+    // agent's conversation carries that <icm-id>; answered before any expansion names its hidden outputs.
+    if (!msg || isReplayExcluded(msg)) {
         failures.push(`${msgRef}: no message with that <icm-id> — check the tag.`)
         return { successes, failures }
     }

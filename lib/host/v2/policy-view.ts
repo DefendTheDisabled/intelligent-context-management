@@ -15,7 +15,7 @@ import { handoverBoundaryOf, scopeToHandover, scopeHandoverBodies, rejectHandedO
 import { decodeIcmV2State } from "./state"
 import { buildToolIdList, generateStableId, stripIcmMessageIdTags } from "../../messages/utils"
 import { formatMessageRef } from "../../ref-grammar"
-import { isNativelyCompacted, isReplayExcluded } from "../../shared-utils"
+import { isNativelyCompacted, isReplayExcluded, withoutDroppedReasoning } from "../../shared-utils"
 import { mapRows, rawFreezeActive, sealRawRows, type StoredRow } from "./evidence"
 import { sealMessagesForIndex } from "../../messages/active-representation"
 import {
@@ -91,10 +91,9 @@ export function observePreparedPopulation(
 export function cleanSources(messages: readonly WithParts[], enabled: boolean): WithParts[] {
     return messages.map((message) => {
         const row = message.host?.row
-        // CP-ctx-101 S3: Core replays no reasoning from a failed or interrupted row (`host/v2/replay.ts::dropsReasoning`),
-        // so the presented view carries none, as the application views already do (`countingForm`). Staging then values
-        // what execution values.
-        const kept = row?.reasoningDropped ? message.parts.filter((part) => part.type !== "reasoning") : message.parts
+        // CP-ctx-101 C8: Core replays no reasoning from a failed or interrupted row, so the presented view carries none
+        // (`withoutDroppedReasoning`, shared with the application views and compress's staging estimate).
+        const kept = withoutDroppedReasoning(message).parts
         if (!enabled) return kept === message.parts ? message : { ...message, parts: kept }
         const sourceText = row && row.type !== "location-switched" && !row.nativeWindow
         let parts: WithParts["parts"] | undefined = kept === message.parts ? undefined : kept

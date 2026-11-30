@@ -619,17 +619,21 @@ export function resolveRange(
     const toolSeen = new Set<string>()
     const requiredBlockIds: number[] = []
     const requiredBlockSeen = new Set<number>()
-    // CP-ctx-101 B1: refused rows inside the range, kept out of the selection but still searched for block anchors.
-    const unsentInRange = new Set<string>()
+    // CP-ctx-101 B1 / review R3-B1: a row Core sends nothing of is not selected, so a range never omits it afresh and
+    // never takes its outputs. One exception keeps a visible block rewritable: a row that anchors an active block (an
+    // older build could anchor one there) is already omitted under that block, so it joins the range as that block's
+    // anchor, exactly as an ordinary anchor row does, and the range consumes the block. Its outputs are still not taken.
+    let blockAnchorIds: Set<string> | undefined
 
     for (let index = startRawIndex; index <= endRawIndex; index++) {
         const rawMessage = context.rawMessages[index]
         if (!rawMessage) {
             continue
         }
-        if (isReplayExcluded(rawMessage)) {
-            unsentInRange.add(rawMessage.info.id)
-            continue
+        const unsent = isReplayExcluded(rawMessage)
+        if (unsent) {
+            blockAnchorIds ??= new Set(Array.from(context.summaryByBlockId.values(), (summary) => summary.anchorMessageId))
+            if (!blockAnchorIds.has(rawMessage.info.id)) continue
         }
         // CP-040 §4.1 — admit visible host messages to the RANGE. This is the site whose prior
         // behavior `compress.ts`'s per-message veto comment relied on: it used to drop every
@@ -644,6 +648,7 @@ export function resolveRange(
             messageSeen.add(messageId)
             messageIds.push(messageId)
         }
+        if (unsent) continue
 
         const parts = Array.isArray(rawMessage.parts) ? rawMessage.parts : []
         for (const part of parts) {
@@ -661,7 +666,7 @@ export function resolveRange(
     const rangeMessageIdSet = new Set(messageIds)
     const summariesInRange: Array<{ blockId: number; rawIndex: number }> = []
     for (const summary of context.summaryByBlockId.values()) {
-        if (!rangeMessageIdSet.has(summary.anchorMessageId) && !unsentInRange.has(summary.anchorMessageId)) {
+        if (!rangeMessageIdSet.has(summary.anchorMessageId)) {
             continue
         }
 

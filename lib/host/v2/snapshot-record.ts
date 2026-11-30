@@ -41,14 +41,23 @@ export const SNAPSHOT_CONTENT_FIELDS: readonly string[] = Object.freeze([
     "promptCacheKey",
 ])
 const KEPT = new Set(SNAPSHOT_CONTENT_FIELDS)
-/** CP-ctx-101 S5: Core types these knobs but does not check them at runtime (`mergeGeneration` copies by key), so the
- * capture keeps only the shapes `GenerationOptionsFields` declares: a finite number, and `stop` as strings. Any other
- * value is written as omitted, so a value of another shape cannot carry content the allowlist was not opened for. */
+/** CP-ctx-101 S5 (review R3-S4): Core types these knobs but does not check them at runtime (`mergeGeneration` copies
+ * by key), so the capture keeps only the shapes `GenerationOptionsFields` declares: a finite number, and `stop` as an
+ * array of strings, rebuilt as a fresh plain array so nothing but those strings is serialized (no holes, no custom
+ * serialization). Any other value, a bare stop string included, is written as omitted, so a value of another shape
+ * cannot carry content the allowlist was not opened for. Other kept fields return unchanged. */
 const NUMBER_KNOBS = new Set(["maxTokens", "temperature", "topP", "topK", "frequencyPenalty", "presencePenalty", "seed"])
-const knobShaped = (key: string, value: unknown): boolean => {
-    if (NUMBER_KNOBS.has(key)) return typeof value === "number" && Number.isFinite(value)
-    if (key === "stop") return typeof value === "string" || (Array.isArray(value) && value.every((item) => typeof item === "string"))
-    return true
+const OMITTED = Object.freeze({ icm: "omitted" })
+const keptValue = (key: string, value: unknown): unknown => {
+    if (NUMBER_KNOBS.has(key)) return typeof value === "number" && Number.isFinite(value) ? value : OMITTED
+    if (key !== "stop") return value
+    if (!Array.isArray(value)) return OMITTED
+    const copy: string[] = []
+    for (let index = 0; index < value.length; index++) {
+        if (!Object.prototype.hasOwnProperty.call(value, index) || typeof value[index] !== "string") return OMITTED
+        copy.push(value[index])
+    }
+    return copy
 }
 
 export type SnapshotFigure =
@@ -212,7 +221,7 @@ export function projectRequest(request: unknown, facts: SnapshotFacts | null): R
     for (const key of names(request)) {
         const value = read(request, key)
         if (value === undefined) continue
-        if (KEPT.has(key)) out[key] = knobShaped(key, value) ? value : { icm: "omitted" }
+        if (KEPT.has(key)) out[key] = keptValue(key, value)
         else if (key === "model") out[key] = describeModel(value, facts)
         else if (key === "http") out[key] = describeHttp(value)
         else if (key === "providerOptions") out[key] = { icm: "keys", keys: names(value) }

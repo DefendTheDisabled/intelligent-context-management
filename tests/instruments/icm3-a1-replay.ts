@@ -24,6 +24,9 @@ export type ReplayAnswer = {
     sources: string[]
     /** Per converted message, its text content joined (CP-ctx-101 review S3: what a row's own messages say). */
     texts: string[]
+    /** Per job row ID, whether Core's real label plan (acf/context/labels.ts `plan`) gives the row a label
+     * (CP-ctx-101 review R3-B2: ICM's no-label mirror is tied to this rule). */
+    labelled: Record<string, boolean>
     /** Per converted message: its source row and the encrypted payloads of its reasoning parts. */
     reasoning: { source: string; encrypted: (string | null)[] }[]
     /** Per converted message, when lowered: the encrypted_content of each Responses reasoning item. */
@@ -34,6 +37,7 @@ export function replayWithV2(jobs: ReplayJob[], prepared = converterSetup()): Re
     const { env, source } = prepared
     const entry = pathToFileURL(join(source, "packages/core/src/session/runner/to-llm-message.ts")).href
     const responses = pathToFileURL(join(source, "packages/ai/src/protocols/open-responses.ts")).href
+    const labels = pathToFileURL(join(source, "packages/core/src/acf/context/labels.ts")).href
     const program = `
         const blocked = () => { throw new Error("A1 replay probe attempted network/process work") }
         globalThis.fetch = blocked
@@ -41,6 +45,8 @@ export function replayWithV2(jobs: ReplayJob[], prepared = converterSetup()): Re
         Bun.spawnSync = blocked
         const { toLLMMessagesWithSources } = await import(${JSON.stringify(entry)})
         const { lowerMessages } = await import(${JSON.stringify(responses)})
+        const { plan } = await import(${JSON.stringify(labels)})
+        const template = { emit: true, separator: " ", open: "<icm-id>", prefix: "msg", blockPrefix: "b", minDigits: 4, close: "</icm-id>" }
         const { Effect } = await import("effect")
         const jobs = JSON.parse(await Bun.stdin.text())
         const outputs = jobs.map((job) => {
@@ -69,7 +75,9 @@ export function replayWithV2(jobs: ReplayJob[], prepared = converterSetup()): Re
             }) : undefined
             const texts = result.messages.map((message) => typeof message.content === "string" ? message.content
                 : message.content.filter((part) => part.type === "text").map((part) => part.text).join(""))
-            return { sources: result.sources, texts, reasoning, ...(lowered ? { lowered } : {}) }
+            const labelled = Object.fromEntries(job.rows.map((row, index) => [row.id,
+                plan([{ seq: index + 1, message: row }], new Map([[row.id, index + 1]]), template).length > 0]))
+            return { sources: result.sources, texts, labelled, reasoning, ...(lowered ? { lowered } : {}) }
         })
         console.log(JSON.stringify(outputs))
     `

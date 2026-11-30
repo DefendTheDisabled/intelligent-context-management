@@ -64,23 +64,38 @@ test("A1-R: ICM's replayExcluded agrees with the merged host's converter on ever
     assert.ok(failed.texts[failed.sources.indexOf("msg_r_failed")]?.includes("answer from msg_r_failed"), "its text is sent")
 })
 
-// Review S3: the two other shapes where a row's own content is not what the request carries.
-test("A1-R (review S3): a failed reasoning-only row sends nothing and ICM presents nothing of it; a refused row's snapshot recovery note is Core's own item", () => {
-    const reasoningOnly = row("msg_r_thought", { finish: "error", error: { type: "provider.error", message: "upstream 500" } }, [
-        { type: "reasoning", text: "thinking aloud", native: { itemId: "rs_t", reasoningEncryptedContent: ENC }, time: { created: 1_000, completed: 1_000 } },
-    ])
+// Review S3 / R3-B2: a failed row with nothing left to send. ICM's rule is Core's own label rule (labels.ts `plan`): a
+// failed, non-abort row with no tool and no non-empty text gets no label and converts to nothing. Each case runs Core's
+// real converter AND its real label plan, so this fails if Core changes either.
+const failedFamily: { name: string; row: StoredRow; excluded: boolean }[] = [
+    { name: "failed, reasoning only", excluded: true, row: row("msg_f_thought", { finish: "error", error: { type: "provider.error", message: "upstream 500" } }, [
+        { type: "reasoning", text: "thinking aloud", native: { itemId: "rs_t", reasoningEncryptedContent: ENC }, time: { created: 1_000, completed: 1_000 } }]) },
+    { name: "failed, empty text", excluded: true, row: row("msg_f_empty", { finish: "error", error: { type: "provider.error", message: "upstream 500" } }, [
+        { type: "text", text: "" }]) },
+    { name: "aborted, reasoning only CONTROL (label-only message)", excluded: false, row: row("msg_f_aborted", { finish: "error", error: { type: "aborted", message: "interrupted" } }, [
+        { type: "reasoning", text: "thinking aloud", time: { created: 1_000 } }]) },
+    { name: "failed, with text CONTROL", excluded: false, row: row("msg_f_text", { finish: "error", error: { type: "provider.error", message: "upstream 500" } }, [
+        { type: "reasoning", text: "thinking", time: { created: 1_000, completed: 1_000 } }, { type: "text", text: "partial answer" }]) },
+    { name: "failed, with a tool CONTROL", excluded: false, row: row("msg_f_tool", { finish: "error", error: { type: "provider.error", message: "upstream 500" } }, [
+        tool("call_f_tool", "a result")]) },
+]
+
+test("A1-R (review R3-B2): ICM's unsent rule for failed rows is Core's label rule, and such a row converts to nothing", () => {
+    const answers = replayWithV2(failedFamily.map(({ name, row }) => ({ name, rows: [user(`u_${row.id}`), row], model: GPT })))
+    failedFamily.forEach(({ name, row, excluded }, index) => {
+        const answer = answers[index]
+        assert.equal(answer.labelled[row.id], !excluded, `${name}: Core's label plan ${excluded ? "suppresses" : "gives"} a label`)
+        assert.equal(replayExcluded(row), !answer.labelled[row.id], `${name}: ICM's rule follows Core's label plan`)
+        if (excluded) assert.ok(!answer.sources.includes(row.id), `${name}: Core converts nothing of it`)
+        assert.equal(mapSourceRow("ses_a1r", row)?.host?.row.replayExcluded === true, excluded, `${name}: the mapped host flag`)
+    })
+})
+
+test("A1-R (review S3): a refused row's snapshot recovery note is Core's own item, not the row's content", () => {
     const resumed = row("msg_r_resumed", { finish: "content-filter", snapshotNotice: { resumed: true } })
-    const [thought, recovered] = replayWithV2([
-        { name: "failed reasoning-only", rows: [user("u_t"), reasoningOnly], model: GPT },
-        { name: "refused with a snapshot recovery note", rows: [user("u_s"), resumed], model: GPT },
-    ])
-    assert.ok(!thought.sources.includes("msg_r_thought"), "Core sends nothing from a failed reasoning-only row")
-    assert.equal(replayExcluded(reasoningOnly), false, "it is not a refusal: ICM keeps its stored row in view")
-    const [presented] = cleanSources([mapSourceRow("ses_a1r", reasoningOnly)!], true)
-    assert.deepEqual(presented.parts.filter((part) => part.type !== "step-start" && part.type !== "step-finish"), [],
-        "ICM's presented form carries none of its content either (S3)")
-    // The recovery note is sourced to the refused row but is none of its content: ICM leaves it unmodelled, as for
-    // every row that carries one, and the row stays outside the model view (CP-ctx-101 §10).
+    const [recovered] = replayWithV2([{ name: "refused with a snapshot recovery note", rows: [user("u_s"), resumed], model: GPT }])
+    // The note is sourced to the refused row but is none of its content: ICM leaves it unmodelled, as for every row that
+    // carries one, and the row stays outside the model view (CP-ctx-101 §10).
     const own = recovered.sources.flatMap((source, index) => (source === "msg_r_resumed" ? [recovered.texts[index]] : []))
     assert.deepEqual(own, ["[Snapshot] Capture is working again."], "Core sends only its recovery note from the refused row")
     assert.equal(replayExcluded(resumed), true)
@@ -233,19 +248,108 @@ test("T1-d: a compress range spanning a refused row selects only what Core sends
             // Review B1: the selection itself, not only its price, leaves the refused row and its output alone.
             assert.deepEqual([...op.manageableMessageIds].sort(), ["msg_fail", "msg_ok"], "the range's selected messages")
             assert.deepEqual([...op.manageableToolIds].sort(), ["call_fail", "call_ok"], "the range's selected outputs")
-            planned.push(op.plannedTokens as number)
+            // Review R3-S3: the queued estimate is `plannedDelta` (`plannedTokens` is only a log field).
+            assert.equal(op.tool, "compress")
+            assert.ok(Number.isFinite(op.plannedDelta) && op.plannedDelta > 0, `PREMISE: a valued plan (${op.plannedDelta})`)
+            planned.push(op.plannedDelta as number)
             const executed = String(await h.execute("_t1d"))
             assert.match(executed, /^Executed: 1 op/, executed.split("\n")[0])
-            // Review S2: what execution installs, not only what staging planned.
+            // Review S2 / R3-S2: what execution installs, not only what staging planned. `beforePost` is the application's
+            // absolute post-reading price: a refused row the views kept would be re-appended there beside Core's frame.
             const view = await h.core.domain.view(h.sid, { presented: false })
             const commit = [...view.commits].reverse().find((entry) => (entry.delta as AccountingDelta | undefined)?.raw)
-            const removal = decodeAccountingDelta(commit!.delta)!.scopes?.find((scope) => scope.removal)?.removal
-            assert.ok(removal, "PREMISE: the application stored its removal scope")
-            installed.push(removal)
+            const scope = decodeAccountingDelta(commit!.delta)!.scopes?.find((entry) => entry.removal)
+            assert.ok(scope?.removal, "PREMISE: the application stored its removal scope")
+            installed.push({ removal: scope.removal, beforePost: scope.beforePost })
         } finally { await h.close() }
     }
     assert.equal(planned[0], planned[1], "the refused row's text adds nothing to the planned removal")
-    assert.deepEqual(installed[0], installed[1], "nor to the removal execution installs")
+    assert.deepEqual(installed[0], installed[1], "nor to the removal execution installs, nor to its post-reading price")
+})
+
+test("C8 (review R3-B2): reasoning Core drops from a failed row adds nothing to what compress plans or installs", async () => {
+    const answers: { planned: number; line: string | null; removal: unknown }[] = []
+    for (const withReasoning of [false, true]) {
+        const h = await refusedScene(false)
+        try {
+            if (withReasoning) await h.complete("msg_fail", undefined, [
+                { type: "reasoning", text: "a long deliberation the provider never saw again ".repeat(120), time: { created: 1, completed: 1 } },
+                { type: "text", text: "failed turn text" }, tool("call_fail", "output of the failed turn"),
+            ], { finish: "error", error: { type: "provider.error", message: "upstream 500" } })
+            await h.prepare("msg_entry")
+            await h.complete("msg_entry", 18200)
+            const refs = h.state().messageRefs.byRawId
+            const staged = await stageCompress(h, "msg_cp7", refs.get("msg_fail")!, refs.get("msg_ok")!)
+            const op = h.state().stagedOps[0] as any
+            assert.ok(op && Number.isFinite(op.plannedDelta), `staged (${staged.split("\n")[0]})`)
+            assert.match(String(await h.execute("_c8")), /^Executed: 1 op/)
+            const view = await h.core.domain.view(h.sid, { presented: false })
+            const commit = [...view.commits].reverse().find((entry) => (entry.delta as AccountingDelta | undefined)?.raw)
+            answers.push({ planned: op.plannedDelta, line: /Planned reduction: [^\n.]*/.exec(staged)?.[0] ?? null,
+                removal: decodeAccountingDelta(commit!.delta)!.scopes?.find((scope) => scope.removal)?.removal })
+        } finally { await h.close() }
+    }
+    assert.equal(answers[1].planned, answers[0].planned, "the planned removal is the same with and without the dropped reasoning")
+    assert.equal(answers[1].line, answers[0].line, "so is the answer the agent reads")
+    assert.deepEqual(answers[1].removal, answers[0].removal, "and the removal execution installs")
+})
+
+test("T1 (review R3-S1): promote answers a refused message ref and a colliding refused pair without describing hidden outputs", async () => {
+    const h = await refusedScene(true)
+    try {
+        await h.complete("msg_ref", undefined, [{ type: "text", text: "refused turn text" },
+            tool("call_refaaa1", "first hidden output"), tool("call_refaaa2", "second hidden output")], { finish: "content-filter" })
+        await h.prepare("msg_entry")
+        const refs = h.state().messageRefs.byRawId
+        const promote = async (args: string[]) => (await handlePromote({ client: {}, state: h.state(), config: h.config,
+            logger: h.toolContext.logger, sessionId: h.sid, messages: (await h.services.toolBridge.readPolicyView(h.sid)).rawMessages, args } as any)).message
+        const colliding = await promote([`${refs.get("msg_ref")}-refaaa`])
+        assert.match(colliding, /no matching tool part in the conversation/, colliding)
+        assert.doesNotMatch(colliding, /ambiguous|candidates/, "no hidden siblings are described")
+        const compressHolds = (h.config.tools.compress as any).protectedTools
+        for (const hold of [false, true]) {
+            ;(h.config.tools.compress as any).protectedTools = hold ? [...(compressHolds ?? []), "read"] : compressHolds
+            const message = await promote([refs.get("msg_ref")!])
+            assert.match(message, /no message with that <icm-id>/, `hold ${hold}: ${message}`)
+            assert.doesNotMatch(message, /refaaa/, `hold ${hold}: no hidden output is named`)
+        }
+        ;(h.config.tools.compress as any).protectedTools = compressHolds
+        // CONTROL: the visible failed row's message ref still expands.
+        const control = await promote([refs.get("msg_fail")!])
+        assert.doesNotMatch(control, /no message with that <icm-id>/, control)
+    } finally { await h.close() }
+})
+
+test("B1 (review R3-B1): a visible block anchored on a row that became unsent can still be rewritten by itself", async () => {
+    const h = await refusedScene(false)
+    try {
+        await h.prepare("msg_entry")
+        await h.complete("msg_entry", 18200)
+        // An older build could anchor a block on such a row: compress [msg_fail..msg_ok] while msg_fail is still sent.
+        const refs = h.state().messageRefs.byRawId
+        const seeded = await stageCompress(h, "msg_cp5", refs.get("msg_fail")!, refs.get("msg_ok")!)
+        assert.equal(h.state().stagedOps.length, 1, `seed staged (${seeded.split("\n")[0]})`)
+        assert.match(String(await h.execute("_seed")), /^Executed: 1 op/)
+        // The block's anchor row now reads as Core sends nothing of it (a refused response).
+        await h.complete("msg_fail", undefined, [{ type: "text", text: "failed turn text" }], { finish: "content-filter" })
+        const args = { topic: "evidence", content: { startId: "b1", endId: "b1", summary: "The rewritten account of the failed and ordinary turns." }, replace: ["b1"] }
+        await h.prepare("msg_cp6")
+        h.append({ id: "msg_cp6", type: "assistant", agent: "build", model, time: { created: now(h), completed: now(h) + 1 },
+            content: [tool("call_msg_cp6", "staged", "compress", args)], finish: "tool-calls" })
+        const view = (await h.services.toolBridge.readPolicyView(h.sid)) as any
+        assert.ok(view.rawMessages.find((message: any) => message.info.id === "msg_fail")?.host?.row.replayExcluded, "PREMISE: the anchor is unsent")
+        const rewritten = String(await Promise.resolve(createCompressTool(h.toolContext).execute(args, h.invocation("msg_cp6", "call_msg_cp6")))
+            .catch((error: unknown) => String(error)))
+        assert.equal(h.state().stagedOps.length, 1, `the rewrite stages (${rewritten.split("\n")[0]})`)
+        const op = h.state().stagedOps[0] as any
+        assert.deepEqual(op.consumedBlockIds, [1], "it consumes the block")
+        assert.deepEqual(op.manageableToolIds, [], "it takes no output of the unsent row")
+        assert.match(String(await h.execute("_rewrite")), /^Executed: 1 op/)
+        const next = await h.prepare("msg_next")
+        const text = JSON.stringify(next.request.messages)
+        assert.match(text, /The rewritten account of the failed and ordinary turns/, "the next request carries the rewritten block")
+        assert.doesNotMatch(text, /failed turn text/, "and still nothing of the unsent row")
+    } finally { await h.close() }
 })
 
 test("B1: a compress range holding only a refused row is refused before the queue changes; a boundary naming one moves inward", async () => {

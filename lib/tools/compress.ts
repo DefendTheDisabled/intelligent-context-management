@@ -14,7 +14,7 @@ import type { PluginConfig } from "../config"
 import { loadPrompt } from "../prompts"
 import { getCurrentParams } from "../token-utils"
 import { formatSignedTopologyTokens } from "../messages/topology-surface"
-import { isMessageOutsideModelView } from "../shared-utils"
+import { isMessageOutsideModelView, withoutDroppedReasoning } from "../shared-utils"
 import { buildRawMessageIndex, deriveAppliedCallIndex } from "../messages/active-representation"
 import { candidateCommitSurvival } from "../state/output-authority-candidate-render"
 import { computeOrderedPartIdsFingerprint } from "../state/fingerprints"
@@ -1593,7 +1593,8 @@ export function resolveRemovedMassRepresentation(
         }
         // (2) Removed messages at CURRENT representation: clone just those messages and run the
         //     real applyManagement() once with a disabled logger (no log pollution of the session daily file).
-        const onlyRemoved = rawMessages.filter((mm) => removedIds.has(mm.info.id))
+        // CP-ctx-101 C8 (review R3-B2): value the removed rows as the request carries them, without reasoning Core drops.
+        const onlyRemoved = rawMessages.filter((mm) => removedIds.has(mm.info.id)).map(withoutDroppedReasoning)
         try {
             removedCopy = structuredClone(onlyRemoved)
         } catch {

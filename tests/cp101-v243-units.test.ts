@@ -14,7 +14,7 @@ import { test } from "node:test"
 import { mapSourceRow, type StoredRow } from "../lib/host/v2/evidence"
 import { replayExcluded } from "../lib/host/v2/replay"
 import { v2Turn } from "../lib/host/v2/source"
-import { projectRequest } from "../lib/host/v2/snapshot-record"
+import { encodeSnapshot, projectRequest } from "../lib/host/v2/snapshot-record"
 import { predictedCoreKey, selectAnchor, toolResultFollowerWalkBack } from "../lib/host/v2/cache-anchor"
 import { isMessageOutsideModelView, isReplayExcluded } from "../lib/shared-utils"
 import { createSessionState } from "../lib/state/state"
@@ -111,19 +111,33 @@ test("C4 T4: the merged request's top-level generation settings are kept; its tr
     assert.deepEqual(projectRequest({ ...request, generation: { maxTokens: 9 } }, null).generation, { maxTokens: 9 })
 })
 
-test("C4 S5: a newly kept knob holding another shape is written as omitted, so it cannot carry content", () => {
+test("C4 S5 (review R3-S4): a newly kept knob in another shape is written as omitted, checked through the encoded record", () => {
     const MARKER = "ZZPLANTEDSECRETZZ"
-    const malformed = projectRequest({
-        model: { id: "gpt-6.2-sol", provider: "openai" }, messages: [],
-        stop: { authorization: `Bearer ${MARKER}` }, temperature: `t-${MARKER}`, seed: Number.NaN, maxTokens: Infinity,
-        topP: [MARKER], topK: { value: 3 },
-    }, null)
-    for (const key of ["stop", "temperature", "seed", "maxTokens", "topP", "topK"])
-        assert.deepEqual(malformed[key], { icm: "omitted" }, `${key}: another shape is omitted`)
-    assert.doesNotMatch(JSON.stringify(malformed), new RegExp(MARKER), "the planted value never reaches the record")
-    // CONTROL: the declared shapes, a stop string included, are kept exactly.
-    const kept = projectRequest({ model: { id: "m", provider: "p" }, stop: "END", seed: 0, temperature: 0 }, null)
-    assert.deepEqual([kept.stop, kept.seed, kept.temperature], ["END", 0, 0])
+    const encode = (request: Record<string, unknown>) =>
+        JSON.parse(encodeSnapshot({ header: {} as any, facts: null, sources: undefined }, request)).request as Record<string, unknown>
+    const sparse = new Array(2)
+    sparse[1] = "END"
+    const serializing = Object.assign(["END"], { toJSON: () => ({ planted: MARKER }) })
+    const cases: [string, Record<string, unknown>, unknown][] = [
+        ["stop object", { stop: { authorization: `Bearer ${MARKER}` } }, { icm: "omitted" }],
+        ["stop scalar", { stop: `END-${MARKER}` }, { icm: "omitted" }],
+        ["stop with a hole", { stop: sparse }, { icm: "omitted" }],
+        ["stop array with its own serialization", { stop: serializing }, ["END"]],
+        ["temperature string", { temperature: `t-${MARKER}` }, { icm: "omitted" }],
+        ["seed NaN", { seed: Number.NaN }, { icm: "omitted" }],
+        ["maxTokens Infinity", { maxTokens: Infinity }, { icm: "omitted" }],
+        ["topP array", { topP: [MARKER] }, { icm: "omitted" }],
+        ["topK object", { topK: { value: 3 } }, { icm: "omitted" }],
+    ]
+    for (const [name, fields, expected] of cases) {
+        const record = encode({ model: { id: "gpt-6.2-sol", provider: "openai" }, messages: [], ...fields })
+        const [key] = Object.keys(fields)
+        assert.deepEqual(record[key], expected, name)
+        assert.doesNotMatch(JSON.stringify(record), new RegExp(MARKER), `${name}: the planted value never reaches the record`)
+    }
+    // CONTROL: the declared shapes are kept exactly, zeros included.
+    const kept = encode({ model: { id: "m", provider: "p" }, stop: ["END", "STOP"], seed: 0, temperature: 0 })
+    assert.deepEqual([kept.stop, kept.seed, kept.temperature], [["END", "STOP"], 0, 0])
 })
 
 // ---- B2 / S3: the step clock and the presented reasoning --------------------------------------------------------
