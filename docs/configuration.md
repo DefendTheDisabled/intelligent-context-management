@@ -276,7 +276,9 @@ ignored, keeping the lower layer's value.
 
 With `debug` on, each prepared request ICM answers writes one line to the session's debug log:
 `ICM cache anchor dispatched` with the declared `row`, or `ICM cache anchor none` with a `reason`, each with
-the request's `attempt` and `assistantMessageID`.
+the request's `attempt` and `assistantMessageID`. Where the last unchanged row ends in a tool result that the
+application will follow with a compressed block, ICM names an earlier row that ends in text instead; the
+dispatched line then also carries `walkback` and `from`, the row it moved from.
 
 ## Protection
 
