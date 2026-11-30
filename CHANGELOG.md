@@ -8,6 +8,31 @@ development session.
 
 ---
 
+## [3.2.0-trial.3] - trial build, not released
+
+3.2.0-trial.2 with one change to how long the cache anchor is declared. ICM's system prompt, tool descriptions, model
+tool schemas and notices, the configuration schema and the host pin are unchanged from trial.2.
+
+### Cache anchor: declared on one more request (CP-ctx-099 Revision 14)
+
+- **The field result.** After an application, the next Claude request sometimes read from cache only through the
+  system prompt and rewrote everything after it, though its bytes matched the applying request's through that
+  request's end: after 46 of 144 applications before the cache anchor (2026-11-26 to 29) and 8 of 53 with it
+  (2026-11-29 to 30). Each lost case followed an applying response with no thinking block: 54 of 60 such responses
+  were followed by a loss, and none of 137 with thinking. In 7 of the 8 losses with the anchor, the applying request
+  had read through the anchor, but the next request did not mark it, and it lay beyond the provider's 20-block
+  lookback from that request's own breakpoint.
+- **What ICM now declares.** The row the applying request carried is declared on the next request too, whether or
+  not the applying response had thinking, and on no later request: another application starts its own anchor. It is
+  not declared there when a newly staged queue has its own row, which takes its place; when a staged change starts at
+  or before it, or at a place ICM cannot locate; when the request no longer presents it; or when OpenCode would not
+  mark it. A walked-back row is declared as walked back. Whether the next request then reads up to it is for the
+  field to show.
+- **Diagnostics.** That request's `ICM cache anchor dispatched` line has `source=held`. Where ICM does not declare
+  the row, `ICM cache anchor held-skipped` gives the `reason`, with the request's `attempt` and `assistantMessageID`.
+  `ICM cache anchor cleared` also reports where a held row ends, `reason=held-spent` on the request after it. Other
+  lines are unchanged.
+
 ## [3.2.0-trial.2] - trial build, not released
 
 3.2.0-trial.1 with one change to where the cache anchor goes. ICM's system prompt, tool descriptions, model tool

@@ -263,9 +263,9 @@ the model does not see those notes.
 ## Cache anchor
 
 On an acf-opencode host whose context API advertises the `cache-anchor` feature, ICM names in each request's
-preparation, while a management queue is staged and on the first request after it is applied, the last
+preparation, while a management queue is staged and on the first two requests after it is applied, the last
 conversation row the application will leave unchanged. On an eligible Anthropic request OpenCode can keep a
-cache breakpoint on that row, so the request after the application can read the unchanged history from cache
+cache breakpoint on that row, so the requests after the application can read the unchanged history from cache
 ([acf-opencode](acf-opencode.md)). It changes no message content and nothing the model sees.
 
 `tools.settings.cacheAnchor` (default `true`) turns it off: with `false`, ICM declares no anchor, and each
@@ -279,7 +279,8 @@ With `debug` on, each prepared request ICM answers writes one line to the sessio
 the request's `attempt` and `assistantMessageID`. Where the last unchanged row ends in a tool result, the next
 message starts with signed thinking and calls a local tool, and the application will put a compressed block
 between them, ICM declares an earlier row with text instead; the dispatched line then also carries `walkback` and
-`from`, the row it moved from.
+`from`, the row it moved from. On the second request after an application the line has `source=held`; where ICM
+does not declare the row there, `ICM cache anchor held-skipped` gives the `reason`.
 
 ## Protection
 
