@@ -183,22 +183,29 @@ export function selectAnchor(earliest: number, messages: readonly Message[], sou
  * marked block in 10 of 11 such cases; text anchors with the same change read 14 of 14. The mechanism is unconfirmed,
  * so the predicate is kept narrow and lives only here. It reads the first part Core's Anthropic lowering emits (blank
  * text emits nothing): signed reasoning is thinking; anything else first, including unsigned or redacted reasoning and
- * native compaction, is not identified as the pattern (review r7 M02). Core keeps a reasoning part's signature only for
- * the model that produced it, under the serving route's metadata key, so a signature under any key is that route's.
+ * native compaction, is not identified as the pattern (review r7 M02). A signature is read as Core's lowering reads it:
+ * `encrypted`, else the signature under the serving request's provider-metadata key (`servingMetadataKey`); a present
+ * but blank `encrypted` wins and is no signature. With no key, nothing is identified.
  */
-export function isToolResultMissFollower(message: Message | undefined): boolean {
+export function isToolResultMissFollower(message: Message | undefined, metadataKey: string | undefined): boolean {
     if (message?.role !== "assistant") return false
     const first = message.content.find((part) => part.type !== "text" || part.text.trim().length > 0)
-    return first?.type === "reasoning" && signedThinking(first)
+    return first?.type === "reasoning" && signedThinking(first, metadataKey)
         && message.content.some((part) => part.type === "tool-call" && part.providerExecuted !== true)
 }
-function signedThinking(part: Message["content"][number]): boolean {
-    const reasoning = part as { readonly encrypted?: unknown; readonly providerMetadata?: Record<string, unknown> }
-    if (typeof reasoning.encrypted === "string" && reasoning.encrypted.trim().length > 0) return true
-    return Object.values(reasoning.providerMetadata ?? {}).some((entry) => {
-        const signature = (entry as { readonly signature?: unknown } | undefined)?.signature
-        return typeof signature === "string" && signature.trim().length > 0
-    })
+function signedThinking(part: Message["content"][number], metadataKey: string | undefined): boolean {
+    const reasoning = part as { readonly encrypted?: string; readonly providerMetadata?: Record<string, unknown> }
+    const fromMetadata = metadataKey === undefined ? undefined
+        : (reasoning.providerMetadata?.[metadataKey] as { readonly signature?: unknown } | undefined)?.signature
+    const signature = reasoning.encrypted ?? (typeof fromMetadata === "string" ? fromMetadata : undefined)
+    return typeof signature === "string" && signature.trim().length > 0
+}
+/** The key Core's Anthropic lowering reads reasoning signatures under: the request route's `providerMetadataKey`, else
+ * its provider (acf-opencode 1375574 `anthropic-messages.ts`). */
+export function servingMetadataKey(request: { readonly model?: unknown }): string | undefined {
+    const model = request.model as { readonly provider?: unknown; readonly route?: { readonly providerMetadataKey?: unknown } } | undefined
+    const key = model?.route?.providerMetadataKey ?? model?.provider
+    return typeof key === "string" ? key : undefined
 }
 /** The `walkback` value on the dispatched debug line when the rule below moved the declaration. */
 export const WALKBACK_TOOL_RESULT_FOLLOWER = "tool-result-follower"
@@ -260,7 +267,7 @@ const NOT_APPLICABLE: WalkBack = { kind: "not-applicable" }
  * user message, the selected anchor is kept: no worse than before.
  */
 export function toolResultFollowerWalkBack(anchor: Anchor, earliest: number, messages: readonly Message[], sources: AnchorSources,
-    seqOf: (row: string) => number | undefined, startsBlock: (row: AnchorRow) => boolean): WalkBack {
+    seqOf: (row: string) => number | undefined, startsBlock: (row: AnchorRow) => boolean, metadataKey: string | undefined): WalkBack {
     const key = predictedCoreKey(messages, sources, anchor.row)
     if (key?.kind !== "tool-result" || sources.get(messages[key.index]!)?.row !== anchor.row
         || messages.findLastIndex((message) => sources.get(message)?.row === anchor.row) !== key.index) return NOT_APPLICABLE
@@ -269,7 +276,7 @@ export function toolResultFollowerWalkBack(anchor: Anchor, earliest: number, mes
         for (const part of message.content) if (part.type === "tool-result" && part.id === key.id) results++
     if (results !== 1) return NOT_APPLICABLE
     const follower = messages[key.index + 1]
-    if (!isToolResultMissFollower(follower)) return NOT_APPLICABLE
+    if (!isToolResultMissFollower(follower, metadataKey)) return NOT_APPLICABLE
     const followerRow = sources.get(follower!)?.row
     if (followerRow === undefined || seqOf(followerRow) !== earliest || !startsBlock(followerRow)) return NOT_APPLICABLE
     let firstUser: number | undefined
@@ -437,7 +444,7 @@ export function createCacheAnchors<Slot extends object>() {
         if (typeof selected === "string") return decline(selected, { earliest: bound.earliest })
         const earliest = bound.earliest
         const walk = toolResultFollowerWalkBack(selected, earliest, input.request.messages, input.sources, table.row,
-            (row) => compressStartsAt(ops, row))
+            (row) => compressStartsAt(ops, row), servingMetadataKey(input.request))
         if (walk.kind === "walked") return walk.anchor
         if (walk.kind === "kept") once(state, log, "ICM cache anchor walk-back kept", { reason: walk.reason, row: selected.row })
         return selected
@@ -647,7 +654,8 @@ export interface ProjectFacts {
     readonly assistantMessageID: string
     readonly attempt: number
     readonly revision: number
-    readonly request: { readonly messages: readonly Message[] }
+    /** Core's `LLMRequest`; only `messages`, and `model` for its provider-metadata key, are read. */
+    readonly request: { readonly messages: readonly Message[]; readonly model?: unknown }
     readonly sources: AnchorSources
     readonly reading?: Reading
 }
