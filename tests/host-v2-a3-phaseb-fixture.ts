@@ -300,7 +300,9 @@ export async function createA3Fixture(options: {
         assert.equal(event.system.length, 2, "actual system prompt appended once")
         if (carrier === "refuse") assert.deepEqual(event.tail, [])
         const final = host.finish([...event.messages, ...event.tail!], presented.labels, converted.sources)
-        const request = { system: event.system, messages: final.messages, tools: [] } as unknown as Omit<LLMRequest, "messages"> & { messages: Message[] }
+        // `model`: the request's provider, whose metadata key Core's Anthropic lowering reads (CP-ctx-099 R13).
+        const request = { system: event.system, messages: final.messages, tools: [], model: { provider: model.providerID } } as unknown as
+            Omit<LLMRequest, "messages"> & { messages: Message[] }
         extra.mutate?.(request, final.sources)
         // Core exposes ONLY surviving canonical identities, never a ghost map after another hook.
         const sources = new Map(request.messages.flatMap((message) => {
