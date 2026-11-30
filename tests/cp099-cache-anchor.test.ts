@@ -2,7 +2,7 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 import {
-    boundTable, compressStartsAt, createCacheAnchors, footprint, isToolResultMissFollower, operationTargets, PENDING_DISPATCH_CAP,
+    boundTable, compressStartsAt, createCacheAnchors, footprint, heldDecline, isToolResultMissFollower, operationTargets, PENDING_DISPATCH_CAP,
     predictedCoreKey, queueKey, selectAnchor, servingMetadataKey, stagedBound, toolResultFollowerWalkBack, WALKBACK_TOOL_RESULT_FOLLOWER,
 } from "../lib/host/v2/cache-anchor"
 
@@ -769,6 +769,34 @@ describe("CP-ctx-099 R13: a tool_result anchor whose staged follower is [reasoni
         assert.deepEqual(Object.keys(line(lines, "ICM cache anchor dispatched")[0]),
             ["row", "attempt", "assistantMessageID", "seq", "source", "counted", "walkback", "from"], "the trial.1 fields, in order, then the two")
     })
+    it("R14 service: the request after the applying one holds the walked-back row, and its line says so", () => {
+        const s = r13Basis(), anchors = createCacheAnchors<object>(), slot = {}, { lines, log } = logged()
+        const at = (id: string, revision: number, r?: any) => ({ assistantMessageID: id, attempt: 0, revision, request: { messages: s.messages, model: { provider: "anthropic" } }, sources: s.sources, reading: r })
+        const reading = (id: string, revision: number) => ({ assistantMessageID: id, revision, seq: 0, tokens: {} }) as any
+        const ops = [{ ...compress(1, "a6", ["a6", "u7"]), authoredKey: staging("u7") }]
+        assert.equal(anchors.project(slot, at("p1", 10), ops, s.basis, log), "a4")
+        anchors.prepared(slot, at("p1", 10), log)
+        anchors.applied(slot, 12, 6, quiet(s), "arm", log)
+        assert.equal(anchors.project(slot, at("p2", 12, reading("p1", 10)), [], null, log), "a4", "the applying request")
+        anchors.prepared(slot, at("p2", 12), log)
+        assert.equal(anchors.project(slot, at("p3", 12, reading("p2", 12)), [], null, log), "a4", "the request after it")
+        anchors.prepared(slot, at("p3", 12), log)
+        assert.deepEqual(line(lines, "ICM cache anchor dispatched").map((d) => [d.assistantMessageID, d.row, d.source, d.walkback, d.from]), [
+            ["p1", "a4", "staged", WALKBACK_TOOL_RESULT_FOLLOWER, "a5"],
+            ["p2", "a4", "pending", WALKBACK_TOOL_RESULT_FOLLOWER, "a5"],
+            ["p3", "a4", "held", WALKBACK_TOOL_RESULT_FOLLOWER, "a5"]])
+        // A walked-back row is held only where Core would still key its own text (R13): here a4 lost its ID.
+        const other = r13Basis(), again = createCacheAnchors<object>(), slot2 = {}, quietLog = logged()
+        const at2 = (id: string, revision: number, r?: any) => ({ ...at(id, revision, r), request: { messages: other.messages, model: { provider: "anthropic" } }, sources: other.sources })
+        assert.equal(again.project(slot2, at2("p1", 10), ops, other.basis, quietLog.log), "a4")
+        again.prepared(slot2, at2("p1", 10))
+        again.applied(slot2, 12, 6, quiet(other))
+        assert.equal(again.project(slot2, at2("p2", 12, reading("p1", 10)), [], null), "a4")
+        again.prepared(slot2, at2("p2", 12))
+        for (const m of other.messages) if (m.id === "a4") delete m.id
+        assert.equal(again.project(slot2, at2("p3", 12, reading("p2", 12)), [], null, quietLog.log), undefined)
+        assert.deepEqual(line(quietLog.lines, "ICM cache anchor held-skipped").map((d) => d.reason), ["core-key"])
+    })
     it("service: an in-place prune at the same row keeps the tool_result anchor, and its line has no walk-back field", () => {
         const s = r13Basis(), anchors = createCacheAnchors<object>(), slot = {}, { lines, log } = logged()
         const at = (id: string) => ({ assistantMessageID: id, attempt: 0, revision: 10, request: { messages: s.messages, model: { provider: "anthropic" } }, sources: s.sources })
@@ -782,5 +810,148 @@ describe("CP-ctx-099 R13: a tool_result anchor whose staged follower is [reasoni
         const at = { assistantMessageID: "p1", attempt: 0, revision: 10, request: { messages: s.messages, model: { provider: "anthropic" } }, sources: s.sources }
         assert.equal(anchors.project(slot, at, [{ ...compress(1, "a6", ["a6", "u7"]), authoredKey: staging("u7") }], s.basis, log), "a5")
         assert.deepEqual(line(lines, "ICM cache anchor walk-back kept"), [{ reason: "no-message-id", row: "a5" }])
+    })
+})
+
+describe("CP-ctx-099 R14: the applying request's row, held on the next request", () => {
+    const reading = (assistantMessageID: string, revision?: number) => ({ assistantMessageID, revision, seq: 0, tokens: {} }) as any
+    const facts = (s: ReturnType<typeof scene>, id: string, revision: number, r?: any, attempt = 0) =>
+        ({ assistantMessageID: id, attempt, revision, request: { messages: s.messages, model: { provider: "anthropic" } }, sources: s.sources, reading: r })
+    const quiet = { revision: 12, rows: [1, 2, 3, 4, 6, 7, 8].map((seq) => ({ id: `msg${seq}`, seq })), records: [] } as any
+    const logged = () => { const lines: any[] = []; return { lines, log: { debug: (message: string, data?: any) => lines.push([message, data]) } } }
+    const line = (lines: any[], message: string) => lines.filter(([m]) => m === message).map(([, data]) => data)
+    /** Staged and dispatched on a; applied at revision 12; b, the applying request, carried the pending row ctx_k5. */
+    function applying(log?: any, s = scene(), dispatch = true) {
+        const anchors = createCacheAnchors<object>(), slot = {}
+        anchors.project(slot, facts(s, "a", 10, reading("r0", 9)), [prune(1, ["c6"])], s.basis, log)
+        anchors.prepared(slot, facts(s, "a", 10), log)
+        anchors.applied(slot, 12, 6, quiet, "arm", log)
+        assert.equal(anchors.project(slot, facts(s, "b", 12, reading("a", 10)), [], null, log), "ctx_k5", "PREMISE: the applying request")
+        if (dispatch) anchors.prepared(slot, facts(s, "b", 12), log)
+        return { anchors, slot, s }
+    }
+    /** As `applying`, then c, the request after it, holds ctx_k5 and is prepared. */
+    function holding(log?: any) {
+        const run = applying(log)
+        assert.equal(run.anchors.project(run.slot, facts(run.s, "c", 12, reading("b", 12)), [], null, log), "ctx_k5", "PREMISE: held")
+        run.anchors.prepared(run.slot, facts(run.s, "c", 12), log)
+        return run
+    }
+
+    it("held on the first request after the applying request, its retry included, and on no later request", () => {
+        const { lines, log } = logged()
+        const { anchors, slot, s } = holding(log)
+        assert.equal(anchors.project(slot, facts(s, "c", 12, reading("b", 12), 1), [], null, log), "ctx_k5", "its retry")
+        anchors.prepared(slot, facts(s, "c", 12, undefined, 1), log)
+        assert.equal(anchors.project(slot, facts(s, "d", 12, reading("c", 12)), [], null, log), undefined, "the request after it")
+        anchors.prepared(slot, facts(s, "d", 12), log)
+        assert.deepEqual(line(lines, "ICM cache anchor dispatched").map((d) => [d.assistantMessageID, d.attempt, d.source, d.counted]),
+            [["a", 0, "staged", true], ["b", 0, "pending", true], ["c", 0, "held", true], ["c", 1, "held", true]])
+        assert.deepEqual(Object.keys(line(lines, "ICM cache anchor dispatched")[2]), ["row", "attempt", "assistantMessageID", "seq", "source", "counted"])
+        assert.deepEqual(line(lines, "ICM cache anchor none"), [{ reason: "nothing-staged", attempt: 0, assistantMessageID: "d" }])
+        assert.deepEqual(line(lines, "ICM cache anchor cleared").map((d) => [d.reason, d.row]), [["newer-reading", "ctx_k5"], ["held-spent", "ctx_k5"]])
+        assert.deepEqual(line(lines, "ICM cache anchor held-skipped"), [])
+        assert.equal(anchors.inspect(slot)!.held, undefined)
+    })
+    it("the dispatch cap bounds the held request's retries", () => {
+        const { lines, log } = logged()
+        const { anchors, slot, s } = applying(log)
+        for (let attempt = 0; attempt < PENDING_DISPATCH_CAP; attempt++) {
+            assert.equal(anchors.project(slot, facts(s, "c", 12, reading("b", 12), attempt), [], null, log), "ctx_k5")
+            anchors.prepared(slot, facts(s, "c", 12, undefined, attempt), log)
+        }
+        assert.equal(anchors.project(slot, facts(s, "c", 12, reading("b", 12), 9), [], null, log), undefined)
+        assert.deepEqual(line(lines, "ICM cache anchor cleared").map((d) => d.reason), ["newer-reading", "cap"])
+    })
+    it("not held when the applying request did not carry the row", () => {
+        const { lines, log } = logged()
+        const { anchors, slot, s } = applying(log, scene(), false)
+        assert.equal(anchors.project(slot, facts(s, "c", 12, reading("b", 12)), [], null, log), undefined)
+        anchors.prepared(slot, facts(s, "c", 12), log)
+        assert.deepEqual(line(lines, "ICM cache anchor held-skipped"), [{ reason: "not-dispatched", row: "ctx_k5", attempt: 0, assistantMessageID: "c" }])
+        assert.deepEqual(line(lines, "ICM cache anchor none").map((d) => [d.reason, d.cleared]), [["nothing-staged", "newer-reading"]])
+    })
+    it("a new staged declaration supersedes the hold, though it lies later, and the hold does not return", () => {
+        const { lines, log } = logged()
+        const { anchors, slot, s } = applying(log)
+        assert.equal(anchors.project(slot, facts(s, "c", 12, reading("b", 12)), [prune(2, ["s8"])], s.basis, log), "msg7", "the staged row")
+        anchors.prepared(slot, facts(s, "c", 12), log)
+        assert.equal(anchors.project(slot, facts(s, "c", 12, reading("b", 12), 1), [], null, log), undefined, "its retry, the queue gone")
+        assert.deepEqual(line(lines, "ICM cache anchor held-skipped").map((d) => [d.reason, d.row]), [["superseded", "ctx_k5"]])
+        assert.deepEqual(line(lines, "ICM cache anchor dispatched").map((d) => d.source), ["staged", "pending", "staged"])
+    })
+    it("not held at or after a new change point, or where the staged change cannot be placed", () => {
+        const at = logged(), unknown = logged()
+        let run = applying(at.log)
+        // A compress at msg1: bounded at seq 1, before ctx_k5 (seq 3); staging itself declines at the first user message.
+        assert.equal(run.anchors.project(run.slot, facts(run.s, "c", 12, reading("b", 12)), [compress(2, "msg1", ["msg1"])], run.s.basis, at.log), undefined)
+        assert.deepEqual(line(at.lines, "ICM cache anchor held-skipped").map((d) => d.reason), ["change-point"])
+        run = applying(unknown.log)
+        assert.equal(run.anchors.project(run.slot, facts(run.s, "c", 12, reading("b", 12)), [prune(2, ["c6"])], null, unknown.log), undefined)
+        assert.deepEqual(line(unknown.lines, "ICM cache anchor held-skipped").map((d) => d.reason), ["change-unknown"])
+    })
+    it("not held for a row the request no longer presents, or one Core would not mark", () => {
+        const gone = logged(), cut = logged()
+        let run = applying(gone.log)
+        const without = scene(); without.messages.splice(3, 1)
+        assert.equal(run.anchors.project(run.slot, facts(without, "c", 12, reading("b", 12)), [], null, gone.log), undefined)
+        assert.deepEqual(line(gone.lines, "ICM cache anchor held-skipped").map((d) => d.reason), ["absent"])
+        run = applying(cut.log)
+        run.s.messages[1].requestOnly = true
+        assert.equal(run.anchors.project(run.slot, facts(run.s, "c", 12, reading("b", 12)), [], null, cut.log), undefined)
+        assert.deepEqual(line(cut.lines, "ICM cache anchor held-skipped").map((d) => d.reason), ["core-key"])
+    })
+    it("a later application, a change at or before the row, the operator's sweep, a commit after it and a reset end the hold", () => {
+        const view = { revision: 13, rows: [1, 2, 3, 4, 6, 7, 8].map((seq) => ({ id: `msg${seq}`, seq })), records: [] }
+        const change = (target: string) => ({ view, records: [{ id: "p", kind: "replace", target: { messageID: target } }], retire: [], closure: [], supersede: [] }) as any
+        const ends = (act: (run: ReturnType<typeof holding>, log: any) => void) => {
+            const { lines, log } = logged()
+            const run = holding(log)
+            act(run, log)
+            return { held: run.anchors.inspect(run.slot)?.held?.anchor.row, cleared: line(lines, "ICM cache anchor cleared").map((d) => d.reason).slice(1) }
+        }
+        assert.deepEqual(ends(() => {}), { held: "ctx_k5", cleared: [] }, "control")
+        assert.deepEqual(ends(({ anchors, slot }, log) => anchors.applied(slot, 13, 7, quiet, "arm", log)), { held: undefined, cleared: ["later-application"] })
+        assert.deepEqual(ends(({ anchors, slot }, log) => anchors.changed(slot, 13, change("msg2"), log)), { held: undefined, cleared: ["later-change"] })
+        assert.deepEqual(ends(({ anchors, slot }, log) => anchors.changed(slot, 13, change("msg7"), log)), { held: "ctx_k5", cleared: [] }, "a change after it")
+        assert.deepEqual(ends(({ anchors, slot }, log) => anchors.notArmed(slot, 13, "operator", log)).held, undefined)
+        assert.deepEqual(ends(({ anchors, slot }, log) => anchors.reset(slot, log)), { held: undefined, cleared: ["lifecycle"] })
+        const { lines, log } = logged()
+        const { anchors, slot, s } = holding(log)
+        assert.equal(anchors.project(slot, facts(s, "c", 13, reading("b", 12), 1), [], null, log, 13), undefined, "a record commit after the application")
+        assert.deepEqual(line(lines, "ICM cache anchor cleared").map((d) => d.reason), ["newer-reading", "intervening-commit"])
+        const reset = logged(), after = holding(reset.log)
+        after.anchors.reset(after.slot, reset.log)
+        assert.deepEqual(line(reset.lines, "ICM cache anchor cleared").at(-1), { reason: "lifecycle", row: "ctx_k5" })
+    })
+    it("heldDecline: the row's presence, the first user message, Core's key and its uniqueness; a walked-back row keeps its own text", () => {
+        const said = (role: string, id: string | undefined, text: string) => ({ role, ...(id ? { id } : {}), content: [{ type: "text", text }] }) as any
+        const calls = (id: string, call: string) => ({ role: "assistant", id, content: [{ type: "tool-call", id: call, name: "read", input: {} }] }) as any
+        const done = (call: string) => ({ role: "tool", content: [{ type: "tool-result", id: call, name: "read", result: { type: "text", value: "r" } }] }) as any
+        const build = (...rows: Array<[string, ...any[]]>) => {
+            const messages: any[] = [], sources = new Map<any, any>()
+            for (const [row, ...list] of rows) for (const m of list) { messages.push(m); sources.set(m, { row }) }
+            return { messages, sources }
+        }
+        const plain = build(["u1", said("user", "u1", "task")], ["a2", said("assistant", "a2", "found")], ["t3", calls("t3", "c3"), done("c3")])
+        assert.equal(heldDecline({ row: "a2", seq: 2 } as any, plain.messages, plain.sources), undefined)
+        assert.equal(heldDecline({ row: "t3", seq: 3 } as any, plain.messages, plain.sources), undefined, "a tool result Core keys once")
+        assert.equal(heldDecline({ row: "zz", seq: 9 } as any, plain.messages, plain.sources), "absent")
+        const early = build(["a0", said("assistant", "a0", "before")], ["u1", said("user", "u1", "task")])
+        assert.equal(heldDecline({ row: "a0", seq: 0 } as any, early.messages, early.sources), "first-user")
+        assert.equal(heldDecline({ row: "u1", seq: 1 } as any, early.messages, early.sources), undefined, "the first user message itself")
+        const noUser = build(["a0", said("assistant", "a0", "only")])
+        assert.equal(heldDecline({ row: "a0", seq: 0 } as any, noUser.messages, noUser.sources), "first-user")
+        const twice = build(["u1", said("user", "u1", "task")], ["a2", said("assistant", "a2", "found")], ["u3", said("user", "a2", "again")])
+        assert.equal(heldDecline({ row: "a2", seq: 2 } as any, twice.messages, twice.sources), "ambiguous-id", "a message ID twice")
+        const results = build(["u1", said("user", "u1", "task")], ["t2", calls("t2", "c2"), done("c2")], ["t3", calls("t3", "c2"), done("c2")])
+        assert.equal(heldDecline({ row: "t3", seq: 3 } as any, results.messages, results.sources), "ambiguous-id", "a tool-result ID twice")
+        assert.equal(heldDecline({ row: "t3", seq: 3, walkedFrom: "x" } as any, plain.messages, plain.sources), "core-key", "walked-back: Core keys a result")
+        assert.equal(heldDecline({ row: "a2", seq: 2, walkedFrom: "t3" } as any, plain.messages, plain.sources), undefined, "walked-back: its own text")
+        const idless = build(["u1", said("user", "u1", "task")], ["a2", said("assistant", undefined, "found")])
+        assert.equal(heldDecline({ row: "a2", seq: 2, walkedFrom: "t3" } as any, idless.messages, idless.sources), "core-key", "walked-back: Core keys an earlier message")
+        const cut = build(["u1", said("user", "u1", "task")], ["a2", said("assistant", "a2", "found")])
+        cut.messages[1].requestOnly = true
+        assert.equal(heldDecline({ row: "a2", seq: 2 } as any, cut.messages, cut.sources), "core-key", "past the request-only cutoff")
     })
 })

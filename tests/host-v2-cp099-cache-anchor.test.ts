@@ -1,6 +1,6 @@
 /** CP-ctx-099 §8 item 6: the real v2 owner over Core's C0 fake. The anchor rides on the project answer while a compress
- * is staged and on the first request after its application, and nowhere else; without Core's feature every answer is
- * byte-equal to today's. */
+ * is staged, on the first request after its application and on the request after that one (R14), and nowhere else;
+ * without Core's feature every answer is byte-equal to today's. */
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
@@ -44,6 +44,8 @@ async function run(older = false, switchOff = false) {
         await step("msg_after")
         await h.complete("msg_after", 9000)
         await step("msg_next")
+        await h.complete("msg_next", 9100)
+        await step("msg_next2")
         return { answers, operation: staged.operation as any, rowsBefore, logs: h.logs }
     } finally { await h.close() }
 }
@@ -59,7 +61,9 @@ test("CP-ctx-099: staged and first post-application requests carry the last row 
         ["msg_mid", expected],
         ["msg_execute", expected],
         ["msg_after", expected],
-        ["msg_next", null],
+        // R14: held on the request after the applying one, and on no later request.
+        ["msg_next", expected],
+        ["msg_next2", null],
     ])
     assert.deepEqual(on.answers.map(({ governed }) => governed), on.answers.map(({ anchor }) => anchor),
         "Core's readback shows each answer's anchor governing its attempt")
@@ -87,12 +91,19 @@ test("CP-ctx-099: every prepared request logs one dispatched or none line, by it
         ["dispatched", "msg_execute", expected],
         ["dispatched", "msg_execute", expected],
         ["dispatched", "msg_after", expected],
-        ["none", "msg_next", "nothing-staged"],
+        ["dispatched", "msg_next", expected],
+        ["none", "msg_next2", "nothing-staged"],
     ])
     const dispatched = lines.filter((entry) => entry.message === "ICM cache anchor dispatched")
     assert.deepEqual(dispatched.map((entry) => [entry.data.source, entry.data.counted, entry.data.attempt]),
-        [["staged", true, 0], ["staged", true, 0], ["staged", true, 0], ["pending", true, 0]])
-    assert.equal(lines.at(-1)!.data.cleared, "newer-reading", "the post-application anchor cleared on its reading")
+        [["staged", true, 0], ["staged", true, 0], ["staged", true, 0], ["pending", true, 0], ["held", true, 0]])
+    assert.deepEqual(Object.keys(dispatched.at(-1)!.data), ["row", "attempt", "assistantMessageID", "seq", "source", "counted"],
+        "the held line has the trial.1 fields")
+    assert.ok(!("cleared" in lines.at(-1)!.data), "the request after the held one logs as before the hold existed")
+    // The pending anchor ends on the applying request's reading and is held; the hold ends on the next request.
+    assert.deepEqual(on.logs.filter((entry) => entry.message === "ICM cache anchor cleared").map((entry) => entry.data?.reason),
+        ["newer-reading", "held-spent"])
+    assert.ok(!on.logs.some((entry) => entry.message === "ICM cache anchor held-skipped"))
     assert.ok(lines.every((entry) => entry.level === "debug"))
 })
 
@@ -119,6 +130,35 @@ test("CP-ctx-099 S02: an execute that replaces an earlier block arms the anchor 
         assert.equal(anchorOf(await h.prepare("msg_after2")), expected, "the first request after the replacing application")
         const armed = h.logs.filter((entry) => entry.message === "ICM cache anchor armed")
         assert.equal(armed.length, 2, JSON.stringify(h.logs.filter((entry) => entry.message.startsWith("ICM cache anchor"))))
+    } finally { await h.close() }
+})
+
+// R14: a compress staged in the applying request's own response supersedes the hold on the next request, though its row
+// lies after the held one; nothing is held on the requests after it.
+test("CP-ctx-099 R14: a queue staged in the applying request's response supersedes the hold", async () => {
+    const h = await createA3Fixture()
+    try {
+        h.window(12000)
+        const anchorOf = (step: any) => (step.projection as any).cacheAnchor?.row ?? null
+        await h.prepare("msg_base")
+        await h.stage(SUMMARY, "msg0003")
+        const held = anchorOf(await h.prepare("msg_mid"))
+        await h.execute()
+        assert.equal(anchorOf(await h.prepare("msg_after")), held, "PREMISE: the applying request carries the pending row")
+        const label = h.state().messageRefs.byRawId.get("msg_stage")!
+        const args = { topic: "the earlier call", content: { startId: label, endId: label, summary: SUMMARY } }
+        await h.complete("msg_after", 9000, [tool("call_more", "staged", "compress", args)])
+        const result = await createCompressTool(h.toolContext).execute(args, h.invocation("msg_after", "call_more"))
+        assert.equal(h.state().stagedOps.length, 1, `PREMISE: staged ${label}: ${result}`)
+        const step = await h.prepare("msg_next")
+        const next = anchorOf(step)
+        assert.ok(next && next !== held, `the new queue's row, not the held one: ${next}`)
+        const rows = step.request.messages.map((message: any) => step.sources.get(message)?.row)
+        assert.ok(rows.lastIndexOf(held) < rows.lastIndexOf(next), `PREMISE: the staged row lies after the held one: ${JSON.stringify(rows)}`)
+        const lines = h.logs.filter((entry) => entry.message === "ICM cache anchor dispatched" && entry.data?.assistantMessageID === "msg_next")
+        assert.deepEqual(lines.map((entry) => [entry.data!.source, entry.data!.row]), [["staged", next]])
+        assert.deepEqual(h.logs.filter((entry) => entry.message === "ICM cache anchor held-skipped").map((entry) => [entry.data?.reason, entry.data?.row]),
+            [["superseded", held]])
     } finally { await h.close() }
 })
 
@@ -213,6 +253,13 @@ test("CP-ctx-099: a floor tier-zero application of the staged queue arms the anc
         assert.equal(h.state().stagedOps.length, 0, "PREMISE: the queue applied at the floor")
         assert.equal(anchorOf(rerender), "msg_reading", "the re-render, the first request after the application, carries it")
         assert.ok(h.logs.some((entry) => entry.message === "ICM cache anchor armed"), "armed by the floor's accepted products")
+        // R14: the floor's accepted batch is an applying path like execute: the request after it holds the row.
+        await h.complete("msg_floor", undefined, [{ type: "text", text: "processed" }], { tokens: tokens(20_000, 100) })
+        assert.equal(anchorOf(await h.prepare("msg_after_floor")), "msg_reading", "held on the request after the applying re-render")
+        await h.complete("msg_after_floor", undefined, [{ type: "text", text: "processed" }], { tokens: tokens(20_100, 100) })
+        assert.equal(anchorOf(await h.prepare("msg_after_floor2")), null, "and on no later request")
+        const sources = h.logs.filter((entry) => entry.message === "ICM cache anchor dispatched").map((entry) => [entry.data?.assistantMessageID, entry.data?.source])
+        assert.deepEqual(sources.slice(-2), [["msg_floor", "pending"], ["msg_after_floor", "held"]])
     } finally { await h.close() }
 })
 
@@ -321,6 +368,8 @@ async function r13Run(queue: string[], labelNext = "msg_after") {
         const executed = await h.execute()
         assert.ok(h.core.drive.snapshot().entries.some((entry) => entry.record.kind === "omit"), `PREMISE: applied: ${executed}`)
         await step(labelNext)
+        await h.complete(labelNext, 9000)
+        await step("msg_next")
         const dispatched = h.logs.filter((entry) => entry.message === "ICM cache anchor dispatched").map((entry) => entry.data)
         return { lines, dispatched, logs: h.logs }
     } finally { await h.close() }
@@ -339,23 +388,25 @@ test("CP-ctx-099 R13: a compress at a signed [reasoning, tool call] row after a 
     assert.match(next[1], /^ctx_/, "the new compressed block")
     assert.ok(!applying.shape.some(([, source]: any) => source === "msg_F"), "msg_F is inside the block")
     assert.deepEqual(on.lines.map(({ id, anchor }) => [id, anchor]), [
-        ["msg_base", null], ["msg_mid", "msg_reading"], ["msg_execute", "msg_reading"], ["msg_after", "msg_reading"]])
+        ["msg_base", null], ["msg_mid", "msg_reading"], ["msg_execute", "msg_reading"], ["msg_after", "msg_reading"], ["msg_next", "msg_reading"]])
     assert.deepEqual(on.lines.map(({ governed }) => governed), on.lines.map(({ anchor }) => anchor), "Core's readback")
-    assert.ok(on.dispatched.length >= 3)
+    assert.ok(on.dispatched.length >= 4)
     for (const line of on.dispatched) assert.deepEqual([line.row, line.walkback, line.from], ["msg_reading", "tool-result-follower", "msg_R"])
     assert.ok(on.dispatched.some((line) => line.source === "pending"), "the applying request's line carries the fields too")
+    // R14: the row is held as walked back.
+    assert.deepEqual(on.dispatched.filter((line) => line.source === "held").map((line) => line.assistantMessageID), ["msg_next"])
 })
 
 test("CP-ctx-099 R13 contrasts: a later start, and an earlier change in the same queue, keep the selected row and its line", async () => {
     // A compress at msg_G: msg_F's tool result is followed by msg_G's text, not the pattern.
     const later = await r13Run(["msg0006"])
     assert.deepEqual(later.lines.map(({ id, anchor }) => [id, anchor]), [
-        ["msg_base", null], ["msg_mid", "msg_F"], ["msg_execute", "msg_F"], ["msg_after", "msg_F"]])
+        ["msg_base", null], ["msg_mid", "msg_F"], ["msg_execute", "msg_F"], ["msg_after", "msg_F"], ["msg_next", "msg_F"]])
     assert.ok(later.dispatched.every((line) => !("walkback" in line) && !("from" in line)), JSON.stringify(later.dispatched))
     // msg_F's compress queued behind an earlier one at msg_spare: the application starts before msg_R.
     const mixed = await r13Run(["msg0002", "msg0005"])
     assert.deepEqual(mixed.lines.map(({ id, anchor }) => [id, anchor]).slice(1), [
-        ["msg_mid", "msg_body"], ["msg_execute", "msg_body"], ["msg_after", "msg_body"]])
+        ["msg_mid", "msg_body"], ["msg_execute", "msg_body"], ["msg_after", "msg_body"], ["msg_next", "msg_body"]])
     assert.ok(mixed.dispatched.every((line) => !("walkback" in line)))
     assert.ok(!mixed.logs.some((entry) => entry.message === "ICM cache anchor walk-back kept"))
 })

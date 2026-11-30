@@ -8,6 +8,8 @@
  * prefix the request already reads creates a readable entry at no write cost, and an entry outlives its TTL only
  * while it is marked on every request (the report's T1/T2, 2026-11-27). So ICM names, on every request while a queue
  * is staged and on the requests after an accepted application of it, the last row the application leaves unchanged.
+ * It names that row on one request more (R14): the first prepared after a reading of the applying request. The
+ * provider sometimes returns no entry at the applying request's tail; the held row keeps an earlier entry in reach.
  *
  * Content never changes: a marker changes nothing the model reads. One rule for cost (CP-ctx-099 §0): a declined anchor
  * leaves Core's ordinary layout; an emitted one moves one marker slot and promises no particular read or billed write.
@@ -306,6 +308,33 @@ export function toolResultFollowerWalkBack(anchor: Anchor, earliest: number, mes
     return { kind: "kept", reason: "no-eligible-row" }
 }
 
+/**
+ * CP-ctx-099 R14. Why the row the applying request carried is not held on the next request, or undefined to hold it:
+ * the declines ICM can predict, so that a `held` dispatched line names a row Core will mark.
+ * - `absent`: the request no longer presents the row;
+ * - `first-user`: the row's last request message precedes the request's first user message (D14);
+ * - `core-key`: Core would key nothing for the row; or, for a walked-back row, not the row's own message (R13);
+ * - `ambiguous-id`: the keyed message's ID, or the keyed tool result's ID, is not unique in the request.
+ */
+export function heldDecline(anchor: Anchor, messages: readonly Message[], sources: AnchorSources):
+    "absent" | "first-user" | "core-key" | "ambiguous-id" | undefined {
+    const last = messages.findLastIndex((message) => sources.get(message)?.row === anchor.row)
+    if (last < 0) return "absent"
+    const firstUser = messages.findIndex((message) => message.role === "user" && sources.has(message))
+    if (firstUser < 0 || last < firstUser) return "first-user"
+    const key = predictedCoreKey(messages, sources, anchor.row)
+    if (!key || (anchor.walkedFrom !== undefined && (key.kind !== "message" || key.index !== last))) return "core-key"
+    let count = 0
+    if (key.kind === "tool-result") {
+        for (const message of messages) if (message.role === "tool")
+            for (const part of message.content) if (part.type === "tool-result" && part.id === key.id) count++
+    } else {
+        const id = messages[key.index]!.id
+        for (const message of messages) if (message.id === id) count++
+    }
+    return count === 1 ? undefined : "ambiguous-id"
+}
+
 type TransitionView = OwnApplicationTransition["view"]
 type ViewRecord = TransitionView["records"][number] & { readonly anchorSeq?: number }
 const rowsOf = (view: TransitionView) => new Map(view.rows.map((row) => [row.id, row.seq] as const))
@@ -385,11 +414,14 @@ interface SessionAnchors {
     declared?: { readonly assistantMessageID: string; readonly attempt: number; readonly revision: number
         /** The answered request's message array: Core's fitted request keeps it, a re-render builds a new one (r2 M02). */
         readonly messages: WeakRef<readonly Message[]>; readonly key: string; readonly watermark?: number; readonly anchor: Anchor
-        readonly source: "staged" | "pending" }
+        readonly source: "staged" | "pending" | "held" }
     /** The staged anchor that went out on a prepared request, for the queue it was computed from (D13; r2 M03), the
      * record watermark it went out at, and the render revision it presented (review r3 M02). */
     dispatched?: Anchor & { readonly key: string; readonly watermark?: number; readonly revision: number }
     pending?: { readonly anchor: Anchor; readonly revision: number; dispatches: number }
+    /** R14: the pending anchor the applying request carried, held on the next request, the first whose reading was
+     * prepared at or after the application: that request only, its retries and re-renders included. */
+    held?: { readonly anchor: Anchor; readonly revision: number; readonly assistantMessageID: string; dispatches: number }
     /** Why the latest `project` declared nothing, for the attempt it answered; `prepared` logs it once for that request. */
     none?: { readonly assistantMessageID: string; readonly attempt: number; readonly revision: number
         readonly messages: WeakRef<readonly Message[]>; readonly reason: string; readonly cleared?: string }
@@ -459,6 +491,11 @@ export function createCacheAnchors<Slot extends object>() {
         const anchor = state.dispatched
         // Dispatch evidence is consumed by any application, armed or not (review r2 M03).
         state.dispatched = undefined
+        // R14: a later application ends a hold; its own anchor starts a new cycle.
+        if (state.held) {
+            once(state, log, "ICM cache anchor cleared", { reason: "later-application", row: state.held.anchor.row, revision })
+            state.held = undefined
+        }
         // A change since the evidence went out, at or before it, invalidates the evidence before this application could
         // re-stamp it (review r3 M02). Without the transition's view nothing is proved.
         const since = (after: number) => view ? changesSince(view, after, revision) : undefined
@@ -488,6 +525,7 @@ export function createCacheAnchors<Slot extends object>() {
         // The sweep's own selection can have changed any prefix: no dispatch or pending evidence survives it (review r3 M02).
         state.dispatched = undefined
         state.pending = undefined
+        state.held = undefined
         once(state, log, "ICM cache anchor not armed", { reason, revision })
     }
     const inRequest = (row: AnchorRow, input: ProjectFacts) => {
@@ -504,11 +542,15 @@ export function createCacheAnchors<Slot extends object>() {
         changed(slot: Slot, revision: number, change: Parameters<typeof footprint>[0], log?: CacheAnchorLog) {
             try {
                 const state = entries.get(slot)
-                if (!state || (!state.pending && !state.dispatched)) return
+                if (!state || (!state.pending && !state.dispatched && !state.held)) return
                 const lowest = footprint(change)
                 if (state.pending && (lowest === undefined || lowest <= state.pending.anchor.seq)) {
                     once(state, log, "ICM cache anchor cleared", { reason: "later-change", row: state.pending.anchor.row, revision })
                     state.pending = undefined
+                }
+                if (state.held && (lowest === undefined || lowest <= state.held.anchor.seq)) {
+                    once(state, log, "ICM cache anchor cleared", { reason: "later-change", row: state.held.anchor.row, revision })
+                    state.held = undefined
                 }
                 if (state.dispatched && (lowest === undefined || lowest <= state.dispatched.seq)) state.dispatched = undefined
             } catch (error) { log?.debug("ICM cache anchor cleared", { reason: "error", error: String(error) }) }
@@ -536,8 +578,9 @@ export function createCacheAnchors<Slot extends object>() {
             const state = entries.get(slot)
             if (!state) return
             entries.delete(slot)
-            if (state.pending || state.dispatched)
-                log?.debug("ICM cache anchor cleared", { reason: "lifecycle", ...(state.pending ? { row: state.pending.anchor.row } : {}) })
+            const armed = state.pending ?? state.held
+            if (armed || state.dispatched)
+                log?.debug("ICM cache anchor cleared", { reason: "lifecycle", ...(armed ? { row: armed.anchor.row } : {}) })
         },
         /** Take this render's ticket before `project` awaits; a ticket a newer render or a preparation replaced publishes
          * nothing (review r3 M01). */
@@ -568,13 +611,31 @@ export function createCacheAnchors<Slot extends object>() {
                         state.pending = undefined
                         cleared = "intervening-commit"
                     }
+                    if (state.held && watermark > state.held.revision) {
+                        once(state, log, "ICM cache anchor cleared", { reason: "intervening-commit", row: state.held.anchor.row, revision: state.held.revision, watermark })
+                        state.held = undefined
+                    }
                     if (state.dispatched?.watermark !== undefined && watermark > state.dispatched.watermark) state.dispatched = undefined
                 }
+                // R14: a hold serves one request, its retries and re-renders included, within the dispatch cap.
+                if (state.held && state.held.assistantMessageID !== input.assistantMessageID) {
+                    once(state, log, "ICM cache anchor cleared", { reason: "held-spent", row: state.held.anchor.row, revision: state.held.revision })
+                    state.held = undefined
+                } else if (state.held && state.held.dispatches >= PENDING_DISPATCH_CAP) {
+                    once(state, log, "ICM cache anchor cleared", { reason: "cap", row: state.held.anchor.row, revision: state.held.revision })
+                    state.held = undefined
+                }
+                const skipHold = (reason: string, row: AnchorRow) => once(state, log, "ICM cache anchor held-skipped",
+                    { reason, row, attempt: input.attempt, assistantMessageID: input.assistantMessageID })
                 const pending = state.pending
                 if (pending && input.reading?.revision !== undefined && input.reading.revision >= pending.revision) {
                     once(state, log, "ICM cache anchor cleared", { reason: "newer-reading", row: pending.anchor.row, revision: pending.revision })
                     state.pending = undefined
                     cleared = "newer-reading"
+                    // R14: this is the first request after the applying request. Hold the row that request carried.
+                    if (pending.dispatches > 0) state.held = { anchor: pending.anchor, revision: pending.revision,
+                        assistantMessageID: input.assistantMessageID, dispatches: 0 }
+                    else skipHold("not-dispatched", pending.anchor.row)
                 } else if (pending && pending.dispatches >= PENDING_DISPATCH_CAP) {
                     once(state, log, "ICM cache anchor cleared", { reason: "cap", row: pending.anchor.row, revision: pending.revision })
                     state.pending = undefined
@@ -587,11 +648,21 @@ export function createCacheAnchors<Slot extends object>() {
                     cleared = "absent"
                 }
                 // A render older than the application it would serve does not carry its anchor (review r3 M02).
-                const held = state.pending && input.revision >= state.pending.revision ? state.pending.anchor : undefined
+                const armed = state.pending && input.revision >= state.pending.revision ? state.pending.anchor : undefined
                 const current = state.staged = staged(state, input, ops, basis, log, watermark)
                 if (!current) state.dispatched = undefined
-                const chosen = held && current ? (held.seq <= current.seq ? held : current) : held ?? current
-                const source = chosen && chosen === held ? "pending" as const : "staged" as const
+                // R14: a new staged declaration supersedes the hold; a staged change at or before its row, or at a place
+                // ICM cannot bound, ends it; so does a decline ICM predicts for its row in this request.
+                let carried: Anchor | undefined
+                if (state.held) {
+                    const hold = state.held.anchor
+                    const skip = current ? "superseded"
+                        : ops.length && !(state.bound && state.bound.earliest > hold.seq) ? (state.bound ? "change-point" : "change-unknown")
+                        : heldDecline(hold, input.request.messages, input.sources)
+                    if (skip) { skipHold(skip, hold.row); state.held = undefined } else carried = hold
+                }
+                const chosen = carried ?? (armed && current ? (armed.seq <= current.seq ? armed : current) : armed ?? current)
+                const source = carried ? "held" as const : chosen && chosen === armed ? "pending" as const : "staged" as const
                 const { reason: _unused, ...answered } = identity
                 state.declared = chosen ? { ...answered, key: state.bound?.key ?? "", watermark, anchor: chosen, source } : undefined
                 // A pending anchor this render is older than; else why `staged` found none; else nothing is staged.
@@ -637,6 +708,7 @@ export function createCacheAnchors<Slot extends object>() {
             const anchor = declared!.anchor
             let counted = false
             if (declared!.source === "pending" && state.pending?.anchor === anchor) { state.pending.dispatches++; counted = true }
+            else if (declared!.source === "held" && state.held?.anchor === anchor) { state.held.dispatches++; counted = true }
             else if (declared!.source === "staged" && state.staged === anchor) {
                 state.dispatched = { ...anchor, key: declared!.key, watermark: declared!.watermark, revision: declared!.revision }
                 counted = true
