@@ -6,7 +6,8 @@
 //   S3  the presented view drops reasoning Core drops (C8);
 //   T6  a scheduled (automation) prompt maps as an ordinary protected user row and a turn;
 //   T7  the upstream fork notice maps as a notice;
-//   C7  the anchor walk-back declines a tool-change marker held across the tool result.
+//   C7  the anchor walk-back declines a tool-change marker held across the tool result;
+//   C9  a user ! result parses in the merged `background-result` wrapper and the older `shell` one.
 // Revision 3 (2026-11-30): S5, B2, S3 and the held-marker C7 case added after the cross-family review.
 // The Core-certified halves (A1-R, A1-G) and the assembled-host halves (T1, T2) are tests/cp101-v243-merge.test.ts.
 import assert from "node:assert/strict"
@@ -21,6 +22,7 @@ import { createSessionState } from "../lib/state/state"
 import type { WithParts } from "../lib/state/types"
 import { isStepProtected, stepChronology } from "../lib/state/utils"
 import { cleanSources } from "../lib/host/v2/policy-view"
+import { shellCallID, shellResultSpan, spliceShellBody, USER_SHELL_PREFIX } from "../lib/host/v2/shell-rows"
 
 const SID = "ses_cp101"
 const GPT = { providerID: "openai", id: "gpt-6.2-sol" }
@@ -104,11 +106,46 @@ test("C4 T4: the merged request's top-level generation settings are kept; its tr
     const projected = projectRequest(request, null)
     for (const key of ["maxTokens", "temperature", "topP", "topK", "frequencyPenalty", "presencePenalty", "seed", "stop"])
         assert.deepEqual(projected[key], (request as any)[key], `${key} kept exactly`)
-    for (const key of ["headers", "timeout", "id", "includeRaw"])
-        assert.deepEqual(projected[key], { icm: "omitted" }, `${key} omitted`)
+    // C4b (early A6 on b418): headers by name, timeout and includeRaw in their declared shapes, id omitted.
+    assert.deepEqual(projected.headers, { icm: "names", names: ["authorization"] }, "headers: names only")
+    assert.equal(projected.timeout, 1000, "timeout kept")
+    assert.equal(projected.includeRaw, true, "includeRaw kept")
+    assert.deepEqual(projected.id, { icm: "omitted" }, "id omitted")
     assert.doesNotMatch(JSON.stringify(projected), new RegExp(MARKER), "no transport value reaches the record")
     // A host that still sends the older `generation` object keeps it too.
     assert.deepEqual(projectRequest({ ...request, generation: { maxTokens: 9 } }, null).generation, { maxTokens: 9 })
+})
+
+test("C4b: transport fields keep names or declared shapes only; TLS material, free strings and odd shapes are never written", () => {
+    const MARKER = "ZZPLANTEDSECRETZZ"
+    const encode = (fields: Record<string, unknown>) =>
+        JSON.parse(encodeSnapshot({ header: {} as any, facts: null, sources: undefined }, { model: { id: "m", provider: "p" }, messages: [], ...fields })).request as Record<string, unknown>
+    const accessor = {}
+    Object.defineProperty(accessor, "total", { enumerable: true, get: () => 5 })
+    const cases: [string, Record<string, unknown>, string, unknown][] = [
+        ["timeout false", { timeout: false }, "timeout", false],
+        ["timeout phases", { timeout: { total: 60_000, headers: false, chunk: 900_000 } }, "timeout", { total: 60_000, headers: false, chunk: 900_000 }],
+        ["timeout phase left unset", { timeout: { total: undefined, chunk: 5 } }, "timeout", { chunk: 5 }],
+        ["timeout string", { timeout: `t-${MARKER}` }, "timeout", { icm: "omitted" }],
+        ["timeout zero", { timeout: 0 }, "timeout", { icm: "omitted" }],
+        ["timeout true", { timeout: true }, "timeout", { icm: "omitted" }],
+        ["timeout unknown phase", { timeout: { total: 5, [MARKER]: 1 } }, "timeout", { icm: "omitted" }],
+        ["timeout phase string", { timeout: { total: MARKER } }, "timeout", { icm: "omitted" }],
+        ["timeout phase accessor", { timeout: accessor }, "timeout", { icm: "omitted" }],
+        ["timeout array", { timeout: [5] }, "timeout", { icm: "omitted" }],
+        ["includeRaw string", { includeRaw: MARKER }, "includeRaw", { icm: "omitted" }],
+        ["includeRaw false", { includeRaw: false }, "includeRaw", false],
+        ["headers", { headers: { "x-opencode-session-id": `ses_${MARKER}`, Authorization: `Bearer ${MARKER}` } }, "headers", { icm: "names", names: ["x-opencode-session-id", "Authorization"] }],
+        ["headers not an object", { headers: `Bearer ${MARKER}` }, "headers", { icm: "names", names: [] }],
+        ["id", { id: `req-${MARKER}` }, "id", { icm: "omitted" }],
+        ["http with TLS", { http: { tls: { cert: `CERT-${MARKER}`, key: `KEY-${MARKER}`, passphrase: MARKER }, encoding: "zstd", query: { k: MARKER } } }, "http",
+            { icm: "names", headers: [], query: ["k"], body: [], other: ["tls", "encoding"] }],
+    ]
+    for (const [name, fields, key, expected] of cases) {
+        const record = encode(fields)
+        assert.deepEqual(record[key], expected, name)
+        assert.doesNotMatch(JSON.stringify(record), new RegExp(MARKER), `${name}: the planted value never reaches the record`)
+    }
 })
 
 test("C4 S5 (review R3-S4): a newly kept knob in another shape is written as omitted, checked through the encoded record", () => {
@@ -263,4 +300,42 @@ test("C7: a system message between the tool result and its follower leaves the w
         if (marker) assert.deepEqual(walk, { kind: "not-applicable" }, "a marker between them: not the miss shape")
         else assert.deepEqual(walk, { kind: "walked", anchor: { row: "a4", seq: 4, walkedFrom: "a5" } }, "CONTROL: the follower right after the result")
     }
+})
+
+// ---- C9 (early A6 on b418): user `!` results in both wrappers ------------------------------------------------
+test("C9 a user ! result parses in the merged wrapper and the older one, with either exit line, keyed by jobID ?? shellID", () => {
+    const shellID = "sh_c9", command = "exit 7"
+    const shellRow: StoredRow = { id: "msg_c9_shell", type: "shell", shellID, command }
+    const forms = [
+        { name: "background-result (b418)", open: `<background-result kind="shell" `, close: "\n</background-result>", exit: "Exit code: 7" },
+        { name: "shell (stored before the merge)", open: "<shell ", close: "\n</shell>", exit: "Exited with code 7" },
+    ]
+    for (const form of forms) {
+        const body = `partial output\n\n${form.exit}`
+        const text = (id: string, close = form.close) =>
+            `${USER_SHELL_PREFIX}${form.open}id="${id}" state="completed" command="${command}">\n${body}${close}`
+        const result = (t: string, meta: Record<string, unknown> = {}): StoredRow => ({
+            id: "msg_c9", type: "synthetic", text: t, metadata: { source: "shell", shellID, state: "completed", ...meta },
+        })
+        for (const rows of [[shellRow], []]) {
+            const span = shellResultSpan(result(text(shellID)), rows)
+            assert.ok(span, `${form.name}: parses (${rows.length ? "with" : "without"} the shell row)`)
+            assert.equal(text(shellID).slice(span.bodyStart, span.bodyEnd), body, `${form.name}: the body keeps the exit line`)
+            assert.equal(span.callID, shellCallID(shellID), `${form.name}: callID from shellID`)
+            assert.equal(span.command, command)
+            assert.equal(span.tail, form.close)
+            assert.equal(spliceShellBody(text(shellID), span.bodyStart, span.bodyEnd, "X"), span.head + "X" + span.tail)
+        }
+        // Core writes id="${jobID ?? shellID}" (shell/result.ts::notification).
+        const job = shellResultSpan(result(text("job_c9"), { jobID: "job_c9" }), [shellRow])
+        assert.ok(job, `${form.name}: a jobID names the id attribute`)
+        assert.equal(job.callID, shellCallID(shellID), `${form.name}: the callID stays the shellID's`)
+        assert.equal(shellResultSpan(result(text(shellID), { jobID: "job_c9" }), [shellRow]), undefined, `${form.name}: shellID id with a jobID`)
+        assert.equal(shellResultSpan(result(text("job_c9")), [shellRow]), undefined, `${form.name}: jobID id without a jobID`)
+        assert.equal(shellResultSpan(result(text(shellID), { jobID: 5 }), [shellRow]), undefined, `${form.name}: non-string jobID`)
+        const other = forms.find((item) => item !== form)!
+        assert.equal(shellResultSpan(result(text(shellID, other.close)), [shellRow]), undefined, `${form.name}: the other wrapper's close`)
+    }
+    const kinded = `${USER_SHELL_PREFIX}<background-result kind="codemode" id="${shellID}" state="completed" command="${command}">\nx\n</background-result>`
+    assert.equal(shellResultSpan({ id: "msg_c9", type: "synthetic", text: kinded, metadata: { source: "shell", shellID, state: "completed" } }, [shellRow]), undefined, "another kind")
 })

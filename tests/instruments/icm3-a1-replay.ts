@@ -7,7 +7,7 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { join } from "node:path"
-import { pathToFileURL } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import { hostBun } from "../local-checkouts"
 import { CONVERTER, converterSetup } from "./icm3-a1-host"
 
@@ -93,5 +93,84 @@ export function replayWithV2(jobs: ReplayJob[], prepared = converterSetup()): Re
         }),
     )
     assert.equal(result.length, jobs.length)
+    return result
+}
+
+/**
+ * CP-ctx-101 C4/C4b. The pinned host's REAL text-request normalizer (`@opencode/ai` `llm.ts` `request`) builds a
+ * request from `input` (a `prompt` is added), and ICM's own `encodeSnapshot` projects that object in the same
+ * process, so the allowlist is checked against the merged request's actual shape, not a restatement.
+ */
+export function snapshotOfV2Request(
+    input: Record<string, unknown>,
+    prepared = converterSetup(),
+): { keys: string[]; record: Record<string, unknown>; bytes: string } {
+    const { env, source } = prepared
+    const llm = pathToFileURL(join(source, "packages/ai/src/llm.ts")).href
+    const snapshot = pathToFileURL(fileURLToPath(new URL("../../lib/host/v2/snapshot-record.ts", import.meta.url))).href
+    const program = `
+        const blocked = () => { throw new Error("A1 request probe attempted network/process work") }
+        globalThis.fetch = blocked
+        Bun.spawn = blocked
+        Bun.spawnSync = blocked
+        const { request } = await import(${JSON.stringify(llm)})
+        const { encodeSnapshot } = await import(${JSON.stringify(snapshot)})
+        const input = JSON.parse(await Bun.stdin.text())
+        const built = request({ ...input, prompt: "hi" })
+        const bytes = encodeSnapshot({ header: {}, facts: null, sources: undefined }, built)
+        console.log(JSON.stringify({ keys: Object.keys(built).filter((key) => built[key] !== undefined), bytes }))
+    `
+    const result = JSON.parse(
+        execFileSync(hostBun(), ["--no-env-file", "--no-install", "--eval", program], {
+            cwd: CONVERTER,
+            env,
+            input: JSON.stringify(input),
+            encoding: "utf8",
+            stdio: ["pipe", "pipe", "pipe"],
+            maxBuffer: 8 * 1024 * 1024,
+            timeout: 120000,
+        }),
+    )
+    return { keys: result.keys, bytes: result.bytes, record: JSON.parse(result.bytes).request }
+}
+
+/** A shell result as Core's `shell/result.ts` takes it (`Result`): the record and the captured output. */
+export type ShellResultInput = {
+    info: { id: string; command: string; status: string; exit?: number; signal?: string; file?: string }
+    capture?: { output: string; truncated: boolean; killed?: string }
+}
+
+/**
+ * CP-ctx-101 C9. The pinned host's REAL `ShellResult.userNotification` (`shell/result.ts`): the exact text
+ * and metadata Core stores for a user `!` result, so ICM's wrapper parse is checked against Core's producer
+ * rather than a restated string.
+ */
+export function userShellNotificationsWithV2(
+    inputs: ShellResultInput[],
+    prepared = converterSetup(),
+): { text: string; metadata: Record<string, unknown> }[] {
+    const { env, source } = prepared
+    const entry = pathToFileURL(join(source, "packages/core/src/shell/result.ts")).href
+    const program = `
+        const blocked = () => { throw new Error("A1 shell probe attempted network/process work") }
+        globalThis.fetch = blocked
+        Bun.spawn = blocked
+        Bun.spawnSync = blocked
+        const { userNotification } = await import(${JSON.stringify(entry)})
+        const inputs = JSON.parse(await Bun.stdin.text())
+        console.log(JSON.stringify(inputs.map((input) => userNotification(input))))
+    `
+    const result = JSON.parse(
+        execFileSync(hostBun(), ["--no-env-file", "--no-install", "--eval", program], {
+            cwd: CONVERTER,
+            env,
+            input: JSON.stringify(inputs),
+            encoding: "utf8",
+            stdio: ["pipe", "pipe", "pipe"],
+            maxBuffer: 8 * 1024 * 1024,
+            timeout: 120000,
+        }),
+    )
+    assert.equal(result.length, inputs.length)
     return result
 }

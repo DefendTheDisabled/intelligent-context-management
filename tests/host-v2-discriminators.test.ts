@@ -468,6 +468,11 @@ test("M1b-A10 unparsed user-shell diagnostic collector: warns once with rowID on
     )
     const plainAgent = `<shell id="${SHELL_ID}" state="completed">\nbackground completion notice\n</shell>`
     const plainRestart = `<shell id="${SHELL_ID}" state="completed">\nrestart notice\n</shell>`
+    // CP-ctx-101 C9: Core since the v2.4.3 merge (b418ce8acc, shell/result.ts::notification).
+    const newHead = `${USER_SHELL_PREFIX}<background-result kind="shell" id="${SHELL_ID}" state="completed" command="${COMMAND}">\n`
+    const newTail = "\n</background-result>"
+    const newGood = newHead + BODY + newTail
+    const newPlainAgent = `<background-result kind="shell" id="${SHELL_ID}" state="completed" command="${COMMAND}">\nbackground completion notice${newTail}`
     const variants: [
         string,
         string,
@@ -484,6 +489,17 @@ test("M1b-A10 unparsed user-shell diagnostic collector: warns once with rowID on
         ["malformed: envelope lacks its closing tag", userHead + BODY, undefined, "malformed"],
         ["agent background completion (plain notification)", plainAgent, undefined, "plain"],
         ["restart notice (plain notification)", plainRestart, undefined, "plain"],
+        ["valid user shell (background-result wrapper)", newGood, undefined, "valid"],
+        ["malformed: background-result lacks its closing tag", newHead + BODY, undefined, "malformed"],
+        ["malformed: background-result opened, shell closed", newHead + BODY + TAIL, undefined, "malformed"],
+        ["malformed: shell opened, background-result closed", userHead + BODY + newTail, undefined, "malformed"],
+        [
+            "malformed: background-result of another kind",
+            newGood.replace('kind="shell"', 'kind="codemode"'),
+            undefined,
+            "malformed",
+        ],
+        ["agent background completion (background-result, plain)", newPlainAgent, undefined, "plain"],
         [
             "user-producer text under a non-shell source",
             goodText,

@@ -139,8 +139,9 @@ hold more. Both retention blocks are **global config only**, since every project
 **ICM 3.x snapshots** are one compact JSON record per captured model request. The conversation,
 system prompt, tools and generation settings are exactly what OpenCode built, including any sensitive
 text they contain; the model is reduced to named values (provider, model, route kind, base URL as
-scheme, host and path, limits); HTTP settings and provider options keep only their names; any other
-field is written as `{"icm":"omitted"}`. A snapshot is an observation, not a replayable request.
+scheme, host and path, limits); request headers, HTTP settings and provider options keep only their
+names; time limits and the raw-frame flag are kept as numbers and booleans; any other field is written
+as `{"icm":"omitted"}`. A snapshot is an observation, not a replayable request.
 `"snapshots": "all"` serializes every request on the server's main thread after ICM's hook returns;
 for sustained high-rate work with many concurrent agents, use `"management"`.
 

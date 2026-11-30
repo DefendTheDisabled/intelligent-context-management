@@ -25,6 +25,14 @@ descriptions, model tool schemas and notices and the configuration schema are un
   toward the recent-output hold. Any other failed response is unchanged: OpenCode still sends its text and tool
   calls.
 
+### Your `!` shell results (CP-ctx-101 C9)
+
+- With the merge, OpenCode wraps the result of a shell command you run with `!` in
+  `<background-result kind="shell" …>` instead of `<shell …>`, and a failed command ends with `Exit code: N`
+  instead of `Exited with code N`. ICM reads both wrappers, so these results keep their `prune` and
+  `extract-distill` refs, as results stored before the merge do; without this they could only be compressed
+  as whole messages.
+
 ### Reasoning OpenCode drops (CP-ctx-101 C8)
 
 - OpenCode sends no reasoning from a failed or interrupted response. What a compress plans to remove, the
@@ -36,7 +44,11 @@ descriptions, model tool schemas and notices and the configuration schema are un
 - With the merge, a request's generation settings (`maxTokens`, `temperature`, `topP`, `topK`,
   `frequencyPenalty`, `presencePenalty`, `seed`, `stop`) are top-level fields. The snapshot record keeps
   them, as it kept the older `generation` object, when they are finite numbers or a list of stop strings; a
-  value of any other shape is written as omitted. Transport fields, `headers` among them, stay omitted.
+  value of any other shape is written as omitted.
+- The merge also moves the request's transport settings to the top level. The record writes `headers` as names
+  only, keeps `timeout` when it is milliseconds, `false` or per-phase limits, and `includeRaw` when it is true or
+  false; the request `id`, which OpenCode does not set, stays omitted. `http` still keeps names only: a client
+  certificate's key and passphrase are never written.
 
 ### Host contract and tests (CP-ctx-101 C5, C7)
 

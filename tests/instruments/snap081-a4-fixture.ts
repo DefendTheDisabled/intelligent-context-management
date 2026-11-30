@@ -59,6 +59,17 @@ function expectedMember(key: string, value: any): unknown {
             other: keysOf(value).filter((name) => !["headers", "query", "body"].includes(name) && value[name] !== undefined) }
     }
     if (key === "providerOptions") return { icm: "keys", keys: keysOf(value) }
+    // CP-ctx-101 C4b: the merged request's top-level transport fields.
+    if (key === "headers") return { icm: "names", names: keysOf(value) }
+    if (key === "includeRaw") return typeof value === "boolean" ? value : { icm: "omitted" }
+    if (key === "timeout") {
+        const ok = (item: unknown) => item === false || (typeof item === "number" && Number.isFinite(item) && item > 0)
+        if (ok(value)) return value
+        if (!isPlain(value)) return { icm: "omitted" }
+        const entries = Object.entries(value).filter(([, item]) => item !== undefined)
+        return entries.every(([name, item]) => ["total", "headers", "chunk"].includes(name) && ok(item))
+            ? Object.fromEntries(entries) : { icm: "omitted" }
+    }
     return { icm: "omitted" }
 }
 function expectedRecord(request: any): string {
@@ -79,7 +90,7 @@ function permitted(request: any): Set<string> {
             add(member.provider); add(member.id)
             for (const value of Object.values(member.route)) add(value)
         } else if (member.icm === "names") {
-            for (const list of [member.headers, member.query, member.body, member.other]) for (const name of list) add(name)
+            for (const list of [member.headers, member.query, member.body, member.other, member.names]) for (const name of list ?? []) add(name)
         } else if (member.icm === "keys") for (const name of member.keys) add(name)
     }
     for (const word of ["descriptor", "names", "keys", "omitted", "icm"]) out.add(word)

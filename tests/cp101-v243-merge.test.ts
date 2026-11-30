@@ -7,11 +7,13 @@
 //                row is the confusable control; T1-d compares selection, planned and installed removal; B1 refuses
 //                a refused-only range and walks a refused boundary inward;
 //   T2           staging and execution value replayed encrypted reasoning alike (CP-ctx-101 D3: on v2 both are
-//                inert today; this pins their agreement so activating one side alone fails).
+//                inert today; this pins their agreement so activating one side alone fails);
+//   C9 (A1-S)    ICM's user-shell parse takes the exact text Core's real userNotification writes.
 // Independent expectations are written per case before either side runs; Core and ICM must each meet them.
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { replayWithV2 } from "./instruments/icm3-a1-replay"
+import { replayWithV2, snapshotOfV2Request, userShellNotificationsWithV2, type ShellResultInput } from "./instruments/icm3-a1-replay"
+import { shellCallID, shellResultSpan } from "../lib/host/v2/shell-rows"
 import { createA3Fixture, model, tool, usage } from "./host-v2-a3-phaseb-fixture"
 import { mapSourceRow, type StoredRow } from "../lib/host/v2/evidence"
 import { replayExcluded } from "../lib/host/v2/replay"
@@ -414,3 +416,57 @@ for (const [route, model] of [["GPT", GPT], ["Anthropic CONTROL", CLAUDE]] as co
                 "CONTROL: the Anthropic route installs no reasoning credit")
         } finally { await h.close() }
     })
+
+// ---- C9 (early A6 on b418): ICM parses the text Core's own producer writes -------------------------------------
+test("C9 (A1-S) every user ! result Core's real userNotification writes parses as an exact body span", () => {
+    const base = { id: "sh_a1s", command: "npm test", file: "C:/tmp/sh_a1s.log" }
+    const cases: { name: string; input: ShellResultInput; body: string }[] = [
+        { name: "exit 0", input: { info: { ...base, status: "exited", exit: 0 }, capture: { output: "all green", truncated: false } }, body: "all green" },
+        { name: "exit 7", input: { info: { ...base, status: "exited", exit: 7 }, capture: { output: "1 failed", truncated: false } }, body: "1 failed\n\nExit code: 7" },
+        { name: "killed", input: { info: { ...base, status: "killed" }, capture: { output: "partial", truncated: false } }, body: "partial\n\nCancelled" },
+        { name: "no capture", input: { info: { ...base, status: "exited", exit: 0 } }, body: "Shell command output is no longer available." },
+        { name: "command with a quote", input: { info: { ...base, command: 'echo "hi"', status: "exited", exit: 0 }, capture: { output: "hi", truncated: false } }, body: "hi" },
+    ]
+    const written = userShellNotificationsWithV2(cases.map((item) => item.input))
+    for (const [index, item] of cases.entries()) {
+        const { text, metadata } = written[index]!
+        assert.ok(text.includes(`<background-result kind="shell" id="${base.id}"`), `${item.name}: PREMISE, Core's merged wrapper (${text.slice(0, 120)})`)
+        const result: StoredRow = { id: "msg_a1s", type: "synthetic", text, metadata }
+        const shell: StoredRow = { id: "msg_a1s_shell", type: "shell", shellID: base.id, command: item.input.info.command }
+        for (const rows of [[shell], []]) {
+            const span = shellResultSpan(result, rows)
+            assert.ok(span, `${item.name}: ICM parses Core's text (${rows.length ? "with" : "without"} the shell row)`)
+            assert.equal(text.slice(span.bodyStart, span.bodyEnd), item.body, `${item.name}: the body is exactly Core's body`)
+            assert.equal(span.callID, shellCallID(base.id))
+            assert.equal(span.command, item.input.info.command)
+        }
+    }
+})
+// ---- C4 / C4b (early A6 on b418): the allowlist over the merged host's REAL request object -----------------------
+test("C4 (A1-Q) ICM's snapshot keeps the merged request's generation settings and transport names, and none of their secret values", () => {
+    const MARKER = "ZZPLANTEDSECRETZZ"
+    const { keys, record, bytes } = snapshotOfV2Request({
+        id: `req-${MARKER}`,
+        model: { id: "gpt-6.2-sol", provider: "openai", route: { id: "openai-responses", protocol: "open-responses" } },
+        maxTokens: 2048, temperature: 0.3, topP: 0.9, topK: 20, frequencyPenalty: 0.1, presencePenalty: 0.2, seed: 11, stop: ["END"],
+        headers: { "x-opencode-session-id": `ses_${MARKER}`, Authorization: `Bearer ${MARKER}` },
+        timeout: { total: 60_000, chunk: 900_000 },
+        http: { tls: { cert: `CERT-${MARKER}`, key: `KEY-${MARKER}`, passphrase: MARKER }, encoding: "zstd", query: { key: MARKER } },
+        includeRaw: true,
+        promptCacheKey: "cache-key",
+    })
+    // PREMISE: Core's request carries the merged shape (top-level generation and transport fields) and the plants.
+    for (const key of ["maxTokens", "stop", "headers", "timeout", "http", "includeRaw", "id"]) assert.ok(keys.includes(key), `PREMISE: Core keeps ${key} (${keys})`)
+    assert.equal(keys.includes("generation"), false, "PREMISE: no generation object at b418")
+    assert.deepEqual(
+        [record.maxTokens, record.temperature, record.topP, record.topK, record.frequencyPenalty, record.presencePenalty, record.seed, record.stop],
+        [2048, 0.3, 0.9, 20, 0.1, 0.2, 11, ["END"]], "generation settings kept exactly")
+    assert.deepEqual(record.headers, { icm: "names", names: ["x-opencode-session-id", "Authorization"] })
+    assert.deepEqual(record.timeout, { total: 60_000, chunk: 900_000 })
+    assert.equal(record.includeRaw, true)
+    assert.deepEqual(record.id, { icm: "omitted" })
+    const http = record.http as { icm: string; headers: string[]; query: string[]; body: string[]; other: string[] }
+    assert.deepEqual([http.icm, http.headers, http.query, http.body], ["names", [], ["key"], []], "http: names only")
+    assert.deepEqual([...http.other].sort(), ["encoding", "tls"], "http: TLS appears only as a name")
+    assert.equal(bytes.includes(MARKER), false, "no planted value reaches the record")
+})

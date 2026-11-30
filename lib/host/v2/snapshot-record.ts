@@ -4,8 +4,9 @@
  * One self-contained file per captured request: `{"icmSnapshot":1,"header":…,"request":…,"sources":…}`, one
  * compact `JSON.stringify`. The request is an ALLOWLIST projection of Core's final `LLMRequest`: the content fields
  * keep Core's values by reference, so their serialized bytes equal `JSON.stringify(request[k])`; the model becomes a
- * descriptor of named values; `http` and `providerOptions` keep only names; every other field, present or added by
- * Core later, is written as `{"icm":"omitted"}`. Values outside the content fields can carry credentials (headers,
+ * descriptor of named values; `http`, `headers` and `providerOptions` keep only names; `timeout` and `includeRaw` are
+ * kept in their declared shapes (CP-ctx-101 C4b); every other field, present or added by Core later, is written as
+ * `{"icm":"omitted"}`. Values outside the content fields can carry credentials (headers,
  * query, route defaults, base URLs), and a capture is read by agents who may send it to a model provider, so none of
  * those values is ever written. Every transformed field is an object whose `icm` property names its treatment.
  *
@@ -21,8 +22,7 @@ export const SNAPSHOT_FORMAT_VERSION = 1
  * and the session ID); a producer writing a free value into either would reopen this list (CP-ctx-081 EP-2).
  * CP-ctx-101 C4: from the v2.4.3 merge the generation settings are top-level request fields (`@opencode/ai`
  * schema/options.ts `GENERATION_KEYS`), not one `generation` object; both forms are kept. They are numbers and
- * stop strings. The other new top-level fields (`headers`, `timeout`, `fetch`, `includeRaw`, `id`) stay omitted:
- * `headers` can carry credentials. */
+ * stop strings. The merge's transport fields have their own treatments in `projectRequest` (CP-ctx-101 C4b). */
 export const SNAPSHOT_CONTENT_FIELDS: readonly string[] = Object.freeze([
     "system",
     "messages",
@@ -200,6 +200,40 @@ export function describeModel(model: unknown, facts: SnapshotFacts | null) {
     }
 }
 
+/**
+ * CP-ctx-101 C4b: the transport fields the v2.4.3 merge moved to the top level of the request (`@opencode/ai`
+ * schema/options.ts `TransportOptions`, `schema/messages.ts` `LLMRequest`).
+ * - `headers` carries the session's identifiers and any credential a plugin adds, so only its names are written.
+ * - `timeout` is milliseconds, `false`, or per-phase limits (`total`, `headers`, `chunk`); it is kept in exactly
+ *   that shape and omitted in any other.
+ * - `includeRaw` is kept when it is a boolean.
+ * - `id` is a free string that Core's session request does not set (`session/model-request.ts`, `ai.request({…})`),
+ *   so it has no shape to check and stays omitted, like `fetch`.
+ * `http` keeps names only (`describeHttp`); its `tls` client certificate and key are never written, only the name.
+ */
+const TIMEOUT_PHASES = new Set(["total", "headers", "chunk"])
+const httpTimeout = (value: unknown) => value === false || (typeof value === "number" && Number.isFinite(value) && value > 0)
+const keptTimeout = (value: unknown): unknown => {
+    if (httpTimeout(value)) return value
+    if (value === null || typeof value !== "object" || Array.isArray(value)) return OMITTED
+    const copy: Record<string, number | false> = {}
+    for (const key of Object.keys(value)) {
+        const slot = Object.getOwnPropertyDescriptor(value, key)
+        if (!TIMEOUT_PHASES.has(key) || !slot || !("value" in slot)) return OMITTED
+        if (slot.value === undefined) continue
+        if (!httpTimeout(slot.value)) return OMITTED
+        copy[key] = slot.value
+    }
+    return copy
+}
+const transportValue = (key: string, value: unknown): unknown => {
+    if (key === "headers") return { icm: "names", names: names(value) }
+    if (key === "timeout") return keptTimeout(value)
+    if (key === "includeRaw") return typeof value === "boolean" ? value : OMITTED
+    return OMITTED
+}
+const TRANSPORT = new Set(["headers", "timeout", "includeRaw"])
+
 const HTTP_NAMED = new Set(["headers", "query", "body"])
 export function describeHttp(http: unknown) {
     const other: string[] = []
@@ -227,6 +261,7 @@ export function projectRequest(request: unknown, facts: SnapshotFacts | null): R
         if (KEPT.has(key)) out[key] = keptValue(key, value)
         else if (key === "model") out[key] = describeModel(value, facts)
         else if (key === "http") out[key] = describeHttp(value)
+        else if (TRANSPORT.has(key)) out[key] = transportValue(key, value)
         else if (key === "providerOptions") out[key] = { icm: "keys", keys: names(value) }
         else out[key] = { icm: "omitted" }
     }

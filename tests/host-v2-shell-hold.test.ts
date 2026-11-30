@@ -77,10 +77,17 @@ const tool = (id: string, name: string, input: object = {}, output = "done") => 
 })
 const body = "source facts and their reasoning. ".repeat(400)
 const sid = "sh_user_execution"
+/** CP-ctx-101 C9: Core since the v2.4.3 merge writes `background-result`; stored rows keep `shell`. */
+type Form = "shell" | "background-result"
+const FORMS: readonly Form[] = ["shell", "background-result"]
+let form: Form = "shell"
 const head = (command: string) =>
-    `${USER_SHELL_PREFIX}<shell id="${sid}" state="completed" command="${command}">\n`
-const tail = "\n</shell>"
+    form === "shell"
+        ? `${USER_SHELL_PREFIX}<shell id="${sid}" state="completed" command="${command}">\n`
+        : `${USER_SHELL_PREFIX}<background-result kind="shell" id="${sid}" state="completed" command="${command}">\n`
+const tailOf = () => (form === "shell" ? "\n</shell>" : "\n</background-result>")
 function shellRows(command = "echo hello") {
+    const tail = tailOf()
     return [
         row(2, "shell", "shell", {
             shellID: sid,
@@ -121,6 +128,10 @@ const cfg = () => {
 }
 
 test("T-SHELL producer parse fails closed on each confusable non-user result and ambiguous command", () => {
+    for (form of FORMS) parseFailsClosed()
+    form = "shell"
+})
+function parseFailsClosed() {
     const rows = shellRows('echo ">\nambiguous'),
         raw = rows.map((row) => row.message) as unknown as StoredRow[]
     assert.ok(shellResultSpan(raw[1], raw))
@@ -137,11 +148,20 @@ test("T-SHELL producer parse fails closed on each confusable non-user result and
     assert.ok(shellResultSpan(ordinary, []), "unambiguous producer text works on a targeted read")
     assert.equal(shellCallID(sid), shellCallID(sid))
     assert.match(shellCallID(sid), /^sh[a-f0-9]{22}$/)
-})
+}
 
 test("T-SHELL long command is one counted string; native tool retains input and cycle overhead", async () => {
     setHostToolBinding(V2_HOST_BINDING)
     try {
+        for (form of FORMS) await longCommand()
+    } finally {
+        form = "shell"
+        setHostToolBinding(V1_HOST_BINDING)
+    }
+})
+async function longCommand() {
+    const tail = tailOf()
+    {
         const command = "echo " + "large-command-argument ".repeat(1000)
         const core = await setup([row(1, "user", "user", { text: "goal" }), ...shellRows(command)])
         const entry = slot(),
@@ -211,14 +231,21 @@ test("T-SHELL long command is one counted string; native tool retains input and 
         )
         assert.ok(configuredTool(["bash"], part.tool))
         assert.ok(configuredTool(["shell"], part.tool))
-    } finally {
-        setHostToolBinding(V1_HOST_BINDING)
     }
-})
+}
 
 test("T-SHELL real output prune and extract-distill compile body-only text, cold read equals Core and v1", { skip: v1OracleSkip() }, async () => {
     setHostToolBinding(V2_HOST_BINDING)
     try {
+        for (form of FORMS) await realOutputManagement()
+    } finally {
+        form = "shell"
+        setHostToolBinding(V1_HOST_BINDING)
+    }
+})
+async function realOutputManagement() {
+    const tail = tailOf()
+    {
         for (const kind of ["prune", "extract-distill"]) {
             const command = "echo protected-command",
                 product = "Selected grounded findings. ".repeat(20)
@@ -381,10 +408,8 @@ test("T-SHELL real output prune and extract-distill compile body-only text, cold
             )
             assert.equal([...mapped.shells.values()][0].callID, call)
         }
-    } finally {
-        setHostToolBinding(V1_HOST_BINDING)
     }
-})
+}
 
 test("UD-6 path-scoped instructions join the configurable user hold, not authorship or tool-body reach", async () => {
     const rows = [
