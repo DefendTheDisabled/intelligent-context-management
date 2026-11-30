@@ -10,9 +10,9 @@ development session.
 
 ## [3.3.0-trial.1] - trial build, not released
 
-3.2.0-trial.2 made ready for acf-opencode's merge of upstream OpenCode v2.4.3 (candidate `b418ce8acc`,
+3.2.0-trial.3 made ready for acf-opencode's merge of upstream OpenCode v2.4.3 (head `9ddacac735`,
 CP-ctx-101). It runs on that merge and on the acf-opencode build before it. ICM's system prompt, tool
-descriptions, model tool schemas and notices and the configuration schema are unchanged from trial.2.
+descriptions, model tool schemas and notices and the configuration schema are unchanged from trial.3.
 
 ### Responses the provider's content filter refused (CP-ctx-101 C1)
 
@@ -22,8 +22,9 @@ descriptions, model tool schemas and notices and the configuration schema are un
   a compress range leaves the refused message as it is and takes the messages around it, a range holding only
   refused messages is refused before it changes the queue, and a compressed block anchored on one can still be
   rewritten by its `bN`. Naming the refused message itself in a compress `preserve` still keeps it unomitted, as
-  before, so OpenCode keeps showing its snapshot recovery note; its tool outputs cannot be preserved or reached. The message keeps its number, so later numbers do not move, and its step still counts
-  toward the recent-output hold. Any other failed response is unchanged: OpenCode still sends its text and tool
+  before, so OpenCode keeps showing its snapshot recovery note; its tool outputs cannot be preserved or reached.
+  The message keeps its number, so later numbers do not move, and its step still counts toward the recent-output
+  hold. Any other failed response is unchanged: OpenCode still sends its text and tool
   calls.
 
 ### Your `!` shell results (CP-ctx-101 C9)
@@ -37,8 +38,8 @@ descriptions, model tool schemas and notices and the configuration schema are un
 ### Reasoning OpenCode drops (CP-ctx-101 C8)
 
 - OpenCode sends no reasoning from a failed or interrupted response. What a compress plans to remove, the
-  amount it applies and the context topology no longer count that reasoning either, so the planned amount
-  matches what is applied.
+  amount it applies and the context topology no longer count that reasoning either, so a compress no longer
+  plans to remove reasoning the model was never sent.
 
 ### Debug snapshots (CP-ctx-101 C4)
 
@@ -54,11 +55,42 @@ descriptions, model tool schemas and notices and the configuration schema are un
 ### Host contract and tests (CP-ctx-101 C5, C7)
 
 - The C0 pin moves to `0c14d3e5d4`, the context contract both the merge and the build before it carry. The A1
-  converter check runs the merge's own converter (`b418ce8acc`), and new A1 checks compare ICM's rules for
-  refused rows and replayed GPT reasoning with that converter and OpenAI's request lowering.
-- The cache anchor's prediction of where OpenCode places the marker was re-checked against the merge and is
-  unchanged. One case is new: the merge moves a tool-change notice that sits between a tool call and its result
-  to after the result, and the anchor no longer moves back from such a result.
+  converter check runs the merge's own converter (`9ddacac735`), and new A1 checks compare ICM's rules for
+  refused rows, replayed GPT reasoning and `!` results with that converter, OpenAI's request lowering and
+  OpenCode's own shell notice.
+- The cache anchor's prediction of where OpenCode places the marker, and trial.3's hold, were re-checked against
+  the merge and are unchanged. One case is new: the merge moves a tool-change notice that sits between a tool call
+  and its result to after the result, and the anchor no longer moves back from such a result.
+
+## [3.2.0-trial.3] - trial build, not released
+
+3.2.0-trial.2 with one change to how long the cache anchor is declared. ICM's system prompt, tool descriptions, model
+tool schemas and notices, the configuration schema and the host pin are unchanged from trial.2.
+
+### Cache anchor: declared on one more request (CP-ctx-099 Revision 14)
+
+- **The field result.** After an application, the next Claude request sometimes read from cache only through the
+  system prompt and rewrote everything after it: after 46 of 144 applications before the cache anchor (2026-11-26 to
+  29) and 8 of 53 with it (2026-11-29 to 30). Each lost case followed an applying response with no thinking block:
+  54 of 60 such responses were followed by a loss, and none of 137 with thinking. Rebuilt offline with OpenCode's
+  lowering, the 53 later pairs' next requests equal their applying requests through the applying request's end,
+  apart from cache markers. By where the cache read ended, 7 of the 8 later losses' applying requests had read
+  through the anchor, but the next request did not mark it, and it lay beyond the provider's 20-block lookback from
+  that request's own breakpoint.
+- **What ICM now declares.** The row the applying request carried is declared again on its successor, whether or not
+  the applying response had thinking, and on no later request: another application starts its own anchor. ICM knows
+  the successor by its reading: the usage of the very request and attempt that carried the row, with no other request
+  prepared between them. So nothing is held after a request whose final attempt went out without the row, or after a
+  recovery that did not carry it. The row is
+  not declared there when a newly staged queue has its own row, which takes its place; when a staged change starts
+  at or before it, or at a place ICM cannot locate; when the request no longer presents it; or when OpenCode would
+  not key it. A walked-back row is declared as walked back. Whether the successor then reads up to it is for the
+  field to show.
+- **Diagnostics.** The successor's `ICM cache anchor dispatched` line has `source=held`. Where ICM declines to
+  declare the row there, `ICM cache anchor held-skipped` gives the `reason`, with the request's `attempt` and
+  `assistantMessageID`; a hold can also end, without that line, by the events that end a pending anchor. `ICM cache
+  anchor cleared` reports where a hold ends, `reason=held-spent` on the request after it. A dispatched line records
+  what ICM declared; OpenCode can still leave the row unmarked. Other lines are unchanged.
 
 ## [3.2.0-trial.2] - trial build, not released
 
