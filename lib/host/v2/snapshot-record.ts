@@ -41,6 +41,15 @@ export const SNAPSHOT_CONTENT_FIELDS: readonly string[] = Object.freeze([
     "promptCacheKey",
 ])
 const KEPT = new Set(SNAPSHOT_CONTENT_FIELDS)
+/** CP-ctx-101 S5: Core types these knobs but does not check them at runtime (`mergeGeneration` copies by key), so the
+ * capture keeps only the shapes `GenerationOptionsFields` declares: a finite number, and `stop` as strings. Any other
+ * value is written as omitted, so a value of another shape cannot carry content the allowlist was not opened for. */
+const NUMBER_KNOBS = new Set(["maxTokens", "temperature", "topP", "topK", "frequencyPenalty", "presencePenalty", "seed"])
+const knobShaped = (key: string, value: unknown): boolean => {
+    if (NUMBER_KNOBS.has(key)) return typeof value === "number" && Number.isFinite(value)
+    if (key === "stop") return typeof value === "string" || (Array.isArray(value) && value.every((item) => typeof item === "string"))
+    return true
+}
 
 export type SnapshotFigure =
     | { readonly state: "done"; readonly projected: number | null; readonly overTrigger: boolean | null }
@@ -203,7 +212,7 @@ export function projectRequest(request: unknown, facts: SnapshotFacts | null): R
     for (const key of names(request)) {
         const value = read(request, key)
         if (value === undefined) continue
-        if (KEPT.has(key)) out[key] = value
+        if (KEPT.has(key)) out[key] = knobShaped(key, value) ? value : { icm: "omitted" }
         else if (key === "model") out[key] = describeModel(value, facts)
         else if (key === "http") out[key] = describeHttp(value)
         else if (key === "providerOptions") out[key] = { icm: "keys", keys: names(value) }

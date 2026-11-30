@@ -34,6 +34,7 @@ import type { CompressSummary, SessionState, WithParts, ToolParameterEntry } fro
 import type { PluginConfig } from "../config"
 import type { Logger } from "../logger"
 import { isContextNoticeMessage } from "../messages/notice"
+import { isReplayExcluded } from "../shared-utils"
 // sendIgnoredMessage removed — handlers called from IPC server (F46).
 // Feedback via IPC JSON response + hook injection on next step.
 import {
@@ -557,6 +558,13 @@ function promoteCompoundRef(
         // Defect-1 fix: bare `ref not found` asserted a false identity — the ref may be
         // perfectly well-formed and name a real part that simply is not listed, which is the
         // ordinary case for a protected target.
+        return { success: false, error: ABSENT_REJECT(ref) }
+    }
+    // CP-ctx-101 S1: an output in a refused response is never sent, so no tool part matches it in the agent's
+    // conversation. Answered before the tool cache and the active form, so a cached entry cannot mint a grant or a ref.
+    const parentId = resolved?.parent.info.id ?? occurrence?.parentMessageId
+    const parentRow = resolved?.parent ?? (parentId ? messages.find((m) => m.info.id === parentId) : undefined)
+    if (parentRow && isReplayExcluded(parentRow)) {
         return { success: false, error: ABSENT_REJECT(ref) }
     }
 

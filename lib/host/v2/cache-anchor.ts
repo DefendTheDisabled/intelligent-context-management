@@ -247,6 +247,30 @@ export function compressStartsAt(ops: readonly StagedOperation[], row: string): 
     return ops.some((op) => operationTargets(op).start?.rows.includes(row) === true)
 }
 
+/**
+ * CP-ctx-101 C7 (review S6). From acf-opencode b418ce8acc, Core's Anthropic lowering holds a tool-change marker (a system
+ * message carrying `tools`) that sits between a tool call and its result and releases it just before the next assistant
+ * message (`anthropic-messages.ts` `releaseHeld`), so on the wire the result is followed by that marker, not by the
+ * follower this request shows next to it. The request is then the shape where a marker follows the result, which the
+ * rule leaves alone. Planning may instead fold the marker into the request's tools (`tool-updates.ts`); the anchor is
+ * then kept where a walk-back might have helped: a conservative miss, no worse than before the rule.
+ */
+export function heldToolUpdateAcross(messages: readonly Message[], resultIndex: number, callID: string | undefined): boolean {
+    let callAt = -1
+    for (let i = resultIndex - 1; i >= 0; i--) {
+        const message = messages[i]!
+        if (message.role === "assistant" && message.content.some((part) => part.type === "tool-call" && part.id === callID)) {
+            callAt = i
+            break
+        }
+    }
+    for (let i = callAt + 1; i < resultIndex; i++) {
+        const message = messages[i]!
+        if (message.role === "system" && (message as { readonly tools?: unknown }).tools !== undefined) return true
+    }
+    return false
+}
+
 export type WalkBack =
     | { readonly kind: "walked"; readonly anchor: Anchor }
     | { readonly kind: "kept"; readonly reason: "no-eligible-row" | "no-message-id" | "ambiguous-id" | "core-key" | "before-first-user" }
@@ -278,6 +302,7 @@ export function toolResultFollowerWalkBack(anchor: Anchor, earliest: number, mes
     if (results !== 1) return NOT_APPLICABLE
     const follower = messages[key.index + 1]
     if (!isToolResultMissFollower(follower, metadataKey)) return NOT_APPLICABLE
+    if (heldToolUpdateAcross(messages, key.index, key.id)) return NOT_APPLICABLE
     const followerRow = sources.get(follower!)?.row
     if (followerRow === undefined || seqOf(followerRow) !== earliest || !startsBlock(followerRow)) return NOT_APPLICABLE
     let firstUser: number | undefined

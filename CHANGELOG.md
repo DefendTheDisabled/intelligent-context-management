@@ -17,15 +17,23 @@ descriptions, model tool schemas and notices and the configuration schema are un
 ### Responses the provider's content filter refused (CP-ctx-101 C1)
 
 - OpenCode never sends a refused response to a model again. ICM now treats one the same way: its tool outputs
-  are not offered for management, are not counted in the context topology or in what a compress removes, and
-  `promote` answers that compress may still reach the message. The message keeps its number, so later numbers
-  do not move. Any other failed response is unchanged: OpenCode still sends its text and tool calls.
+  are not offered for management and are not counted in the context topology or in what a compress removes;
+  `promote` answers that no tool part matches; a compress range leaves the refused message as it is and takes
+  the messages around it, and a range holding only refused messages is refused before it changes the queue.
+  The message keeps its number, so later numbers do not move, and its step still counts toward the recent-output
+  hold. Any other failed response is unchanged: OpenCode still sends its text and tool calls.
+
+### Reasoning OpenCode drops (CP-ctx-101 C8)
+
+- OpenCode sends no reasoning from a failed or interrupted response. What a compress plans to remove, and the
+  context topology, no longer count that reasoning either, so the planned amount matches what is applied.
 
 ### Debug snapshots (CP-ctx-101 C4)
 
 - With the merge, a request's generation settings (`maxTokens`, `temperature`, `topP`, `topK`,
   `frequencyPenalty`, `presencePenalty`, `seed`, `stop`) are top-level fields. The snapshot record keeps
-  them, as it kept the older `generation` object. Transport fields, `headers` among them, stay omitted.
+  them, as it kept the older `generation` object, when they are numbers or stop strings; a value of any other
+  shape is written as omitted. Transport fields, `headers` among them, stay omitted.
 
 ### Host contract and tests (CP-ctx-101 C5, C7)
 
@@ -33,7 +41,8 @@ descriptions, model tool schemas and notices and the configuration schema are un
   converter check runs the merge's own converter (`b418ce8acc`), and new A1 checks compare ICM's rules for
   refused rows and replayed GPT reasoning with that converter and OpenAI's request lowering.
 - The cache anchor's prediction of where OpenCode places the marker was re-checked against the merge and is
-  unchanged.
+  unchanged. One case is new: the merge moves a tool-change notice that sits between a tool call and its result
+  to after the result, and the anchor no longer moves back from such a result.
 
 ## [3.2.0-trial.2] - trial build, not released
 

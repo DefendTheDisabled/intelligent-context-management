@@ -2,6 +2,7 @@ import type { SessionState, WithParts, CompressSummary } from "../state"
 import { formatBlockRef, formatBlockIdTag, parseBoundaryId } from "../boundary-refs"
 import { parseBlockRef } from "../ref-grammar"
 import { isStoredOnlyUserRow, isVisibleHostUserMessage } from "../messages/utils"
+import { isReplayExcluded } from "../shared-utils"
 import { isAppliedCompressNote } from "../messages/applied-call-note"
 import { deriveCurrentCompressionSnapshot } from "../state/current-compression"
 import type { CompressionSnapshot } from "../state/compress-journal"
@@ -337,6 +338,14 @@ type BoundaryEndpoint =
     | { kind: "stored-only"; rawIndex: number }
 
 /**
+ * A stored row the host never sends: a stored-only user row (CP-ctx-082 C1) or, from CP-ctx-101 C1, a refused response
+ * (`isReplayExcluded`). Neither is a compress boundary or range member: a boundary naming one moves inward, and an
+ * interval holding only such rows is refused before the queue changes (CP-ctx-101 B1). The row keeps its number; a block
+ * anchored on it stays reachable by its `bN`.
+ */
+const isUnsentRow = (row: WithParts): boolean => isStoredOnlyUserRow(row) || isReplayExcluded(row)
+
+/**
  * CP-ctx-082 C1 — receipt-boundary normalization (CP §3 steps 1–7).
  *
  * ICM numbers every stored message and keeps the numbers stable, but
@@ -405,7 +414,7 @@ export function resolveBoundaryIds(
         const rawIndex = context.rawIndexById.get(rawId)
         if (rawIndex === undefined) return undefined
         const row = context.rawMessages[rawIndex]
-        if (!row || row.info.id !== rawId || !isStoredOnlyUserRow(row)) return undefined
+        if (!row || row.info.id !== rawId || !isUnsentRow(row)) return undefined
         return { kind: "stored-only", rawIndex }
     }
 
@@ -444,7 +453,7 @@ export function resolveBoundaryIds(
     // 4. Walk, bounded by the named interval [namedStartIndex, namedEndIndex].
     const isStoredOnlyAt = (index: number): boolean => {
         const row = context.rawMessages[index]
-        return row !== undefined && isStoredOnlyUserRow(row)
+        return row !== undefined && isUnsentRow(row)
     }
     const walk = (from: number, direction: 1 | -1): number | undefined => {
         for (
@@ -550,6 +559,10 @@ function buildBoundaryReferenceLookup(
         if (rawMessage.info.role === "user" && !isVisibleHostUserMessage(rawMessage)) {
             continue
         }
+        // CP-ctx-101 B1: a refused response is sent as nothing, so it is no message boundary (its block anchors stay).
+        if (isReplayExcluded(rawMessage)) {
+            continue
+        }
 
         const rawIndex = context.rawIndexById.get(messageId)
         if (rawIndex === undefined) {
@@ -606,10 +619,16 @@ export function resolveRange(
     const toolSeen = new Set<string>()
     const requiredBlockIds: number[] = []
     const requiredBlockSeen = new Set<number>()
+    // CP-ctx-101 B1: refused rows inside the range, kept out of the selection but still searched for block anchors.
+    const unsentInRange = new Set<string>()
 
     for (let index = startRawIndex; index <= endRawIndex; index++) {
         const rawMessage = context.rawMessages[index]
         if (!rawMessage) {
+            continue
+        }
+        if (isReplayExcluded(rawMessage)) {
+            unsentInRange.add(rawMessage.info.id)
             continue
         }
         // CP-040 §4.1 — admit visible host messages to the RANGE. This is the site whose prior
@@ -642,7 +661,7 @@ export function resolveRange(
     const rangeMessageIdSet = new Set(messageIds)
     const summariesInRange: Array<{ blockId: number; rawIndex: number }> = []
     for (const summary of context.summaryByBlockId.values()) {
-        if (!rangeMessageIdSet.has(summary.anchorMessageId)) {
+        if (!rangeMessageIdSet.has(summary.anchorMessageId) && !unsentInRange.has(summary.anchorMessageId)) {
             continue
         }
 

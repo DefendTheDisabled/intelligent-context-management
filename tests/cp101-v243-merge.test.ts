@@ -2,8 +2,10 @@
 // CP-ctx-101 (ICM's side of OpenCode's v2.4.3 merge), the halves that need Core:
 //   A1-R / A1-G  ICM's replay mirrors agree with the merged host's REAL converter and OpenAI Responses lowering
 //                (tests/instruments/icm3-a1-replay.ts, Core b418ce8acc through the A1 install);
-//   T1           refused rows on the assembled A3 host: absent from the request, the manageable map and staging,
-//                keeping their ordinal; a failed row is the confusable control;
+//   T1           refused rows on the assembled A3 host: absent from the request, the manageable map, staging,
+//                promote (also with a stale cache entry) and compress selection, keeping their ordinal; a failed
+//                row is the confusable control; T1-d compares selection, planned and installed removal; B1 refuses
+//                a refused-only range and walks a refused boundary inward;
 //   T2           staging and execution value replayed encrypted reasoning alike (CP-ctx-101 D3: on v2 both are
 //                inert today; this pins their agreement so activating one side alone fails).
 // Independent expectations are written per case before either side runs; Core and ICM must each meet them.
@@ -18,6 +20,8 @@ import { createCompressTool } from "../lib/tools/compress"
 import { createPruneTool } from "../lib/tools/prune"
 import { handlePromote } from "../lib/commands/promote"
 import { decodeAccountingDelta, type AccountingDelta } from "../lib/host/v2/accounting-facts"
+import { countingForm } from "../lib/host/v2/application-accounting"
+import { cleanSources } from "../lib/host/v2/policy-view"
 
 const GPT = { providerID: "openai", id: "gpt-6.2-sol" }
 const OTHER = { providerID: "openai", id: "gpt-6.1-sol" }
@@ -57,6 +61,29 @@ test("A1-R: ICM's replayExcluded agrees with the merged host's converter on ever
     const failed = answers[2]
     assert.deepEqual(failed.reasoning.filter((entry) => entry.source === "msg_r_failed").flatMap((entry) => entry.encrypted), [],
         "a failed row's reasoning is dropped")
+    assert.ok(failed.texts[failed.sources.indexOf("msg_r_failed")]?.includes("answer from msg_r_failed"), "its text is sent")
+})
+
+// Review S3: the two other shapes where a row's own content is not what the request carries.
+test("A1-R (review S3): a failed reasoning-only row sends nothing and ICM presents nothing of it; a refused row's snapshot recovery note is Core's own item", () => {
+    const reasoningOnly = row("msg_r_thought", { finish: "error", error: { type: "provider.error", message: "upstream 500" } }, [
+        { type: "reasoning", text: "thinking aloud", native: { itemId: "rs_t", reasoningEncryptedContent: ENC }, time: { created: 1_000, completed: 1_000 } },
+    ])
+    const resumed = row("msg_r_resumed", { finish: "content-filter", snapshotNotice: { resumed: true } })
+    const [thought, recovered] = replayWithV2([
+        { name: "failed reasoning-only", rows: [user("u_t"), reasoningOnly], model: GPT },
+        { name: "refused with a snapshot recovery note", rows: [user("u_s"), resumed], model: GPT },
+    ])
+    assert.ok(!thought.sources.includes("msg_r_thought"), "Core sends nothing from a failed reasoning-only row")
+    assert.equal(replayExcluded(reasoningOnly), false, "it is not a refusal: ICM keeps its stored row in view")
+    const [presented] = cleanSources([mapSourceRow("ses_a1r", reasoningOnly)!], true)
+    assert.deepEqual(presented.parts.filter((part) => part.type !== "step-start" && part.type !== "step-finish"), [],
+        "ICM's presented form carries none of its content either (S3)")
+    // The recovery note is sourced to the refused row but is none of its content: ICM leaves it unmodelled, as for
+    // every row that carries one, and the row stays outside the model view (CP-ctx-101 §10).
+    const own = recovered.sources.flatMap((source, index) => (source === "msg_r_resumed" ? [recovered.texts[index]] : []))
+    assert.deepEqual(own, ["[Snapshot] Capture is working again."], "Core sends only its recovery note from the refused row")
+    assert.equal(replayExcluded(resumed), true)
 })
 
 // ---- A1-G ------------------------------------------------------------------------------------------------------
@@ -73,24 +100,19 @@ const A1G: { name: string; row: StoredRow; replays: boolean }[] = [
     { name: "another model", row: row("msg_g_other", { model: OTHER }), replays: false },
 ]
 
-/** The execution basis's counting form of one stored row, restated from application-accounting.ts (S1 copy-on-write):
- * reasoning of a row Core drops is removed, and the native provider state is mirrored to `openai`. */
-function executionBasis(message: NonNullable<ReturnType<typeof mapSourceRow>>) {
-    const parts = (message.host?.row.reasoningDropped ? message.parts.filter((part) => part.type !== "reasoning") : message.parts)
-        .map((part: any) => part.type === "reasoning" && part.metadata?.native ? { ...part, metadata: { ...part.metadata, openai: part.metadata.native } } : part)
-    return { ...message, parts }
-}
-
-test("A1-G: ICM's replaysEncrypted agrees with the encrypted reasoning items in the merged host's GPT body", () => {
+test("A1-G: ICM's replaysEncrypted, on the application views' own counting form, agrees with the encrypted reasoning items in the merged host's GPT body", () => {
     const answers = replayWithV2(A1G.map(({ name, row }) => ({ name, rows: [user(`u_${row.id}`), row], model: GPT, lower: true })))
     const requestModel = { providerID: GPT.providerID, modelID: GPT.id }
     A1G.forEach(({ name, row, replays }, index) => {
+        // Review S4: a negative must be the reasoning's absence, not the whole row's.
+        assert.ok(answers[index].sources.includes(row.id), `${name}: PREMISE: Core sends the row's text`)
         const items = answers[index].lowered!.filter((entry) => entry.source === row.id).flatMap((entry) => entry.encrypted)
         const core = items.includes(ENC)
         assert.equal(core, replays, `${name}: the GPT body ${core ? "carries" : "lacks"} this row's encrypted reasoning item`)
         const mapped = mapSourceRow("ses_a1g", row)
         assert.ok(mapped, `PREMISE: ${row.id} maps`)
-        assert.equal(replaysEncrypted(executionBasis(mapped), requestModel), replays, `${name}: ICM's detector on the execution basis`)
+        // `countingForm` is the function the application views run (application-accounting.ts), not a restatement.
+        assert.equal(replaysEncrypted(countingForm(mapped, true), requestModel), replays, `${name}: ICM's detector on the execution basis`)
         assert.equal(replaysEncrypted(mapped, requestModel), false, `${name}: the staging form carries no visible payload (D3)`)
     })
 })
@@ -153,13 +175,27 @@ test("T1: a refused row is absent from the request, the manageable map and stagi
         assert.match(pruned, /no matching tool output|storage-only/, pruned.split("\n")[0])
         assert.doesNotMatch(pruned, /^Queued prune/, `T1-a: not staged (${pruned.split("\n")[0]})`)
         assert.equal(h.state().stagedOps.length, 0)
-        // T1-a: promote resolves the stored output but admits nothing: it has no live body (storage-only), so the
-        // answer is the compress-only one a natively compacted output gets, and the map stays without it.
-        const promoted = (await handlePromote({ client: {}, state: h.state(), config: h.config, logger: h.toolContext.logger,
+        // T1-a (review S1): promote answers that no tool part matches, before the tool cache or the active form, so it
+        // neither points to compress nor admits the output; the same holds with a stale cache entry under a configured
+        // compress hold, where the compress-only branch would otherwise mint a grant.
+        const promote = async () => (await handlePromote({ client: {}, state: h.state(), config: h.config, logger: h.toolContext.logger,
             sessionId: h.sid, messages: (await h.services.toolBridge.readPolicyView(h.sid)).rawMessages, args: [fabricated] } as any)).message
+        const promoted = await promote()
         t.diagnostic(`promote: ${promoted.replace(/\n/g, " | ")}`)
+        assert.match(promoted, /no matching tool part in the conversation/, promoted)
         assert.ok(![...h.state().manageableIdMap.values()].includes("call_ref"), `T1-a: promote admits nothing (${promoted.split("\n")[0]})`)
-        assert.match(promoted, /compress/i, "T1-a: the answer points to compress")
+        const compressHolds = (h.config.tools.compress as any).protectedTools
+        h.state().toolParameters.set("call_ref", { tool: "read", parameters: {}, status: "completed", step: 0 } as any)
+        ;(h.config.tools.compress as any).protectedTools = [...(compressHolds ?? []), "read"]
+        try {
+            const cached = await promote()
+            assert.match(cached, /no matching tool part in the conversation/, `stale cache: ${cached}`)
+            assert.ok(!h.state().promotedCallIds.has("call_ref"), "stale cache: no grant is minted")
+            assert.ok(![...h.state().manageableIdMap.values()].includes("call_ref"), "stale cache: no ref is admitted")
+        } finally {
+            ;(h.config.tools.compress as any).protectedTools = compressHolds
+            h.state().toolParameters.delete("call_ref")
+        }
         // T1-a: compress cannot preserve the refused row, which the model does not see.
         const preserve = { topic: "evidence", content: { startId: refs.get("msg_fail")!, endId: refs.get("msg_ok")!, summary: "The failed and ordinary turns." },
             preserve: [refs.get("msg_ref")!] }
@@ -173,26 +209,60 @@ test("T1: a refused row is absent from the request, the manageable map and stagi
     } finally { await h.close() }
 })
 
-test("T1-d: a compress range spanning a refused row stages and executes, and counts none of its text", async () => {
-    const planned: number[] = []
+/** Stage one compress over [start..end] in a fresh step of `h`; returns the tool's answer (a refusal is caught). */
+async function stageCompress(h: Awaited<ReturnType<typeof refusedScene>>, id: string, startId: string, endId: string) {
+    const args = { topic: "evidence", content: { startId, endId, summary: "The failed and ordinary turns." } }
+    await h.prepare(id)
+    h.append({ id, type: "assistant", agent: "build", model, time: { created: now(h), completed: now(h) + 1 },
+        content: [tool(`call_${id}`, "staged", "compress", args)], finish: "tool-calls" })
+    return String(await Promise.resolve(createCompressTool(h.toolContext).execute(args, h.invocation(id, `call_${id}`)))
+        .catch((error: unknown) => String(error)))
+}
+
+test("T1-d: a compress range spanning a refused row selects only what Core sends, and stages and installs the same as without it", async () => {
+    const planned: number[] = [], installed: unknown[] = []
     for (const withRefused of [true, false]) {
         const h = await refusedScene(withRefused)
         try {
             await h.prepare("msg_entry")
             await h.complete("msg_entry", 18200)
             const refs = h.state().messageRefs.byRawId
-            const args = { topic: "evidence", content: { startId: refs.get("msg_fail")!, endId: refs.get("msg_ok")!, summary: "The failed and ordinary turns." } }
-            await h.prepare("msg_cp2")
-            h.append({ id: "msg_cp2", type: "assistant", agent: "build", model, time: { created: now(h), completed: now(h) + 1 },
-                content: [tool("call_cp2", "staged", "compress", args)], finish: "tool-calls" })
-            const staged = String(await createCompressTool(h.toolContext).execute(args, h.invocation("msg_cp2", "call_cp2")))
+            const staged = await stageCompress(h, "msg_cp2", refs.get("msg_fail")!, refs.get("msg_ok")!)
             assert.equal(h.state().stagedOps.length, 1, `staged (${staged.split("\n")[0]})`)
-            planned.push((h.state().stagedOps[0] as any).plannedTokens as number)
+            const op = h.state().stagedOps[0] as any
+            // Review B1: the selection itself, not only its price, leaves the refused row and its output alone.
+            assert.deepEqual([...op.manageableMessageIds].sort(), ["msg_fail", "msg_ok"], "the range's selected messages")
+            assert.deepEqual([...op.manageableToolIds].sort(), ["call_fail", "call_ok"], "the range's selected outputs")
+            planned.push(op.plannedTokens as number)
             const executed = String(await h.execute("_t1d"))
             assert.match(executed, /^Executed: 1 op/, executed.split("\n")[0])
+            // Review S2: what execution installs, not only what staging planned.
+            const view = await h.core.domain.view(h.sid, { presented: false })
+            const commit = [...view.commits].reverse().find((entry) => (entry.delta as AccountingDelta | undefined)?.raw)
+            const removal = decodeAccountingDelta(commit!.delta)!.scopes?.find((scope) => scope.removal)?.removal
+            assert.ok(removal, "PREMISE: the application stored its removal scope")
+            installed.push(removal)
         } finally { await h.close() }
     }
     assert.equal(planned[0], planned[1], "the refused row's text adds nothing to the planned removal")
+    assert.deepEqual(installed[0], installed[1], "nor to the removal execution installs")
+})
+
+test("B1: a compress range holding only a refused row is refused before the queue changes; a boundary naming one moves inward", async () => {
+    const h = await refusedScene(true)
+    try {
+        await h.prepare("msg_entry")
+        await h.complete("msg_entry", 18200)
+        const refs = h.state().messageRefs.byRawId
+        const only = await stageCompress(h, "msg_cp3", refs.get("msg_ref")!, refs.get("msg_ref")!)
+        assert.match(only, /none of the messages from msg\d+ to msg\d+ is shown to you/, only)
+        assert.equal(h.state().stagedOps.length, 0, "the queue is unchanged")
+        const inward = await stageCompress(h, "msg_cp4", refs.get("msg_ref")!, refs.get("msg_ok")!)
+        assert.equal(h.state().stagedOps.length, 1, `staged (${inward.split("\n")[0]})`)
+        const op = h.state().stagedOps[0] as any
+        assert.equal(op.anchorMessageId, "msg_ok", "the start moved inward past the refused row")
+        assert.deepEqual([...op.manageableMessageIds], ["msg_ok"])
+    } finally { await h.close() }
 })
 
 // ---- T2 --------------------------------------------------------------------------------------------------------

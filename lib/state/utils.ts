@@ -1,7 +1,7 @@
 import type { SessionState, WithParts } from "./types"
 import type { Logger } from "../logger"
 import type { PluginConfig } from "../config"
-import { isMessageOutsideModelView } from "../shared-utils"
+import { isMessageOutsideModelView, isNativelyCompacted, isReplayExcluded } from "../shared-utils"
 import { clearInitControlRecord } from "./init-control"
 export { findLastCompactionTimestamp } from "./compaction-timestamp"
 
@@ -58,7 +58,14 @@ export function stepChronology(
     }> = []
     const ambiguousMessageIds = new Set<string>()
     for (const msg of messages) {
-        if (isMessageOutsideModelView(state, msg, compressionOmittedMessageIds)) {
+        // CP-ctx-101 B2: a refused step still ran, with every earlier output in view, so it ages them as before
+        // the merge. Its own outputs are never sent and stay out of the tool occurrences, so nothing here makes
+        // them eligible. Native compaction and ICM's own omissions still leave the clock as they did.
+        const refusedStep =
+            isReplayExcluded(msg) &&
+            !isNativelyCompacted(state, msg) &&
+            !compressionOmittedMessageIds.has(msg.info.id)
+        if (!refusedStep && isMessageOutsideModelView(state, msg, compressionOmittedMessageIds)) {
             continue
         }
         if (stepAtMessage.has(msg.info.id)) ambiguousMessageIds.add(msg.info.id)
@@ -67,7 +74,7 @@ export function stepChronology(
         for (const part of parts) {
             if (part.type === "step-start") {
                 turnCount++
-            } else if (part.type === "tool" && options.includeToolParts) {
+            } else if (part.type === "tool" && options.includeToolParts && !refusedStep) {
                 toolStepAtPart.set(part, turnCount)
                 toolOccurrences.push({ part, step: turnCount, messageId: msg.info.id })
             }

@@ -13,7 +13,7 @@ import type { RecordApplicationValuation } from "./records/tool-bridge"
 import type { CountingView } from "./canonical-counting"
 import type { AccountingRequestData } from "./accounting-contract"
 import type { Reading } from "./owner-contract"
-import { isNativelyCompacted } from "../../shared-utils"
+import { isNativelyCompacted, isReplayExcluded } from "../../shared-utils"
 import { guardRemovalApplication } from "../../accounting/removal-guard"
 import { omitsReasoningCredit, resolveRemovalRoute } from "../../messages/reasoning-credit"
 import { composeReadingDelta } from "./restoration-pricing"
@@ -25,6 +25,43 @@ import { deriveCurrentCompressionSnapshot } from "../../state/current-compressio
 import { asyncRegionKey, classifyAsyncCallbacks } from "../../messages/async-task-return"
 import { storedWithholdingRegion } from "./withholding"
 import { unloadedLeaves } from "./row-index"
+
+/**
+ * One stored row's counting form, as the application views price it. S1: copy-on-write over the shared raw basis, not a
+ * whole-session clone. A message is copied only when its counting form differs from raw: dropped reasoning removed
+ * (`host.row.reasoningDropped`), native reasoning metadata mirrored to `openai` (where the reasoning-credit detector reads
+ * the replayed payload), echoed labels stripped when `strip`. Unchanged messages are the raw objects, which
+ * `applyManagement` and the writers below never modify in place. Exported so A1's GPT replay certification
+ * (CP-ctx-101 A1-G) runs this function rather than a copy of it.
+ */
+export function countingForm(message: WithParts, strip: boolean): WithParts {
+    let parts: WithParts["parts"] | undefined
+    const kept = message.host?.row.reasoningDropped
+        ? message.parts.filter((part) => part.type !== "reasoning") : message.parts
+    if (kept !== message.parts) parts = kept
+    kept.forEach((part, index) => {
+        let next: typeof part | undefined
+        // S2: an index skeleton's unloaded part is in a row this view does not present.
+        if (unloadedLeaves(part)?.length) return
+        if (part.type === "reasoning" && (part as any).metadata?.native)
+            next = { ...part, metadata: { ...(part as any).metadata, openai: (part as any).metadata.native } } as typeof part
+        else if (strip && part.type === "text") {
+            const text = stripIcmMessageIdTags(part.text)
+            if (text !== part.text) next = { ...part, text }
+        } else if (strip && part.type === "tool" && (part as any).metadata?.providerExecuted !== true && part.state.status === "completed") {
+            // Core never strips a provider-executed result (present.ts), so neither does this basis (C13 review #3).
+            const output = stripIcmMessageIdTags(part.state.output)
+            if (output !== part.state.output) next = { ...part, state: { ...part.state, output } }
+        } else if (strip && part.type === "tool" && (part as any).metadata?.providerExecuted !== true &&
+            part.state.status === "error" && typeof part.state.error === "string") {
+            // CP-ctx-087 C13: Core also strips an echo from a local error.message (CP-ocp-097 17.44).
+            const error = stripIcmMessageIdTags(part.state.error)
+            if (error !== part.state.error) next = { ...part, state: { ...part.state, error } }
+        }
+        if (next) (parts ??= [...kept])[index] = next
+    })
+    return parts ? { ...message, parts } : message
+}
 
 /** Real v1 presentation on invocation-local clones; CP-077 overlays are the
  * bridge's ACTUAL beforeInputs/afterInputs, never a speculative qualification. */
@@ -61,39 +98,9 @@ export function renderApplicationViews(
                 state.overflowWithheldRegionKeys.add(key); state.overflowWithheldRegions.set(key, region)
             }
         }
-        // S1: copy-on-write over the shared raw basis, not a whole-session clone. A message is
-        // copied only when its counting form differs from raw: dropped reasoning removed, native
-        // reasoning metadata mirrored to `openai`, echoed labels stripped. Unchanged messages are the
-        // raw objects, which `applyManagement` and the writers below never modify in place.
+        // S1: copy-on-write over the shared raw basis (`countingForm`).
         const strip = input.basis.view.template !== null
-        const messages = input.basis.mapped.messages.map((message) => {
-            let parts: WithParts["parts"] | undefined
-            const kept = message.host?.row.reasoningDropped
-                ? message.parts.filter((part) => part.type !== "reasoning") : message.parts
-            if (kept !== message.parts) parts = kept
-            kept.forEach((part, index) => {
-                let next: typeof part | undefined
-                // S2: an index skeleton's unloaded part is in a row this view does not present.
-                if (unloadedLeaves(part)?.length) return
-                if (part.type === "reasoning" && (part as any).metadata?.native)
-                    next = { ...part, metadata: { ...(part as any).metadata, openai: (part as any).metadata.native } } as typeof part
-                else if (strip && part.type === "text") {
-                    const text = stripIcmMessageIdTags(part.text)
-                    if (text !== part.text) next = { ...part, text }
-                } else if (strip && part.type === "tool" && (part as any).metadata?.providerExecuted !== true && part.state.status === "completed") {
-                    // Core never strips a provider-executed result (present.ts), so neither does this basis (C13 review #3).
-                    const output = stripIcmMessageIdTags(part.state.output)
-                    if (output !== part.state.output) next = { ...part, state: { ...part.state, output } }
-                } else if (strip && part.type === "tool" && (part as any).metadata?.providerExecuted !== true &&
-                    part.state.status === "error" && typeof part.state.error === "string") {
-                    // CP-ctx-087 C13: Core also strips an echo from a local error.message (CP-ocp-097 17.44).
-                    const error = stripIcmMessageIdTags(part.state.error)
-                    if (error !== part.state.error) next = { ...part, state: { ...part.state, error } }
-                }
-                if (next) (parts ??= [...kept])[index] = next
-            })
-            return parts ? { ...message, parts } : message
-        })
+        const messages = input.basis.mapped.messages.map((message) => countingForm(message, strip))
         applyManagement(state, logger, { ...config, tools: { ...config.tools, settings: {
             ...config.tools.settings, appliedCallPlaceholders: false,
         } } }, messages, { overflowCounter: input.counter })
@@ -119,7 +126,9 @@ export function renderApplicationViews(
                 if (coreID) message.info.id = `ctx_${coreID}`
             }
         }
-        return { messages: messages.filter((message) => !isNativelyCompacted(state, message)), state }
+        // CP-ctx-101 S2: a refused response is sent as nothing, so neither view prices it, frames its tools or
+        // re-appends it beside Core's frame (`accounting.ts` fallback).
+        return { messages: messages.filter((message) => !isNativelyCompacted(state, message) && !isReplayExcluded(message)), state }
     }
     const before = render(false), after = render(true)
     return { before: before.messages, after: after.messages, afterState: after.state }

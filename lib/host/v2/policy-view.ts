@@ -89,12 +89,16 @@ export function observePreparedPopulation(
  * only into those. The raw basis therefore stays the evidence every later reader of this read sees;
  * the test preload freezes it (`sealRawRows`) so an in-place writer fails. */
 export function cleanSources(messages: readonly WithParts[], enabled: boolean): WithParts[] {
-    if (!enabled) return [...messages]
     return messages.map((message) => {
         const row = message.host?.row
+        // CP-ctx-101 S3: Core replays no reasoning from a failed or interrupted row (`host/v2/replay.ts::dropsReasoning`),
+        // so the presented view carries none, as the application views already do (`countingForm`). Staging then values
+        // what execution values.
+        const kept = row?.reasoningDropped ? message.parts.filter((part) => part.type !== "reasoning") : message.parts
+        if (!enabled) return kept === message.parts ? message : { ...message, parts: kept }
         const sourceText = row && row.type !== "location-switched" && !row.nativeWindow
-        let parts: WithParts["parts"] | undefined
-        message.parts.forEach((part, index) => {
+        let parts: WithParts["parts"] | undefined = kept === message.parts ? undefined : kept
+        kept.forEach((part, index) => {
             let next: typeof part | undefined
             // S2: an index skeleton's unloaded part belongs to a row the policy does not present;
             // its cleaned copy would be dropped, so it is left unread rather than counted a miss.
@@ -114,7 +118,7 @@ export function cleanSources(messages: readonly WithParts[], enabled: boolean): 
                 const error = stripIcmMessageIdTags(part.state.error)
                 if (error !== part.state.error) next = { ...part, state: { ...part.state, error } }
             }
-            if (next) (parts ??= [...message.parts])[index] = next
+            if (next) (parts ??= [...kept])[index] = next
         })
         return parts ? { ...message, parts } : message
     })

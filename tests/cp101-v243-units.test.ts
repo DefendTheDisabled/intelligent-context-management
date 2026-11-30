@@ -1,9 +1,13 @@
 // Author: Partner-Opus 2026-11-30T12:40-06:00
 // CP-ctx-101 (ICM's side of OpenCode's v2.4.3 merge), the units that need no C0 export:
 //   C1  refused rows: the mirror, the host flag and model-view membership (T1 unit half);
-//   C4  the snapshot record keeps the top-level generation settings (T4);
+//   C4  the snapshot record keeps the top-level generation settings (T4), in their declared shapes (S5);
+//   B2  a refused step still counts on the step clock, without its outputs;
+//   S3  the presented view drops reasoning Core drops (C8);
 //   T6  a scheduled (automation) prompt maps as an ordinary protected user row and a turn;
-//   T7  the upstream fork notice maps as a notice.
+//   T7  the upstream fork notice maps as a notice;
+//   C7  the anchor walk-back declines a tool-change marker held across the tool result.
+// Revision 3 (2026-11-30): S5, B2, S3 and the held-marker C7 case added after the cross-family review.
 // The Core-certified halves (A1-R, A1-G) and the assembled-host halves (T1, T2) are tests/cp101-v243-merge.test.ts.
 import assert from "node:assert/strict"
 import { test } from "node:test"
@@ -15,6 +19,8 @@ import { predictedCoreKey, selectAnchor, toolResultFollowerWalkBack } from "../l
 import { isMessageOutsideModelView, isReplayExcluded } from "../lib/shared-utils"
 import { createSessionState } from "../lib/state/state"
 import type { WithParts } from "../lib/state/types"
+import { isStepProtected, stepChronology } from "../lib/state/utils"
+import { cleanSources } from "../lib/host/v2/policy-view"
 
 const SID = "ses_cp101"
 const GPT = { providerID: "openai", id: "gpt-6.2-sol" }
@@ -105,6 +111,54 @@ test("C4 T4: the merged request's top-level generation settings are kept; its tr
     assert.deepEqual(projectRequest({ ...request, generation: { maxTokens: 9 } }, null).generation, { maxTokens: 9 })
 })
 
+test("C4 S5: a newly kept knob holding another shape is written as omitted, so it cannot carry content", () => {
+    const MARKER = "ZZPLANTEDSECRETZZ"
+    const malformed = projectRequest({
+        model: { id: "gpt-6.2-sol", provider: "openai" }, messages: [],
+        stop: { authorization: `Bearer ${MARKER}` }, temperature: `t-${MARKER}`, seed: Number.NaN, maxTokens: Infinity,
+        topP: [MARKER], topK: { value: 3 },
+    }, null)
+    for (const key of ["stop", "temperature", "seed", "maxTokens", "topP", "topK"])
+        assert.deepEqual(malformed[key], { icm: "omitted" }, `${key}: another shape is omitted`)
+    assert.doesNotMatch(JSON.stringify(malformed), new RegExp(MARKER), "the planted value never reaches the record")
+    // CONTROL: the declared shapes, a stop string included, are kept exactly.
+    const kept = projectRequest({ model: { id: "m", provider: "p" }, stop: "END", seed: 0, temperature: 0 }, null)
+    assert.deepEqual([kept.stop, kept.seed, kept.temperature], ["END", 0, 0])
+})
+
+// ---- B2 / S3: the step clock and the presented reasoning --------------------------------------------------------
+test("B2: a refused step still ages earlier outputs across the four-step hold; its own output stays out of the clock", () => {
+    const rows = [assistantRow("msg_a1"), assistantRow("msg_r2", { finish: "content-filter" }), assistantRow("msg_a3"),
+        assistantRow("msg_a4"), assistantRow("msg_a5")]
+    const config = { contextAwareness: { enabled: true, stepProtection: 4 } } as any
+    for (const refused of [true, false]) {
+        const messages = rows.map((row) => mapped(refused || row.id !== "msg_r2" ? row : { ...row, finish: "stop" }))
+        const state = createSessionState()
+        const clock = stepChronology(state, messages, new Set(), { includeToolParts: true })
+        assert.equal(clock.total, 5, `${refused ? "refused" : "CONTROL ordinary"}: every step that ran counts`)
+        assert.equal(clock.stepAtMessage.get("msg_r2"), 1)
+        const calls = clock.toolOccurrences.map((occurrence) => occurrence.part.callID)
+        assert.equal(calls.includes("call_msg_r2"), !refused, "a refused step's own output is no tool occurrence")
+        const first = clock.toolOccurrences.find((occurrence) => occurrence.part.callID === "call_msg_a1")!.step
+        state.currentStep = clock.total
+        assert.equal(isStepProtected(state, config, first), false, "the first output is four steps old: released")
+        state.currentStep = clock.total - 1
+        assert.equal(isStepProtected(state, config, first), true, "one step earlier it is still held")
+    }
+})
+
+test("S3: the presented view drops the reasoning Core drops from a failed row, and keeps an ordinary row's", () => {
+    const failed = mapped(failedControl()), ordinary = mapped(assistantRow("msg_ok"))
+    assert.equal(failed.host!.row.reasoningDropped, true, "PREMISE: a failed row's reasoning is dropped")
+    for (const enabled of [true, false]) {
+        const [cleanFailed, cleanOrdinary] = cleanSources([failed, ordinary], enabled)
+        assert.equal(cleanFailed.parts.some((part) => part.type === "reasoning"), false, `templates ${enabled}: no reasoning`)
+        assert.equal(cleanFailed.parts.some((part) => part.type === "text"), true, "its text stays")
+        assert.equal(failed.parts.some((part) => part.type === "reasoning"), true, "the raw row keeps its reasoning")
+        assert.equal(cleanOrdinary.parts.some((part) => part.type === "reasoning"), true, "CONTROL: an ordinary row keeps it")
+    }
+})
+
 // ---- T6 / T7 ---------------------------------------------------------------------------------------------------
 test("T6: a scheduled (automation) prompt maps as an ordinary user row: a turn, not a notice", () => {
     const row = { id: "msg_auto", type: "user", text: "Run the nightly check.", time: { created: 2_000 },
@@ -126,10 +180,42 @@ test("T7: the upstream fork notice (a stored event notice) maps as a notice", ()
 })
 
 // ---- C7: the CP-099 walk-back's mirror at b418ce8acc ---------------------------------------------------------------
-// At b418ce8acc Core's Anthropic lowering holds a tool-change marker (a system message) and releases it before the
-// next assistant message, so a marker between a tool result and the follower puts a system block between them on the
-// wire: not the field miss shape. The walk-back must not fire there; it does when the follower follows directly.
-test("C7: a tool-change marker between the tool result and its follower leaves the walk-back not applicable", () => {
+// At b418ce8acc Core's Anthropic lowering holds a tool-change marker (a system message carrying `tools`) and releases it
+// just before the next assistant message (`anthropic-messages.ts` releaseHeld), so a marker anywhere between the anchor's
+// tool CALL and the follower lands between the tool result and the follower on the wire: not the field miss shape. A
+// marker before the call is released before the call's own message and leaves the result next to the follower.
+const toolsMarker = () => ({ role: "system", content: [], tools: { add: [{ name: "late_tool" }], remove: [] } }) as any
+test("C7 (review S6): a tool-change marker held across the result leaves the walk-back not applicable; one before the call does not", () => {
+    const reasoning = { type: "reasoning", text: "thinking", providerMetadata: { anthropic: { signature: "sig" } } }
+    const call = (id: string) => ({ type: "tool-call", id, name: "read", input: {} })
+    const said = (role: string, id: string, text: string) => ({ role, id, content: [{ type: "text", text }] }) as any
+    const said2 = (id: string, ...content: any[]) => ({ role: "assistant", id, content }) as any
+    const done = (id: string) => ({ role: "tool", content: [{ type: "tool-result", id, name: "read", result: { type: "text", value: "r" } }] }) as any
+    const build = (place: "before-call" | "across-result") => {
+        const messages: any[] = [], sources = new Map<any, any>(), seqs = new Map<string, number>()
+        const add = (row: string, seq: number, ...list: any[]) => { seqs.set(row, seq); for (const m of list) { messages.push(m); sources.set(m, { row }) } }
+        add("u1", 1, said("user", "u1", "task"))
+        add("a4", 4, said2("a4", reasoning, { type: "text", text: "found it" }))
+        if (place === "before-call") messages.push(toolsMarker())
+        add("a5", 5, said2("a5", call("s5")))
+        if (place === "across-result") messages.push(toolsMarker())
+        add("a5", 5, done("s5"))
+        add("a6", 6, said2("a6", reasoning, call("c6")), done("c6"))
+        add("u7", 7, said("user", "u7", "more"))
+        return { messages, sources, row: (id: string) => seqs.get(id) }
+    }
+    for (const place of ["before-call", "across-result"] as const) {
+        const s = build(place)
+        const selected = selectAnchor(6, s.messages, s.sources, s.row) as any
+        assert.equal(selected?.row, "a5", `${place}: PREMISE: the anchor is the previous call's row`)
+        assert.equal(predictedCoreKey(s.messages, s.sources, "a5" as any)?.kind, "tool-result", `${place}: PREMISE: Core keys its tool_result`)
+        const walk = toolResultFollowerWalkBack(selected, 6, s.messages, s.sources, s.row, (row) => row === "a6", "anthropic")
+        if (place === "across-result") assert.deepEqual(walk, { kind: "not-applicable" }, "held across the result: not the miss shape")
+        else assert.deepEqual(walk, { kind: "walked", anchor: { row: "a4", seq: 4, walkedFrom: "a5" } }, "CONTROL: released before the call")
+    }
+})
+
+test("C7: a system message between the tool result and its follower leaves the walk-back not applicable", () => {
     const reasoning = { type: "reasoning", text: "thinking", providerMetadata: { anthropic: { signature: "sig" } } }
     const call = (id: string) => ({ type: "tool-call", id, name: "read", input: {} })
     const said = (role: string, id: string, text: string) => ({ role, id, content: [{ type: "text", text }] }) as any

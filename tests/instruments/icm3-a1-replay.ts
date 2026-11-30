@@ -22,6 +22,8 @@ export type ReplayJob = {
 export type ReplayAnswer = {
     /** Row ID of every message Core converted, in order (a row can yield several). */
     sources: string[]
+    /** Per converted message, its text content joined (CP-ctx-101 review S3: what a row's own messages say). */
+    texts: string[]
     /** Per converted message: its source row and the encrypted payloads of its reasoning parts. */
     reasoning: { source: string; encrypted: (string | null)[] }[]
     /** Per converted message, when lowered: the encrypted_content of each Responses reasoning item. */
@@ -65,7 +67,9 @@ export function replayWithV2(jobs: ReplayJob[], prepared = converterSetup()): Re
                         .map((item) => typeof item.encrypted_content === "string" ? item.encrypted_content : null),
                 }
             }) : undefined
-            return { sources: result.sources, reasoning, ...(lowered ? { lowered } : {}) }
+            const texts = result.messages.map((message) => typeof message.content === "string" ? message.content
+                : message.content.filter((part) => part.type === "text").map((part) => part.text).join(""))
+            return { sources: result.sources, texts, reasoning, ...(lowered ? { lowered } : {}) }
         })
         console.log(JSON.stringify(outputs))
     `
