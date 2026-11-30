@@ -593,6 +593,8 @@ describe("CP-ctx-099 R13: a tool_result anchor whose staged follower is [reasoni
         assert.equal(isToolResultMissFollower(said2("x", { ...reasoning, encrypted: " " }, call("c")), "anthropic"), false,
             "a present blank encrypted wins over a valid metadata signature")
         assert.equal(isToolResultMissFollower(said2("x", reasoning, call("c")), undefined), false, "no serving key")
+        assert.equal(isToolResultMissFollower(said2("x", { type: "reasoning", text: "", encrypted: "sig" }, call("c")), undefined), false,
+            "no serving key: not even encrypted")
         assert.equal(servingMetadataKey({ model: { provider: "anthropic" } }), "anthropic")
         assert.equal(servingMetadataKey({ model: { provider: "anthropic", route: { providerMetadataKey: "claude" } } }), "claude")
         assert.equal(servingMetadataKey({}), undefined)
@@ -710,6 +712,15 @@ describe("CP-ctx-099 R13: a tool_result anchor whose staged follower is [reasoni
         const s = r13()
         assert.deepEqual(toolResultFollowerWalkBack({ row: "a5" as any, seq: 5 }, 5.5, s.messages, s.sources, s.table.row,
             (row) => compressStartsAt(compressFirst, row), "anthropic"), { kind: "not-applicable" })
+    })
+    it("the selected row's last message must be the keyed one: a later ID-less message of that row keeps the anchor", () => {
+        // Review r7 M02 key check: a5's row also sources an ID-less message after the follower. Core resolves a5 at that
+        // last message and walks back to a5's result; ICM keeps the selected row rather than reason about that shape.
+        const s = r13(), recovered = said("user", undefined, "recovered")
+        s.messages.splice(s.messages.findIndex((m: any) => s.sources.get(m).row === "a6") + 1, 0, recovered)
+        s.sources.set(recovered, { row: "a5" })
+        assert.equal(predictedCoreKey(s.messages, s.sources, "a5" as any)?.id, "s5", "PREMISE: Core keys a5's own result")
+        assert.deepEqual(walk(s, compressFirst), { kind: "not-applicable" })
     })
     it("a target whose row Core keys at a later message is kept, not walked to", () => {
         // u3's row also sources a message after the change; Core resolves a row at its last message.

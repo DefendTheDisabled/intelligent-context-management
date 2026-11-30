@@ -194,9 +194,9 @@ export function isToolResultMissFollower(message: Message | undefined, metadataK
         && message.content.some((part) => part.type === "tool-call" && part.providerExecuted !== true)
 }
 function signedThinking(part: Message["content"][number], metadataKey: string | undefined): boolean {
+    if (metadataKey === undefined) return false
     const reasoning = part as { readonly encrypted?: string; readonly providerMetadata?: Record<string, unknown> }
-    const fromMetadata = metadataKey === undefined ? undefined
-        : (reasoning.providerMetadata?.[metadataKey] as { readonly signature?: unknown } | undefined)?.signature
+    const fromMetadata = (reasoning.providerMetadata?.[metadataKey] as { readonly signature?: unknown } | undefined)?.signature
     const signature = reasoning.encrypted ?? (typeof fromMetadata === "string" ? fromMetadata : undefined)
     return typeof signature === "string" && signature.trim().length > 0
 }

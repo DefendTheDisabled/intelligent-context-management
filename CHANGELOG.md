@@ -22,7 +22,8 @@ schemas and notices, the configuration schema and the host pin are unchanged fro
   the tool result. OpenCode placed the breakpoint identically in both requests, and the provider returned no entry at
   it. Text anchors with the same change read in 14 of 14 cases, and tool-result anchors outside that shape in 12 of 12.
 - **What ICM now declares.** In that shape only, ICM declares the nearest earlier row that OpenCode would mark at a
-  text or image block: a user message, a compressed block, or an assistant message with nonblank text. Where there is none,
+  text block, or at a user's image or document: a user message, a compressed block, or an assistant message with
+  nonblank text. Where there is none,
   OpenCode would not mark it, or it lies before the first user message, ICM declares the row it declared before.
   Whether the provider then reads the entry is for the field to show.
 - **Diagnostics.** The `ICM cache anchor dispatched` line gains `walkback=tool-result-follower` and `from=<row>`
