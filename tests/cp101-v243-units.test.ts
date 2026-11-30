@@ -118,11 +118,19 @@ test("C4 S5 (review R3-S4): a newly kept knob in another shape is written as omi
     const sparse = new Array(2)
     sparse[1] = "END"
     const serializing = Object.assign(["END"], { toJSON: () => ({ planted: MARKER }) })
+    // Review R4-S3: an index read twice could answer differently; an accessor is omitted, whatever it returns.
+    let reads = 0
+    const shifting: string[] = []
+    Object.defineProperty(shifting, 0, { enumerable: true, get: () => (reads++ === 0 ? "END" : ({ planted: MARKER } as any)) })
+    const steady: string[] = []
+    Object.defineProperty(steady, 0, { enumerable: true, get: () => "END" })
     const cases: [string, Record<string, unknown>, unknown][] = [
         ["stop object", { stop: { authorization: `Bearer ${MARKER}` } }, { icm: "omitted" }],
         ["stop scalar", { stop: `END-${MARKER}` }, { icm: "omitted" }],
         ["stop with a hole", { stop: sparse }, { icm: "omitted" }],
         ["stop array with its own serialization", { stop: serializing }, ["END"]],
+        ["stop index that changes between reads", { stop: shifting }, { icm: "omitted" }],
+        ["stop index behind an accessor", { stop: steady }, { icm: "omitted" }],
         ["temperature string", { temperature: `t-${MARKER}` }, { icm: "omitted" }],
         ["seed NaN", { seed: Number.NaN }, { icm: "omitted" }],
         ["maxTokens Infinity", { maxTokens: Infinity }, { icm: "omitted" }],

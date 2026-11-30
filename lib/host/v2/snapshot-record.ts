@@ -52,10 +52,13 @@ const keptValue = (key: string, value: unknown): unknown => {
     if (NUMBER_KNOBS.has(key)) return typeof value === "number" && Number.isFinite(value) ? value : OMITTED
     if (key !== "stop") return value
     if (!Array.isArray(value)) return OMITTED
+    // Review R4-S3: each index is read once, as a data property, and that same primitive is checked and copied; a hole,
+    // an accessor or any non-string omits the whole value.
     const copy: string[] = []
     for (let index = 0; index < value.length; index++) {
-        if (!Object.prototype.hasOwnProperty.call(value, index) || typeof value[index] !== "string") return OMITTED
-        copy.push(value[index])
+        const slot = Object.getOwnPropertyDescriptor(value, index)
+        if (!slot || !("value" in slot) || typeof slot.value !== "string") return OMITTED
+        copy.push(slot.value)
     }
     return copy
 }

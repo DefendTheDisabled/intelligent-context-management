@@ -1245,10 +1245,15 @@ function promoteMessageRef(
 
     // Find the message in the array
     const msg = messages.find((m) => m.info.id === rawId)
-    // CP-ctx-101 review R3-S1: Core sends nothing of a replay-excluded row and plans it no label, so no message in the
-    // agent's conversation carries that <icm-id>; answered before any expansion names its hidden outputs.
-    if (!msg || isReplayExcluded(msg)) {
+    if (!msg) {
         failures.push(`${msgRef}: no message with that <icm-id> — check the tag.`)
+        return { successes, failures }
+    }
+    // CP-ctx-101 reviews R3-S1, R4-S2: Core sends none of a refused row's own content, so promotion can make nothing in it
+    // eligible; answered before any expansion names its hidden outputs. Not "no message with that <icm-id>": Core can
+    // put the row's number on its own snapshot-recovery note, so the tag may be one the agent saw.
+    if (isReplayExcluded(msg)) {
+        failures.push(`${msgRef}: nothing in this message has protection that promotion lifts.`)
         return { successes, failures }
     }
 

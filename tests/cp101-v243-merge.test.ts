@@ -64,30 +64,34 @@ test("A1-R: ICM's replayExcluded agrees with the merged host's converter on ever
     assert.ok(failed.texts[failed.sources.indexOf("msg_r_failed")]?.includes("answer from msg_r_failed"), "its text is sent")
 })
 
-// Review S3 / R3-B2: a failed row with nothing left to send. ICM's rule is Core's own label rule (labels.ts `plan`): a
-// failed, non-abort row with no tool and no non-empty text gets no label and converts to nothing. Each case runs Core's
-// real converter AND its real label plan, so this fails if Core changes either.
-const failedFamily: { name: string; row: StoredRow; excluded: boolean }[] = [
-    { name: "failed, reasoning only", excluded: true, row: row("msg_f_thought", { finish: "error", error: { type: "provider.error", message: "upstream 500" } }, [
+// Reviews S3, R3-B2, R4: a failed row with nothing left to send. Core's label plan (labels.ts `plan`) gives a failed,
+// non-abort row with no tool and no non-empty text no label, and its converter sends nothing of it; Core still PRESENTS
+// it, and ICM's view mirrors Core's presented rows by design (host-v2-m1f N-1), so ICM keeps it in view (Revision 5).
+// Each case runs Core's real converter AND its real label plan, so a change to either rule fails here first.
+const failedFamily: { name: string; row: StoredRow; unlabelled: boolean }[] = [
+    { name: "failed, reasoning only", unlabelled: true, row: row("msg_f_thought", { finish: "error", error: { type: "provider.error", message: "upstream 500" } }, [
         { type: "reasoning", text: "thinking aloud", native: { itemId: "rs_t", reasoningEncryptedContent: ENC }, time: { created: 1_000, completed: 1_000 } }]) },
-    { name: "failed, empty text", excluded: true, row: row("msg_f_empty", { finish: "error", error: { type: "provider.error", message: "upstream 500" } }, [
+    { name: "failed, empty text", unlabelled: true, row: row("msg_f_empty", { finish: "error", error: { type: "provider.error", message: "upstream 500" } }, [
         { type: "text", text: "" }]) },
-    { name: "aborted, reasoning only CONTROL (label-only message)", excluded: false, row: row("msg_f_aborted", { finish: "error", error: { type: "aborted", message: "interrupted" } }, [
+    { name: "aborted, reasoning only CONTROL", unlabelled: false, row: row("msg_f_aborted", { finish: "error", error: { type: "aborted", message: "interrupted" } }, [
         { type: "reasoning", text: "thinking aloud", time: { created: 1_000 } }]) },
-    { name: "failed, with text CONTROL", excluded: false, row: row("msg_f_text", { finish: "error", error: { type: "provider.error", message: "upstream 500" } }, [
+    { name: "failed, with text CONTROL", unlabelled: false, row: row("msg_f_text", { finish: "error", error: { type: "provider.error", message: "upstream 500" } }, [
         { type: "reasoning", text: "thinking", time: { created: 1_000, completed: 1_000 } }, { type: "text", text: "partial answer" }]) },
-    { name: "failed, with a tool CONTROL", excluded: false, row: row("msg_f_tool", { finish: "error", error: { type: "provider.error", message: "upstream 500" } }, [
+    { name: "failed, with a tool CONTROL", unlabelled: false, row: row("msg_f_tool", { finish: "error", error: { type: "provider.error", message: "upstream 500" } }, [
         tool("call_f_tool", "a result")]) },
 ]
 
-test("A1-R (review R3-B2): ICM's unsent rule for failed rows is Core's label rule, and such a row converts to nothing", () => {
+test("A1-R (reviews R3-B2, R4): Core's label rule for failed rows is pinned; ICM keeps those rows in view (N-1) and values none of their dropped reasoning", () => {
     const answers = replayWithV2(failedFamily.map(({ name, row }) => ({ name, rows: [user(`u_${row.id}`), row], model: GPT })))
-    failedFamily.forEach(({ name, row, excluded }, index) => {
+    failedFamily.forEach(({ name, row, unlabelled }, index) => {
         const answer = answers[index]
-        assert.equal(answer.labelled[row.id], !excluded, `${name}: Core's label plan ${excluded ? "suppresses" : "gives"} a label`)
-        assert.equal(replayExcluded(row), !answer.labelled[row.id], `${name}: ICM's rule follows Core's label plan`)
-        if (excluded) assert.ok(!answer.sources.includes(row.id), `${name}: Core converts nothing of it`)
-        assert.equal(mapSourceRow("ses_a1r", row)?.host?.row.replayExcluded === true, excluded, `${name}: the mapped host flag`)
+        assert.equal(answer.labelled[row.id], !unlabelled, `${name}: Core's label plan ${unlabelled ? "suppresses" : "gives"} a label`)
+        if (unlabelled) assert.ok(!answer.sources.includes(row.id), `${name}: Core converts nothing of it`)
+        assert.equal(replayExcluded(row), false, `${name}: not a refusal, so ICM keeps the presented row (N-1)`)
+        const mapped = mapSourceRow("ses_a1r", row)!
+        assert.equal(mapped.host?.row.replayExcluded, undefined, `${name}: no host flag`)
+        const [presented] = cleanSources([mapped], true)
+        assert.equal(presented.parts.some((part) => part.type === "reasoning"), false, `${name}: no reasoning is valued`)
     })
 })
 
@@ -310,13 +314,16 @@ test("T1 (review R3-S1): promote answers a refused message ref and a colliding r
         for (const hold of [false, true]) {
             ;(h.config.tools.compress as any).protectedTools = hold ? [...(compressHolds ?? []), "read"] : compressHolds
             const message = await promote([refs.get("msg_ref")!])
-            assert.match(message, /no message with that <icm-id>/, `hold ${hold}: ${message}`)
+            assert.match(message, /nothing in this message has protection that promotion lifts/, `hold ${hold}: ${message}`)
             assert.doesNotMatch(message, /refaaa/, `hold ${hold}: no hidden output is named`)
+            if (hold) {
+                // CONTROL, under the same hold: the visible failed row's message ref expands to its held `read` output.
+                const control = await promote([refs.get("msg_fail")!])
+                assert.doesNotMatch(control, /nothing in this message has protection/, control)
+                assert.match(control, /msg\d+-fail/, `the expansion names the visible output (${control})`)
+            }
         }
         ;(h.config.tools.compress as any).protectedTools = compressHolds
-        // CONTROL: the visible failed row's message ref still expands.
-        const control = await promote([refs.get("msg_fail")!])
-        assert.doesNotMatch(control, /no message with that <icm-id>/, control)
     } finally { await h.close() }
 })
 
