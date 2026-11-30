@@ -15,7 +15,7 @@ import { handoverBoundaryOf, scopeToHandover, scopeHandoverBodies, rejectHandedO
 import { decodeIcmV2State } from "./state"
 import { buildToolIdList, generateStableId, stripIcmMessageIdTags } from "../../messages/utils"
 import { formatMessageRef } from "../../ref-grammar"
-import { isNativelyCompacted } from "../../shared-utils"
+import { isNativelyCompacted, isReplayExcluded } from "../../shared-utils"
 import { mapRows, rawFreezeActive, sealRawRows, type StoredRow } from "./evidence"
 import { sealMessagesForIndex } from "../../messages/active-representation"
 import {
@@ -797,6 +797,8 @@ async function readOnce(
     const presented = messages.filter(
         (message) =>
             !isNativelyCompacted(target, message) &&
+            // CP-ctx-101 C1: Core sends nothing from a refused row; the census and compress's view follow the request.
+            !isReplayExcluded(message) &&
             !(
                 view.template?.emit !== true &&
                 droppedParents.has(message.info.id) &&

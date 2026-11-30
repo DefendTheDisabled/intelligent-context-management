@@ -9,7 +9,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "n
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 
-export const V2_PIN = "ae46ce0103"
+export const V2_PIN = "b418ce8acc"
 export const V2 = V2_PIN
 export const A1_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..")
 export const CONVERTER = join(A1_ROOT, ".c0/a1-converter")
@@ -102,7 +102,9 @@ export type Conversion = ConversionJob & {
 
 /** An independent scratch install; none of the archived host source is patched. */
 export function converterSetup() {
-    const packages = ["core", "ai", "schema", "util"]
+    // CP-ctx-101: from the v2.4.3 merge the converter imports `userOnly` from
+    // @opencode/plugin/effect/acf-context, so the plugin package's source joins the install.
+    const packages = ["core", "ai", "schema", "util", "plugin"]
     const paths = [
         "package.json",
         "bun.lock",
@@ -144,7 +146,9 @@ export function converterSetup() {
     assert.equal(execFileSync(hostBun(), ["--version"], { env, encoding: "utf8" }).trim(), "1.4.2")
     const root = JSON.parse(readFileSync(join(source, "package.json"), "utf8"))
     const dependencies: Record<string, string> = {}
-    for (const name of packages) {
+    // The plugin package is source-only here: acf-context.ts imports nothing but its own types, and its
+    // manifest pins a different @ai-sdk/provider (3.0.8) than the AI package's, which this install must not mix.
+    for (const name of packages.filter((name) => name !== "plugin")) {
         const manifest = JSON.parse(
             readFileSync(join(source, `packages/${name}/package.json`), "utf8"),
         )
@@ -461,7 +465,7 @@ export function converterProbe() {
     console.log(
         JSON.stringify({
             converter: V2,
-            packages: 4,
+            packages: 5,
             probe,
             positionControls: 5,
             negativeControls: 5,

@@ -18,7 +18,9 @@ import { readFileSync } from "node:fs"
 import { performance } from "node:perf_hooks"
 import { encodeSnapshot, type SnapshotHeader } from "../../lib/host/v2/snapshot-record"
 
-const KEPT = ["system", "messages", "tools", "toolChoice", "generation", "cache", "promptCacheKey"]
+// CP-ctx-101 C4 adds the top-level generation settings of the v2.4.3 request (GENERATION_KEYS).
+const KEPT = ["system", "messages", "tools", "toolChoice", "generation", "maxTokens", "temperature", "topP", "topK",
+    "frequencyPenalty", "presencePenalty", "seed", "stop", "cache", "promptCacheKey"]
 
 const path = process.argv[2]
 if (!path) throw new Error("usage: snap081-a4-fixture.ts <final-request.json>")

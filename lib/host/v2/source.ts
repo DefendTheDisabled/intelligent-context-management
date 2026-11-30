@@ -13,6 +13,8 @@ export interface V2Source {
         metadata?: Record<string, unknown>
         nativeWindow?: boolean
         reasoningDropped?: boolean
+        /** CP-ctx-101 C1: Core sends nothing from this row (a refused response); present only when true. */
+        replayExcluded?: true
         textPartID?: string
     }
     request?: { agent: string; model: ModelRef }

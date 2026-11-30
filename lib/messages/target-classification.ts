@@ -24,7 +24,7 @@ import type { DerivedCompressionView } from "../state"
 import { classifyCompoundRefFragment } from "../ref-grammar"
 import { parseCompoundRef } from "./utils"
 import { computeOrderedPartIdsFingerprint } from "../state/fingerprints"
-import { isNativelyCompacted } from "../shared-utils"
+import { isNativelyCompacted, isReplayExcluded } from "../shared-utils"
 import { createCandidateActiveResolver, materializeCandidateActiveTable, type ActiveOutputResolver } from "../state/output-authority-candidate-render"
 import { certifiedCurrentCompressionSnapshot, type CurrentCompressionSnapshot } from "../state/current-compression"
 
@@ -53,18 +53,12 @@ import { certifiedCurrentCompressionSnapshot, type CurrentCompressionSnapshot } 
  * - `compactedCallIds`  — COMPLETE by this codebase's own definition of native compaction:
  *                         `isNativelyCompacted(state, parent)`, the identical predicate the
  *                         tool cache, overflow scan, token accounting and renderer use.
- * - `storageOnlyCallIds`— **EMPTY. No source exists.** This is the one genuine gap, and it
- *                         is safe in one direction only, which is why it is acceptable
- *                         here: an empty set can only ever *under*-report `bodyless`, never
- *                         fabricate a reject. An occurrence that should have resolved
- *                         `external-bodyless{storage-only}` instead resolves to whatever it
- *                         resolves to today — the classification this build already gives
- *                         it. No agent is told something false; at worst one is not told
- *                         something true. A fabricated reject would be the opposite trade
- *                         and is not made anywhere in this module.
- *
- * When a storage-only source lands, populate it here and nowhere else; every consumer of
- * this view inherits it without change.
+ * - `storageOnlyCallIds`— COMPLETE for its one source (CP-ctx-101 C1): outputs of a row Core
+ *                         never sends, `isReplayExcluded(parent)` (a refused response, mirrored
+ *                         from Core's converter and certified by A1-R). Before C1 this set was
+ *                         empty, which could only *under*-report `bodyless`, never fabricate a
+ *                         reject. Any further storage-only source is populated here and nowhere
+ *                         else; every consumer of this view inherits it without change.
  */
 export function buildManagementActiveView(
     state: SessionState,
@@ -102,13 +96,17 @@ function managementActiveInputs(state: SessionState, messages: WithParts[], call
     const { raw, view: compressionView, commitSurvives: survives } = compression
 
     const compactedCallIds = new Set<string>()
+    // CP-ctx-101 C1: the storage-only source this view reserved. An output of a row Core never sends (a refused
+    // response) has a stored body and no live one.
+    const storageOnlyCallIds = new Set<string>()
     for (const [callID, located] of raw.toolsByCallId) {
         const parent = raw.messagesById.get(located.parentMessageId)
         if (parent && isNativelyCompacted(state, parent as WithParts)) compactedCallIds.add(callID)
+        if (parent && isReplayExcluded(parent as WithParts)) storageOnlyCallIds.add(callID)
     }
     return { survives, candidate: {
         raw, targetCallIds: [...callIDs], state: state.outputAuthority.outputs, compressionView,
-        withholdingView: { withheldCallIds, storageOnlyCallIds: EMPTY_CALL_IDS },
+        withholdingView: { withheldCallIds, storageOnlyCallIds: storageOnlyCallIds.size ? storageOnlyCallIds : EMPTY_CALL_IDS },
         nativeCompactionView: { compactedCallIds },
     } }
 }
@@ -257,8 +255,9 @@ export type AsyncRegionContext = {
  *
  *                             THE EARLIER "EMPTY IS SAFE" NOTE WAS THE WRONG ANALOGY, and it is
  *                             worth saying why rather than just deleting it. It leaned on the
- *                             sibling's `storageOnlyCallIds`, which is empty because no source
- *                             exists for it anywhere. But the sibling's WITHHOLDING view is not
+ *                             sibling's `storageOnlyCallIds`, which was empty then because no
+ *                             source existed for it (CP-ctx-101 gave it one: outputs of rows Core
+ *                             never sends; such rows hold no callback region). But the sibling's WITHHOLDING view is not
  *                             empty: `buildManagementActiveView` passes the real
  *                             `overflowWithheldCallIds`, so a withheld tool output materializes
  *                             `external-bodyless{overflow-withheld}` and a body tool rejects it.

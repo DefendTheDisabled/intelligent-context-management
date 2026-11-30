@@ -2,7 +2,7 @@ import type { Message, Part, ToolPart, UserMessage } from "@opencode-ai/sdk/v2"
 import type { WithParts } from "../../state/types"
 import type { CoreViewRow } from "./records/types"
 import { shellResultSpan, USER_SHELL_PREFIX, type ShellResultSpan } from "./shell-rows"
-import { dropsReasoning } from "./replay"
+import { dropsReasoning, replayExcluded } from "./replay"
 import { lazyLeaf, markUnloaded, unloadedLeaves, type MissLedger } from "./row-index"
 
 /** Decoded raw-row vocabulary. No selection, replay, storage or stock fallback here. */
@@ -402,6 +402,7 @@ export function mapSourceRow(sessionID: string, row: StoredRow, shell?: ShellRes
             metadata: row.metadata,
             nativeWindow: row.type === "compaction" && object(row.native) && row.native.messages !== undefined,
             reasoningDropped: row.type === "assistant" && dropsReasoning(row),
+            ...(replayExcluded(row) ? { replayExcluded: true as const } : {}),
             textPartID: `${row.id}#${row.type === "user" && Array.isArray(row.skills) ? row.skills.length : 0}`,
             ...(typeof row.description === "string" ? { description: row.description } : {}),
         },

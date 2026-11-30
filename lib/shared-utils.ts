@@ -301,7 +301,13 @@ export const isMessageOutsideModelView = (
     msg: WithParts,
     compressionOmittedMessageIds: ReadonlySet<string>,
 ): boolean =>
-    isNativelyCompacted(state, msg) || compressionOmittedMessageIds.has(msg.info.id)
+    isNativelyCompacted(state, msg) || isReplayExcluded(msg) || compressionOmittedMessageIds.has(msg.info.id)
+
+/**
+ * CP-ctx-101 C1 — a stored row Core never sends (a refused response, `host/v2/replay.ts::replayExcluded`).
+ * Its ordinal stays; only its membership in the model's view changes. Host rows only; v1 messages carry no host.
+ */
+export const isReplayExcluded = (msg: WithParts): boolean => msg.host?.row.replayExcluded === true
 
 /**
  * Which host prompt may ICM treat as the CURRENT TURN?

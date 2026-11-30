@@ -18,13 +18,25 @@ import type { SessionState } from "../../state/types"
 export const SNAPSHOT_FORMAT_VERSION = 1
 
 /** Fields kept exactly. `cache` and `promptCacheKey` are built by Core from typed inputs (the model's TTL setting
- * and the session ID); a producer writing a free value into either would reopen this list (CP-ctx-081 EP-2). */
+ * and the session ID); a producer writing a free value into either would reopen this list (CP-ctx-081 EP-2).
+ * CP-ctx-101 C4: from the v2.4.3 merge the generation settings are top-level request fields (`@opencode/ai`
+ * schema/options.ts `GENERATION_KEYS`), not one `generation` object; both forms are kept. They are numbers and
+ * stop strings. The other new top-level fields (`headers`, `timeout`, `fetch`, `includeRaw`, `id`) stay omitted:
+ * `headers` can carry credentials. */
 export const SNAPSHOT_CONTENT_FIELDS: readonly string[] = Object.freeze([
     "system",
     "messages",
     "tools",
     "toolChoice",
     "generation",
+    "maxTokens",
+    "temperature",
+    "topP",
+    "topK",
+    "frequencyPenalty",
+    "presencePenalty",
+    "seed",
+    "stop",
     "cache",
     "promptCacheKey",
 ])
