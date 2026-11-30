@@ -11,6 +11,7 @@ import { mapSourceRow, type StoredRow } from "../lib/host/v2/evidence"
 import { replayExcluded } from "../lib/host/v2/replay"
 import { v2Turn } from "../lib/host/v2/source"
 import { projectRequest } from "../lib/host/v2/snapshot-record"
+import { predictedCoreKey, selectAnchor, toolResultFollowerWalkBack } from "../lib/host/v2/cache-anchor"
 import { isMessageOutsideModelView, isReplayExcluded } from "../lib/shared-utils"
 import { createSessionState } from "../lib/state/state"
 import type { WithParts } from "../lib/state/types"
@@ -122,4 +123,36 @@ test("T7: the upstream fork notice (a stored event notice) maps as a notice", ()
     const message = mapped(row)
     assert.equal(message.info.role, "user")
     assert.ok((message.info as any).notice, "info.notice marks it as a notice")
+})
+
+// ---- C7: the CP-099 walk-back's mirror at b418ce8acc ---------------------------------------------------------------
+// At b418ce8acc Core's Anthropic lowering holds a tool-change marker (a system message) and releases it before the
+// next assistant message, so a marker between a tool result and the follower puts a system block between them on the
+// wire: not the field miss shape. The walk-back must not fire there; it does when the follower follows directly.
+test("C7: a tool-change marker between the tool result and its follower leaves the walk-back not applicable", () => {
+    const reasoning = { type: "reasoning", text: "thinking", providerMetadata: { anthropic: { signature: "sig" } } }
+    const call = (id: string) => ({ type: "tool-call", id, name: "read", input: {} })
+    const said = (role: string, id: string, text: string) => ({ role, id, content: [{ type: "text", text }] }) as any
+    const said2 = (id: string, ...content: any[]) => ({ role: "assistant", id, content }) as any
+    const done = (id: string) => ({ role: "tool", content: [{ type: "tool-result", id, name: "read", result: { type: "text", value: "r" } }] }) as any
+    const build = (marker: boolean) => {
+        const messages: any[] = [], sources = new Map<any, any>(), seqs = new Map<string, number>()
+        const add = (row: string, seq: number, ...list: any[]) => { seqs.set(row, seq); for (const m of list) { messages.push(m); sources.set(m, { row }) } }
+        add("u1", 1, said("user", "u1", "task"))
+        add("a4", 4, said2("a4", reasoning, { type: "text", text: "found it" }))
+        add("a5", 5, said2("a5", call("s5")), done("s5"))
+        if (marker) messages.push({ role: "system", content: [{ type: "text", text: "Tools changed." }] })
+        add("a6", 6, said2("a6", reasoning, call("c6")), done("c6"))
+        add("u7", 7, said("user", "u7", "more"))
+        return { messages, sources, row: (id: string) => seqs.get(id) }
+    }
+    for (const marker of [false, true]) {
+        const s = build(marker)
+        const selected = selectAnchor(6, s.messages, s.sources, s.row) as any
+        assert.equal(selected?.row, "a5", "PREMISE: the anchor is the previous call's row")
+        assert.equal(predictedCoreKey(s.messages, s.sources, "a5" as any)?.kind, "tool-result", "PREMISE: Core keys its tool_result")
+        const walk = toolResultFollowerWalkBack(selected, 6, s.messages, s.sources, s.row, (row) => row === "a6", "anthropic")
+        if (marker) assert.deepEqual(walk, { kind: "not-applicable" }, "a marker between them: not the miss shape")
+        else assert.deepEqual(walk, { kind: "walked", anchor: { row: "a4", seq: 4, walkedFrom: "a5" } }, "CONTROL: the follower right after the result")
+    }
 })

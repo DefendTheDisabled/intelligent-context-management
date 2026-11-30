@@ -8,6 +8,33 @@ development session.
 
 ---
 
+## [3.3.0-trial.1] - trial build, not released
+
+3.2.0-trial.2 made ready for acf-opencode's merge of upstream OpenCode v2.4.3 (candidate `b418ce8acc`,
+CP-ctx-101). It runs on that merge and on the acf-opencode build before it. ICM's system prompt, tool
+descriptions, model tool schemas and notices and the configuration schema are unchanged from trial.2.
+
+### Responses the provider's content filter refused (CP-ctx-101 C1)
+
+- OpenCode never sends a refused response to a model again. ICM now treats one the same way: its tool outputs
+  are not offered for management, are not counted in the context topology or in what a compress removes, and
+  `promote` answers that compress may still reach the message. The message keeps its number, so later numbers
+  do not move. Any other failed response is unchanged: OpenCode still sends its text and tool calls.
+
+### Debug snapshots (CP-ctx-101 C4)
+
+- With the merge, a request's generation settings (`maxTokens`, `temperature`, `topP`, `topK`,
+  `frequencyPenalty`, `presencePenalty`, `seed`, `stop`) are top-level fields. The snapshot record keeps
+  them, as it kept the older `generation` object. Transport fields, `headers` among them, stay omitted.
+
+### Host contract and tests (CP-ctx-101 C5, C7)
+
+- The C0 pin moves to `0c14d3e5d4`, the context contract both the merge and the build before it carry. The A1
+  converter check runs the merge's own converter (`b418ce8acc`), and new A1 checks compare ICM's rules for
+  refused rows and replayed GPT reasoning with that converter and OpenAI's request lowering.
+- The cache anchor's prediction of where OpenCode places the marker was re-checked against the merge and is
+  unchanged.
+
 ## [3.2.0-trial.2] - trial build, not released
 
 3.2.0-trial.1 with one change to where the cache anchor goes. ICM's system prompt, tool descriptions, model tool

@@ -57,13 +57,17 @@
             "commit": "0c14d3e5d4d1f5f47fb02e57b8915263e1def389",
             "sites": [
                 "c0-pin.json",
-                "tests/fixtures/icm3-a1.json"
+                "tests/fixtures/icm3-a1.json",
+                "tests/host-v2-own-application-continuations.test.ts"
             ]
         },
         {
             "commit": "b418ce8acc60885d886647dd64b0444dcd9b9d13",
             "sites": [
+                "lib/host/v2/cache-anchor.ts",
                 "lib/host/v2/replay.ts",
+                "tests/cp101-v243-merge.test.ts",
+                "tests/cp101-v243-units.test.ts",
                 "tests/fixtures/icm3-a1.json",
                 "tests/instruments/icm3-a1-host.ts",
                 "tests/instruments/icm3-a1-replay.ts",

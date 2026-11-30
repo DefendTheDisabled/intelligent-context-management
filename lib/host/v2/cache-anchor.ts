@@ -201,7 +201,7 @@ function signedThinking(part: Message["content"][number], metadataKey: string | 
     return typeof signature === "string" && signature.trim().length > 0
 }
 /** The key Core's Anthropic lowering reads reasoning signatures under: the request route's `providerMetadataKey`, else
- * its provider (acf-opencode 1375574 `anthropic-messages.ts`). */
+ * its provider (acf-opencode 1375574 `anthropic-messages.ts`; the same key and signature reading at b418ce8acc, CP-ctx-101 C7). */
 export function servingMetadataKey(request: { readonly model?: unknown }): string | undefined {
     const model = request.model as { readonly provider?: unknown; readonly route?: { readonly providerMetadataKey?: unknown } } | undefined
     const key = model?.route?.providerMetadataKey ?? model?.provider
@@ -217,7 +217,8 @@ function emitsMarker(part: Message["content"][number], role: Message["role"]): b
     return part.type === "tool-result" && role === "tool" && part.providerExecuted !== true
 }
 
-/** Where Core would key a declared row in this request (CP-ocp-126 `resolveCacheAnchor`, acf-opencode 1375574): the
+/** Where Core would key a declared row in this request (CP-ocp-126 `resolveCacheAnchor`, acf-opencode 1375574; that file and
+ * `anthropic-marker.ts` are unchanged at b418ce8acc, CP-ctx-101 C7): the
  * kind of key and the index of the message it marks, or undefined when Core would key nothing. A prediction from the
  * same array Core resolves on, used only to choose between two rows; Core's own resolution still governs. */
 export function predictedCoreKey(messages: readonly Message[], sources: AnchorSources, row: AnchorRow):

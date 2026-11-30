@@ -363,7 +363,8 @@ test(`3.1.0 F6d: an unset mode does not take an earlier request's window for a r
 })
 
 // F8 (re-check): the late reprojection shares the floor's Core budget (100 ms, d9b96a85 plugin/src/effect/acf-context.ts
-// HOOK_BUDGETS; an async floor timeout marks the owner failing, acf/context/invoke.ts:53-60). Past
+// HOOK_BUDGETS; at that pin an async floor timeout marked the owner failing, acf/context/invoke.ts:53-60; from C0
+// 0c14d3e5d4, CP-ocp-097 F1, it only warns and leaves the count and status unchanged, so `active` below holds either way). Past
 // ICM_FLOOR_REPROJECTION_MS the floor answers nothing, and the continuation, released later, installs no request for a
 // floor that already answered. Core's fake runs that budget here. The paired control is F1's declined-projection arm:
 // the same late round, reprojected within its share, withholds.
