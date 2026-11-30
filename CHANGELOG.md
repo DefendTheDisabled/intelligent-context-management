@@ -16,14 +16,15 @@ schemas and notices, the configuration schema and the host pin are unchanged fro
 ### Cache anchor: not on a tool result the application follows with a block (CP-ctx-099 Revision 13)
 
 - **The field result.** In trial.1's daily field data of 2026-11-29 to 30, 10 of 64 Claude requests after an
-  application read only the system prompt from cache, as with no anchor, and wrote 36K to 236K tokens each. Each
-  anchor was the tool result of the agent's previous management call. In the staged requests the next message was an
-  assistant message starting with reasoning and calling a tool; the application put a compressed block right after
+  application read from cache only through the system prompt, and wrote 36K to 236K tokens each. Each anchor was the
+  tool result of the agent's previous management call. In the staged requests the next message was an assistant
+  message starting with signed thinking and calling a local tool; the application put a compressed block right after
   the tool result. OpenCode placed the breakpoint identically in both requests, and the provider returned no entry at
-  it. Text anchors with the same change, and tool-result anchors followed by other messages, were read.
-- **What ICM now declares.** In that case only, ICM names the nearest earlier row that OpenCode marks at a text
-  block: a user message, a compressed block, or an assistant message ending in text. Where there is none, OpenCode
-  would not mark it, or it lies before the first user message, ICM names the row it named before.
+  it. Text anchors with the same change read in 14 of 14 cases, and tool-result anchors outside that shape in 12 of 12.
+- **What ICM now declares.** In that shape only, ICM declares the nearest earlier row that OpenCode would mark at a
+  text block: a user message, a compressed block, or an assistant message with nonblank text. Where there is none,
+  OpenCode would not mark it, or it lies before the first user message, ICM declares the row it declared before.
+  Whether the provider then reads the entry is for the field to show.
 - **Diagnostics.** The `ICM cache anchor dispatched` line gains `walkback=tool-result-follower` and `from=<row>`
   when ICM moved the anchor, and is otherwise unchanged. When the case held but ICM kept the row, `ICM cache anchor
   walk-back kept` gives the reason.

@@ -177,19 +177,29 @@ export function selectAnchor(earliest: number, messages: readonly Message[], sou
 
 /**
  * CP-ctx-099 R13, the staged follower after which a tool_result anchor missed in the field (report
- * `2026-11-30T09-32_report_cache-anchor-tool-result-miss.md`): an assistant message that starts with reasoning and
- * carries a tool call. When the application then puts a compressed block, a user message, right after the tool result,
- * Anthropic returned no entry at the marked block (10 of 11 such cases); text anchors with the same change hit 14 of
- * 14, and tool_result anchors with other followers 12 of 12. The mechanism is Anthropic's and unconfirmed, so the
- * predicate is kept narrow and lives only here.
+ * `2026-11-30T09-32_report_cache-anchor-tool-result-miss.md`): an assistant message whose first Anthropic block is
+ * signed thinking and which carries a local tool call, `[thinking, ..., tool_use]` on the wire. When the application
+ * then puts a compressed block, a user message, right after the tool result, the provider returned no entry at the
+ * marked block in 10 of 11 such cases; text anchors with the same change read 14 of 14. The mechanism is unconfirmed,
+ * so the predicate is kept narrow and lives only here. It reads the first part Core's Anthropic lowering emits (blank
+ * text emits nothing): signed reasoning is thinking; anything else first, including unsigned or redacted reasoning and
+ * native compaction, is not identified as the pattern (review r7 M02). Core keeps a reasoning part's signature only for
+ * the model that produced it, under the serving route's metadata key, so a signature under any key is that route's.
  */
 export function isToolResultMissFollower(message: Message | undefined): boolean {
     if (message?.role !== "assistant") return false
-    // The first part that lowers to a wire block; effort and compaction marks lower to none.
-    const first = message.content.find((part) => WIRE_PARTS.has(part.type))
-    return first?.type === "reasoning" && message.content.some((part) => part.type === "tool-call")
+    const first = message.content.find((part) => part.type !== "text" || part.text.trim().length > 0)
+    return first?.type === "reasoning" && signedThinking(first)
+        && message.content.some((part) => part.type === "tool-call" && part.providerExecuted !== true)
 }
-const WIRE_PARTS = new Set(["text", "reasoning", "tool-call", "tool-result", "media"])
+function signedThinking(part: Message["content"][number]): boolean {
+    const reasoning = part as { readonly encrypted?: unknown; readonly providerMetadata?: Record<string, unknown> }
+    if (typeof reasoning.encrypted === "string" && reasoning.encrypted.trim().length > 0) return true
+    return Object.values(reasoning.providerMetadata ?? {}).some((entry) => {
+        const signature = (entry as { readonly signature?: unknown } | undefined)?.signature
+        return typeof signature === "string" && signature.trim().length > 0
+    })
+}
 /** The `walkback` value on the dispatched debug line when the rule below moved the declaration. */
 export const WALKBACK_TOOL_RESULT_FOLLOWER = "tool-result-follower"
 
@@ -204,7 +214,7 @@ function emitsMarker(part: Message["content"][number], role: Message["role"]): b
  * kind of key and the index of the message it marks, or undefined when Core would key nothing. A prediction from the
  * same array Core resolves on, used only to choose between two rows; Core's own resolution still governs. */
 export function predictedCoreKey(messages: readonly Message[], sources: AnchorSources, row: AnchorRow):
-    { readonly kind: "tool-result" | "message"; readonly index: number } | undefined {
+    { readonly kind: "tool-result" | "message"; readonly index: number; readonly id?: string } | undefined {
     let candidate = -1
     for (let i = messages.length - 1; i >= 0; i--) if (sources.get(messages[i]!)?.row === row) { candidate = i; break }
     if (candidate < 0) return undefined
@@ -215,19 +225,18 @@ export function predictedCoreKey(messages: readonly Message[], sources: AnchorSo
         const message = messages[i]!
         const part = message.content.findLast((part) => emitsMarker(part, message.role))
         if (!part) continue
-        if (part.type === "tool-result") return { kind: "tool-result", index: i }
+        if (part.type === "tool-result") return { kind: "tool-result", index: i, id: part.id }
         if (message.id !== undefined) return { kind: "message", index: i }
     }
     return undefined
 }
 
-/** Whether a compress range, or a block it consumes, starts at `seq`: its application puts the new compressed block, a
- * user message, there. An in-place prune or distill of that row does not. */
-export function compressStartsAt(ops: readonly StagedOperation[], table: Pick<BoundTable, "row" | "block">, seq: number): boolean {
-    return ops.some((op) => {
-        const start = operationTargets(op).start
-        return start !== undefined && [...start.rows.map(table.row), ...start.blocks.map(table.block)].includes(seq)
-    })
+/** Whether a staged compress range starts at `row` itself: its carrier is then placed at that row, so the application
+ * puts the new compressed block, a user message, where the row was. Only the range's own start row counts (review r7
+ * S01): a consumed block or a compiler-moved start does not establish where the new block lands, and an in-place prune
+ * or extract-distill of the row leaves it. */
+export function compressStartsAt(ops: readonly StagedOperation[], row: string): boolean {
+    return ops.some((op) => operationTargets(op).start?.rows.includes(row) === true)
 }
 
 export type WalkBack =
@@ -238,23 +247,31 @@ const NOT_APPLICABLE: WalkBack = { kind: "not-applicable" }
 
 /**
  * CP-ctx-099 R13. When all three hold in this request:
- * 1. Core would key the selected anchor at a client tool_result;
+ * 1. Core would key the selected anchor at a client tool_result: the row's own last request message, a tool message
+ *    whose result ID the request carries once (review r7 S02);
  * 2. the message after that tool message is the miss follower (`isToolResultMissFollower`);
- * 3. that follower's row is where the application starts, and it starts with a compressed block (`startsBlock`);
- * declare instead the nearest earlier row whose last request message carries text (or user media) that Core keys by
- * message: a user row, a `ctx_` carrier or an assistant row ending in text. The walk only goes back from the selected
- * row, through rows this request presents, so it never reaches the change. Where no such row exists, or Core would not
- * key the one found (no ID, an ID twice in the request, request-only content before it) or it precedes the first user
- * message, the selected anchor is kept: no worse than before.
+ * 3. that follower's row is the earliest change, and a staged compress range starts at it (`startsBlock`), so the
+ *    application puts a compressed block right after the tool result;
+ * declare instead the nearest earlier row, in request order, whose last request message carries text (or user media)
+ * that Core keys by message: a user row, a `ctx_` carrier or an assistant row with nonblank text. A carrier presented
+ * before the tool row can share its seq (review r7 M01); every row before the selected one is below the change. The
+ * walk goes back only, from the selected row, through rows this request presents. Where no such row exists, or Core
+ * would not key the one found (no ID, an ID twice in the request, a different predicted key) or it precedes the first
+ * user message, the selected anchor is kept: no worse than before.
  */
 export function toolResultFollowerWalkBack(anchor: Anchor, earliest: number, messages: readonly Message[], sources: AnchorSources,
-    seqOf: (row: string) => number | undefined, startsBlock: (seq: number) => boolean): WalkBack {
+    seqOf: (row: string) => number | undefined, startsBlock: (row: AnchorRow) => boolean): WalkBack {
     const key = predictedCoreKey(messages, sources, anchor.row)
-    if (key?.kind !== "tool-result") return NOT_APPLICABLE
+    if (key?.kind !== "tool-result" || sources.get(messages[key.index]!)?.row !== anchor.row
+        || messages.findLastIndex((message) => sources.get(message)?.row === anchor.row) !== key.index) return NOT_APPLICABLE
+    let results = 0
+    for (const message of messages) if (message.role === "tool")
+        for (const part of message.content) if (part.type === "tool-result" && part.id === key.id) results++
+    if (results !== 1) return NOT_APPLICABLE
     const follower = messages[key.index + 1]
     if (!isToolResultMissFollower(follower)) return NOT_APPLICABLE
     const followerRow = sources.get(follower!)?.row
-    if (followerRow === undefined || seqOf(followerRow) !== earliest || !startsBlock(earliest)) return NOT_APPLICABLE
+    if (followerRow === undefined || seqOf(followerRow) !== earliest || !startsBlock(followerRow)) return NOT_APPLICABLE
     let firstUser: number | undefined
     for (const message of messages) {
         const source = sources.get(message)
@@ -270,7 +287,7 @@ export function toolResultFollowerWalkBack(anchor: Anchor, earliest: number, mes
         // The first message met for a row, walking back, is the row's last request message.
         seen.add(row)
         const seq = seqOf(row)
-        if (message.role === "system" || seq === undefined || seq >= anchor.seq) continue
+        if (message.role === "system" || seq === undefined || seq >= earliest) continue
         if (!message.content.some((part) => part.type !== "tool-result" && emitsMarker(part, message.role))) continue
         if (message.id === undefined) return { kind: "kept", reason: "no-message-id" }
         if (messages.filter((other) => other.id === message.id).length !== 1) return { kind: "kept", reason: "ambiguous-id" }
@@ -420,7 +437,7 @@ export function createCacheAnchors<Slot extends object>() {
         if (typeof selected === "string") return decline(selected, { earliest: bound.earliest })
         const earliest = bound.earliest
         const walk = toolResultFollowerWalkBack(selected, earliest, input.request.messages, input.sources, table.row,
-            (seq) => compressStartsAt(ops, table, seq))
+            (row) => compressStartsAt(ops, row))
         if (walk.kind === "walked") return walk.anchor
         if (walk.kind === "kept") once(state, log, "ICM cache anchor walk-back kept", { reason: walk.reason, row: selected.row })
         return selected

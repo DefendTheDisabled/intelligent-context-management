@@ -531,7 +531,8 @@ describe("CP-ctx-099 cache anchor: staged, dispatched, pending (§8 items 3-5)",
 // ctx_k4, or a tool row); a5 [call s5] and its result: the previous management call, R; a6, the follower (seq 6), and
 // its result when it carries a call; u7 user. The staged compress starts at a6.
 describe("CP-ctx-099 R13: a tool_result anchor whose staged follower is [reasoning ... tool-call]", () => {
-    const reasoning = { type: "reasoning", text: "thinking" }
+    // Signed, as Core passes a reasoning part from the serving model (review r7 M02).
+    const reasoning = { type: "reasoning", text: "thinking", providerMetadata: { anthropic: { signature: "sig" } } }
     const call = (id: string) => ({ type: "tool-call", id, name: "read", input: {} })
     const said = (role: string, id: string | undefined, text: string) => ({ role, ...(id ? { id } : {}), content: [{ type: "text", text }] }) as any
     const said2 = (id: string, ...content: any[]) => ({ role: "assistant", id, content }) as any
@@ -561,15 +562,26 @@ describe("CP-ctx-099 R13: a tool_result anchor whose staged follower is [reasoni
         const selected = selectAnchor(earliest, s.messages, s.sources, s.table.row)
         assert.equal(typeof selected, "object", `PREMISE: an anchor is selected: ${selected}`)
         return toolResultFollowerWalkBack(selected as any, earliest, s.messages, s.sources, s.table.row,
-            (seq) => compressStartsAt(ops, s.table, seq))
+            (row) => compressStartsAt(ops, row))
     }
     const compressFirst = [compress(1, "a6", ["a6", "u7"])]
     const pruneFirst = [prune(1, ["c6"])]
 
-    it("the follower predicate: an assistant message that starts with reasoning and carries a tool call", () => {
+    it("the follower predicate: an assistant message whose first emitted block is signed thinking, with a local tool call", () => {
         assert.equal(isToolResultMissFollower(said2("x", reasoning, call("c"))), true)
-        assert.equal(isToolResultMissFollower(said2("x", { type: "effort", effort: "high" }, reasoning, { type: "text", text: "t" }, call("c"))), true,
-            "a part that lowers to no block is not its start")
+        assert.equal(isToolResultMissFollower(said2("x", { type: "text", text: "  " }, reasoning, { type: "text", text: "t" }, call("c"))), true,
+            "blank text emits no block")
+        assert.equal(isToolResultMissFollower(said2("x", { type: "reasoning", text: "", encrypted: "sig" }, call("c"))), true, "a signature in encrypted")
+        // Review r7 M02: shapes whose first wire block is not identified as signed thinking keep the original anchor.
+        assert.equal(isToolResultMissFollower(said2("x", { type: "reasoning", text: "readable" }, call("c"))), false,
+            "unsigned reasoning: dropped on a Claude route, so the wire can start with tool_use")
+        assert.equal(isToolResultMissFollower(said2("x", { type: "reasoning", text: "", providerMetadata: { anthropic: { redactedData: "r" } } },
+            call("c"))), false, "redacted thinking")
+        assert.equal(isToolResultMissFollower(said2("x", { type: "compaction", provider: "anthropic", text: "c" }, reasoning, call("c"))), false,
+            "native compaction emits first")
+        assert.equal(isToolResultMissFollower(said2("x", reasoning, { ...call("c"), providerExecuted: true })), false, "a hosted call only")
+        assert.equal(isToolResultMissFollower(said2("x", reasoning, { ...call("h"), providerExecuted: true }, call("c"))), true,
+            "a hosted call beside a local one")
         assert.equal(isToolResultMissFollower(said2("x", call("c"))), false, "no reasoning")
         assert.equal(isToolResultMissFollower(said2("x", reasoning, { type: "text", text: "t" })), false, "no tool call")
         assert.equal(isToolResultMissFollower(said2("x", { type: "text", text: "t" }, reasoning, call("c"))), false, "does not start with reasoning")
@@ -578,23 +590,22 @@ describe("CP-ctx-099 R13: a tool_result anchor whose staged follower is [reasoni
     })
     it("Core's key, as predicted: a tool message keys its result; a message with an ID and text keys the message", () => {
         const s = r13()
-        assert.deepEqual(predictedCoreKey(s.messages, s.sources, "a5"), { kind: "tool-result", index: 6 })
-        assert.deepEqual(predictedCoreKey(s.messages, s.sources, "a4"), { kind: "message", index: 4 })
-        assert.deepEqual(predictedCoreKey(s.messages, s.sources, "u3"), { kind: "message", index: 3 })
+        assert.deepEqual(predictedCoreKey(s.messages, s.sources, "a5" as any), { kind: "tool-result", index: 6, id: "s5" })
+        assert.deepEqual(predictedCoreKey(s.messages, s.sources, "a4" as any), { kind: "message", index: 4 })
+        assert.deepEqual(predictedCoreKey(s.messages, s.sources, "u3" as any), { kind: "message", index: 3 })
         const noId = r13("reasoning+tool", "assistant-text", { noId: "u3" })
-        assert.deepEqual(predictedCoreKey(noId.messages, noId.sources, "u3"), { kind: "tool-result", index: 2 }, "no ID: Core walks back")
+        assert.deepEqual(predictedCoreKey(noId.messages, noId.sources, "u3" as any), { kind: "tool-result", index: 2, id: "c2" }, "no ID: Core walks back")
         const later = r13(); later.messages[5].requestOnly = true
-        assert.equal(predictedCoreKey(later.messages, later.sources, "a5"), undefined, "request-only content before the row: declined")
+        assert.equal(predictedCoreKey(later.messages, later.sources, "a5" as any), undefined, "request-only content before the row: declined")
         const hosted = r13(); hosted.messages[6].content[0].providerExecuted = true
-        assert.deepEqual(predictedCoreKey(hosted.messages, hosted.sources, "a5"), { kind: "message", index: 4 }, "a hosted result is not a marker")
-        assert.equal(predictedCoreKey(s.messages, s.sources, "nowhere"), undefined)
+        assert.deepEqual(predictedCoreKey(hosted.messages, hosted.sources, "a5" as any), { kind: "message", index: 4 }, "a hosted result is not a marker")
+        assert.equal(predictedCoreKey(s.messages, s.sources, "nowhere" as any), undefined)
     })
-    it("compressStartsAt: a compress range or a block it consumes starts there; a prune does not", () => {
-        const s = r13()
-        assert.equal(compressStartsAt(compressFirst, s.table, 6), true)
-        assert.equal(compressStartsAt(compressFirst, s.table, 7), false)
-        assert.equal(compressStartsAt(pruneFirst, s.table, 6), false)
-        assert.equal(compressStartsAt([compress(1, "u9", [], [3])], { row: () => undefined, block: (id) => id === 3 ? 6 : undefined }, 6), true)
+    it("compressStartsAt: only a compress range's own start row; not a row inside it, a consumed block, or a prune", () => {
+        assert.equal(compressStartsAt(compressFirst, "a6"), true)
+        assert.equal(compressStartsAt(compressFirst, "u7"), false, "inside the range")
+        assert.equal(compressStartsAt(pruneFirst, "a6"), false)
+        assert.equal(compressStartsAt([compress(1, "u3", ["a6"], [3])], "a6"), false, "a range starting earlier, or at a block")
     })
     // The table: a tool_result anchor with each staged follower, each with a compress-first and a prune-first queue.
     for (const follower of ["reasoning+tool", "tool", "reasoning+text", "user"] as const) {
@@ -604,7 +615,7 @@ describe("CP-ctx-099 R13: a tool_result anchor whose staged follower is [reasoni
                 const s = r13(follower)
                 const selected = selectAnchor(6, s.messages, s.sources, s.table.row) as any
                 assert.equal(selected.row, "a5", "PREMISE: R is the previous management call")
-                assert.equal(predictedCoreKey(s.messages, s.sources, "a5")?.kind, "tool-result", "PREMISE: Core keys its tool_result")
+                assert.equal(predictedCoreKey(s.messages, s.sources, "a5" as any)?.kind, "tool-result", "PREMISE: Core keys its tool_result")
                 const result = walk(s, [...ops])
                 if (fires) assert.deepEqual(result, { kind: "walked", anchor: { row: "a4", seq: 4, walkedFrom: "a5" } })
                 else assert.deepEqual(result, { kind: "not-applicable" })
@@ -617,7 +628,7 @@ describe("CP-ctx-099 R13: a tool_result anchor whose staged follower is [reasoni
         const selected = selectAnchor(5, s.messages, s.sources, s.table.row) as any
         assert.equal(selected.row, "a4")
         assert.deepEqual(toolResultFollowerWalkBack(selected, 5, s.messages, s.sources, s.table.row,
-            (seq) => compressStartsAt([compress(1, "a5", ["a5"])], s.table, seq)), { kind: "not-applicable" })
+            (row) => compressStartsAt([compress(1, "a5", ["a5"])], row)), { kind: "not-applicable" })
     })
     it("walk-back targets: an assistant row ending in text, a user row, a carrier", () => {
         assert.deepEqual(walk(r13("reasoning+tool", "assistant-text"), compressFirst), { kind: "walked", anchor: { row: "a4", seq: 4, walkedFrom: "a5" } })
@@ -632,8 +643,8 @@ describe("CP-ctx-099 R13: a tool_result anchor whose staged follower is [reasoni
             return { ...s, messages: kept }
         }
         const noRow = keep(bare, ["u1", "u3"])
-        assert.deepEqual(toolResultFollowerWalkBack({ row: "a5", seq: 5 }, 6, noRow.messages, noRow.sources, noRow.table.row,
-            (seq) => compressStartsAt(compressFirst, noRow.table, seq)), { kind: "kept", reason: "no-eligible-row" })
+        assert.deepEqual(toolResultFollowerWalkBack({ row: "a5" as any, seq: 5 }, 6, noRow.messages, noRow.sources, noRow.table.row,
+            (row) => compressStartsAt(compressFirst, row)), { kind: "kept", reason: "no-eligible-row" })
         assert.deepEqual(walk(r13("reasoning+tool", "assistant-text", { noId: "a4" }), compressFirst), { kind: "kept", reason: "no-message-id" },
             "the nearest eligible row has no ID: kept, not walked further")
         assert.deepEqual(walk(r13("reasoning+tool", "assistant-text", { duplicateOf: "u1" }), compressFirst), { kind: "kept", reason: "ambiguous-id" })
@@ -647,8 +658,8 @@ describe("CP-ctx-099 R13: a tool_result anchor whose staged follower is [reasoni
         const before = keep(early, ["u1", "u3"])
         before.messages.splice(before.messages.findIndex((m: any) => before.sources.get(m).row === "a6") + 2, 0, lastUser)
         before.sources.set(lastUser, { row: "u9" }); before.seqs.set("u9", 8)
-        assert.deepEqual(toolResultFollowerWalkBack({ row: "a5", seq: 5 }, 6, before.messages, before.sources, before.table.row,
-            (seq) => compressStartsAt(compressFirst, before.table, seq)), { kind: "kept", reason: "before-first-user" })
+        assert.deepEqual(toolResultFollowerWalkBack({ row: "a5" as any, seq: 5 }, 6, before.messages, before.sources, before.table.row,
+            (row) => compressStartsAt(compressFirst, row)), { kind: "kept", reason: "before-first-user" })
     })
     it("the change starting after the follower is not the pattern: the follower stays in the applying request", () => {
         const s = r13()
@@ -656,7 +667,34 @@ describe("CP-ctx-099 R13: a tool_result anchor whose staged follower is [reasoni
         const selected = selectAnchor(7, s.messages, s.sources, s.table.row) as any
         assert.equal(selected.row, "a5", "PREMISE")
         assert.deepEqual(toolResultFollowerWalkBack(selected, 7, s.messages, s.sources, s.table.row,
-            (seq) => compressStartsAt([compress(1, "u7", ["u7"])], s.table, seq)), { kind: "not-applicable" })
+            (row) => compressStartsAt([compress(1, "u7", ["u7"])], row)), { kind: "not-applicable" })
+    })
+    it("review r7 M01: a carrier presented before the tool row at the same seq is the nearest row", () => {
+        const s = r13("reasoning+tool", "user"), carrier = said("user", "ctx_c", "[Compressed conversation section]")
+        s.messages.splice(s.messages.findIndex((m: any) => s.sources.get(m).row === "a5"), 0, carrier)
+        s.sources.set(carrier, { row: "ctx_c" }); s.seqs.set("ctx_c", 5)
+        assert.deepEqual(walk(s, compressFirst), { kind: "walked", anchor: { row: "ctx_c", seq: 5, walkedFrom: "a5" } })
+    })
+    it("review r7 S02: the original key must be the selected row's own last message, with a result ID the request carries once", () => {
+        const twice = r13(), copy = done("s5")
+        twice.messages.splice(2, 0, copy); twice.sources.set(copy, { row: "a2" })
+        assert.deepEqual(walk(twice, compressFirst), { kind: "not-applicable" }, "Core's endpoint declines a repeated result ID")
+        const trailing = r13(), blank = said2("a5", { type: "text", text: " " })
+        trailing.messages.splice(trailing.messages.findIndex((m: any) => trailing.sources.get(m).row === "a6"), 0, blank)
+        trailing.sources.set(blank, { row: "a5" })
+        assert.equal(predictedCoreKey(trailing.messages, trailing.sources, "a5" as any)?.kind, "tool-result", "PREMISE: Core walks back to the result")
+        assert.deepEqual(toolResultFollowerWalkBack({ row: "a5" as any, seq: 5 }, 6, trailing.messages, trailing.sources, trailing.table.row,
+            (row) => compressStartsAt(compressFirst, row)), { kind: "not-applicable" }, "the row's last message is not the keyed one")
+    })
+    it("review r7 M02: an unsigned, redacted, compaction-first or hosted-only follower keeps the tool_result anchor", () => {
+        for (const content of [[{ type: "reasoning", text: "readable" }, call("c6")],
+            [{ type: "reasoning", text: "", providerMetadata: { anthropic: { redactedData: "r" } } }, call("c6")],
+            [{ type: "compaction", provider: "anthropic", text: "c" }, reasoning, call("c6")],
+            [reasoning, { ...call("c6"), providerExecuted: true }]]) {
+            const s = r13()
+            s.messages.find((m: any) => s.sources.get(m).row === "a6").content = content
+            assert.deepEqual(walk(s, compressFirst), { kind: "not-applicable" }, JSON.stringify(content.map((part: any) => part.type)))
+        }
     })
     it("the walk passes a system row and rows ending in a tool result", () => {
         const s = r13("reasoning+tool", "user")

@@ -6,7 +6,8 @@ import { test } from "node:test"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { createA3Fixture, tool } from "./host-v2-a3-phaseb-fixture"
+import { createA3Fixture, model, tool } from "./host-v2-a3-phaseb-fixture"
+import { createCompressTool } from "../lib/tools/compress"
 import { defaultConfig, getConfig, validateConfigTypes } from "../lib/config"
 
 const SUMMARY = "The prior reading's findings are carried forward."
@@ -282,4 +283,79 @@ test("CP-ctx-099 switch: an invalid higher layer keeps an inherited false; a val
         else process.env.OPENCODE_CONFIG_DIR = saved
         rmSync(root, { recursive: true, force: true })
     }
+})
+
+/** CP-ctx-099 R13 (review r7 S01): the field shape through the real owner, compiler and C0 fake. After the fixture's
+ * rows (msg0000-msg0003, msg_reading the last, ending in text): msg_R, a management call that ends in its tool result
+ * (msg0004); msg_F, signed reasoning then a tool call (msg0005); msg_G, text (msg0006). `queue` stages compress ranges
+ * by label, in order, then executes them. */
+async function r13Run(queue: string[], labelNext = "msg_after") {
+    const h = await createA3Fixture()
+    try {
+        h.window(12000)
+        const at = () => (h.core.drive.snapshot().clock + 1) * 100
+        const row = (id: string, content: any[]) => h.append({ id, type: "assistant", agent: "build", model, content,
+            time: { created: at(), completed: at() + 1 }, finish: "tool-calls" })
+        row("msg_R", [tool("call_R", "Queued compress", "compress", { topic: "earlier" })])
+        row("msg_F", [{ type: "reasoning", text: "next step", native: { signature: "sig" }, time: { created: at(), completed: at() + 1 } },
+            tool("call_F", "next output")])
+        row("msg_G", [{ type: "text", text: "carry on" }])
+        const lines: any[] = []
+        const step = async (id: string) => {
+            const s = await h.prepare(id)
+            const shape = s.request.messages.map((message) => [message.role, s.sources.get(message)?.row ?? null])
+            lines.push({ id, anchor: (s.projection as any).cacheAnchor?.row ?? null, governed: (s.prepared as any)?.cacheAnchor?.row ?? null, shape })
+            return s
+        }
+        await step("msg_base")
+        for (const [index, label] of queue.entries()) {
+            const args = { topic: `range ${index}`, content: { startId: label, endId: label, summary: SUMMARY } }
+            const id = `msg_stage${index}`, call = `call_stage${index}`
+            await h.prepare(id)
+            row(id, [tool(call, "staged", "compress", args)])
+            const result = await createCompressTool(h.toolContext).execute(args, h.invocation(id, call))
+            assert.equal(h.state().stagedOps.length, index + 1, `PREMISE: staged ${label}: ${result}`)
+        }
+        await step("msg_mid")
+        await step("msg_execute")
+        const executed = await h.execute()
+        assert.ok(h.core.drive.snapshot().entries.some((entry) => entry.record.kind === "omit"), `PREMISE: applied: ${executed}`)
+        await step(labelNext)
+        const dispatched = h.logs.filter((entry) => entry.message === "ICM cache anchor dispatched").map((entry) => entry.data)
+        return { lines, dispatched, logs: h.logs }
+    } finally { await h.close() }
+}
+const after = (shape: any[][], row: string) => shape[shape.findLastIndex(([, source]) => source === row) + 1]
+
+test("CP-ctx-099 R13: a compress at a signed [reasoning, tool call] row after a tool-result row declares the earlier text row", async () => {
+    const on = await r13Run(["msg0005"])
+    const mid = on.lines.find((line) => line.id === "msg_mid")!, applying = on.lines.find((line) => line.id === "msg_after")!
+    // The staged request: msg_R's tool result, then msg_F's assistant message.
+    assert.deepEqual(after(mid.shape, "msg_R"), ["assistant", "msg_F"], "PREMISE: the staged follower")
+    assert.equal(mid.shape[mid.shape.findLastIndex(([, source]: any) => source === "msg_R")][0], "tool", "PREMISE: msg_R ends in its tool result")
+    // The compiler puts the new block, a user-role carrier, right after the tool result in the applying request.
+    const next = after(applying.shape, "msg_R")
+    assert.equal(next[0], "user", JSON.stringify(applying.shape))
+    assert.match(next[1], /^ctx_/, "the new compressed block")
+    assert.ok(!applying.shape.some(([, source]: any) => source === "msg_F"), "msg_F is inside the block")
+    assert.deepEqual(on.lines.map(({ id, anchor }) => [id, anchor]), [
+        ["msg_base", null], ["msg_mid", "msg_reading"], ["msg_execute", "msg_reading"], ["msg_after", "msg_reading"]])
+    assert.deepEqual(on.lines.map(({ governed }) => governed), on.lines.map(({ anchor }) => anchor), "Core's readback")
+    assert.ok(on.dispatched.length >= 3)
+    for (const line of on.dispatched) assert.deepEqual([line.row, line.walkback, line.from], ["msg_reading", "tool-result-follower", "msg_R"])
+    assert.ok(on.dispatched.some((line) => line.source === "pending"), "the applying request's line carries the fields too")
+})
+
+test("CP-ctx-099 R13 contrasts: a later start, and an earlier change in the same queue, keep the selected row and its line", async () => {
+    // A compress at msg_G: msg_F's tool result is followed by msg_G's text, not the pattern.
+    const later = await r13Run(["msg0006"])
+    assert.deepEqual(later.lines.map(({ id, anchor }) => [id, anchor]), [
+        ["msg_base", null], ["msg_mid", "msg_F"], ["msg_execute", "msg_F"], ["msg_after", "msg_F"]])
+    assert.ok(later.dispatched.every((line) => !("walkback" in line) && !("from" in line)), JSON.stringify(later.dispatched))
+    // msg_F's compress queued behind an earlier one at msg_spare: the application starts before msg_R.
+    const mixed = await r13Run(["msg0002", "msg0005"])
+    assert.deepEqual(mixed.lines.map(({ id, anchor }) => [id, anchor]).slice(1), [
+        ["msg_mid", "msg_body"], ["msg_execute", "msg_body"], ["msg_after", "msg_body"]])
+    assert.ok(mixed.dispatched.every((line) => !("walkback" in line)))
+    assert.ok(!mixed.logs.some((entry) => entry.message === "ICM cache anchor walk-back kept"))
 })
