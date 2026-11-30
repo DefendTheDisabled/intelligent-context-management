@@ -21,11 +21,13 @@ export const spliceShellBody = (text: string, start: number, end: number, body: 
  * The two wrappers OpenCode has written around a `!` result, newest first (CP-ctx-101 C9). Since
  * the v2.4.3 merge (b418ce8acc) Core writes `<background-result kind="shell" …>`
  * (`shell/result.ts::notification`, `session/background-result.ts::render`); rows stored by
- * earlier Core keep `<shell …>`. Both put `id="${jobID ?? shellID}"` first.
+ * earlier Core keep `<shell …>`. The merged producer puts `id="${jobID ?? shellID}"` first, so that wrapper is keyed
+ * by it (a `jobID` of another type rejects that wrapper); the older wrapper keeps ICM's earlier rule, `id` is the
+ * `shellID` whatever `jobID` holds, so a stored row it parsed before still parses (fourth review M1).
  */
 const SHELL_WRAPPERS = [
-    { open: `<background-result kind="shell" `, close: "\n</background-result>" },
-    { open: "<shell ", close: "\n</shell>" },
+    { open: `<background-result kind="shell" `, close: "\n</background-result>", jobKeyed: true },
+    { open: "<shell ", close: "\n</shell>", jobKeyed: false },
 ] as const
 
 export function shellResultSpan(
@@ -38,12 +40,15 @@ export function shellResultSpan(
         meta?.source !== "shell" ||
         typeof meta.shellID !== "string" ||
         typeof meta.state !== "string" ||
-        (meta.jobID !== undefined && typeof meta.jobID !== "string") ||
         typeof row.text !== "string"
     )
         return
-    const id = typeof meta.jobID === "string" ? meta.jobID : meta.shellID
     for (const wrapper of SHELL_WRAPPERS) {
+        const id = !wrapper.jobKeyed ? meta.shellID
+            : meta.jobID === undefined ? meta.shellID
+            : typeof meta.jobID === "string" ? meta.jobID
+            : undefined
+        if (id === undefined) continue
         const prefix = `${USER_SHELL_PREFIX}${wrapper.open}id="${id}" state="${meta.state}" command="`
         const span = wrappedSpan(row.text, prefix, wrapper.close, meta.shellID, rows)
         if (span) return span

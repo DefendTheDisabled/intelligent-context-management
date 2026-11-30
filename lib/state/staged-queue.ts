@@ -77,7 +77,7 @@ import type { AsyncRegionRevision } from "../messages/async-task-return"
 // `preserve-parent-resolver.ts`'s file header for why that would close a cycle.
 import { buildRawMessageIndex } from "../messages/active-representation"
 import { resolvePreserveParents } from "./preserve-parent-resolver"
-import { isMessageOutsideModelView } from "../shared-utils"
+import { isMessageOutsideModelView, isNativelyCompacted, isReplayExcluded } from "../shared-utils"
 // §9.3 Lane 3 item 1 — value import into `lib/state/*` from a sibling `lib/state/*` leaf
 // module. Safe direction: `exact-candidate-topology.ts`'s own file header states it imports
 // from neither `staged-queue.ts` nor `bind.ts`, so no cycle closes.
@@ -2037,6 +2037,15 @@ export function prepareStagedQueue(
             if (!message) return false
             return !isMessageOutsideModelView(state, message, compression.view.omittedMessageIds)
         }
+        // CP-ctx-101 (fourth review, B1): a message-level keep of a refused row (`compress.ts` `refusedKeepGate`) stays
+        // current while the row is neither omitted nor natively compacted; it reaches nothing hidden. A compound
+        // preserve's parent keeps the full check above.
+        const keptMessageIsCurrent = (messageId: string): boolean => {
+            const index = raw.messageIndexById.get(messageId)
+            const message = index === undefined ? undefined : messages[index]
+            if (!message || !isReplayExcluded(message)) return preservedParentIsCurrent(messageId)
+            return !isNativelyCompacted(state, message) && !compression.view.omittedMessageIds.has(messageId)
+        }
         for (const op of effectiveOps) {
             if (op.tool !== "compress") continue
             const resolution = resolvePreserveParents(raw, op.preserveCallIds)
@@ -2053,7 +2062,7 @@ export function prepareStagedQueue(
                 }
             }
             for (const messageId of op.outputAuthorityEvidence.messagePreserveIds) {
-                if (!preservedParentIsCurrent(messageId)) {
+                if (!keptMessageIsCurrent(messageId)) {
                     // §3.4 — the message domain keeps the stable reverse map; no second label.
                     throw new PreserveApplicationError(
                         state.messageRefs.byRawId.get(messageId) ?? messageId,

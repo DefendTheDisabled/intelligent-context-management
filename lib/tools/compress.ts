@@ -14,7 +14,7 @@ import type { PluginConfig } from "../config"
 import { loadPrompt } from "../prompts"
 import { getCurrentParams } from "../token-utils"
 import { formatSignedTopologyTokens } from "../messages/topology-surface"
-import { isMessageOutsideModelView, withoutDroppedReasoning } from "../shared-utils"
+import { isMessageOutsideModelView, isNativelyCompacted, isReplayExcluded, withoutDroppedReasoning } from "../shared-utils"
 import { buildRawMessageIndex, deriveAppliedCallIndex } from "../messages/active-representation"
 import { candidateCommitSurvival } from "../state/output-authority-candidate-render"
 import { computeOrderedPartIdsFingerprint } from "../state/fingerprints"
@@ -356,11 +356,24 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                               ? `preserve ref ${ref}: its message is outside the range ${rangeText}`
                               : `preserve ref ${ref}: not found`,
                     )
+                // CP-ctx-101 (fourth review, B1): a refused row (`isReplayExcluded`) is out of the model's view,
+                // but Core still shows its snapshot recovery note, labelled with the row's number, while the
+                // row is not omitted. A message-level `preserve` keeps exactly that: the row stays unomitted, as
+                // it could before the merge (`dfead96c`), e.g. when a rewrite consumes the block anchored on it.
+                // It reaches nothing hidden: a compound ref into the row keeps the outside-view refusal, and a
+                // row already omitted or natively compacted keeps it too.
+                const refusedKeepGate = (rawId: string): ParentGate | undefined => {
+                    const message = indexedMessage(rawId)
+                    if (!message || !isReplayExcluded(message)) return undefined
+                    if (isNativelyCompacted(state, message) || compressionOmittedMessageIds.has(rawId)) return undefined
+                    const index = rawIndexForStageGuards.messageIndexById.get(rawId)!
+                    return index < startReference.rawIndex || index > endReference.rawIndex ? "outside-range" : "ok"
+                }
                 for (const ref of preserveRefs) {
                     if (isMessageRef(ref)) {
                         const rawId = state.messageRefs.byRef.get(ref)
                         if (!rawId) throw parentRefusal(ref, "not-found")
-                        const gate = parentGate(rawId)
+                        const gate = refusedKeepGate(rawId) ?? parentGate(rawId)
                         if (gate !== "ok") throw parentRefusal(ref, gate)
                         preserveMessageIds.add(rawId)
                         continue

@@ -21,7 +21,8 @@ descriptions, model tool schemas and notices and the configuration schema are un
   `promote` answers that no tool part matches an output in it, and that nothing in the message can be promoted;
   a compress range leaves the refused message as it is and takes the messages around it, a range holding only
   refused messages is refused before it changes the queue, and a compressed block anchored on one can still be
-  rewritten by its `bN`. The message keeps its number, so later numbers do not move, and its step still counts
+  rewritten by its `bN`. Naming the refused message itself in a compress `preserve` still keeps it unomitted, as
+  before, so OpenCode keeps showing its snapshot recovery note; its tool outputs cannot be preserved or reached. The message keeps its number, so later numbers do not move, and its step still counts
   toward the recent-output hold. Any other failed response is unchanged: OpenCode still sends its text and tool
   calls.
 
@@ -46,9 +47,9 @@ descriptions, model tool schemas and notices and the configuration schema are un
   them, as it kept the older `generation` object, when they are finite numbers or a list of stop strings; a
   value of any other shape is written as omitted.
 - The merge also moves the request's transport settings to the top level. The record writes `headers` as names
-  only, keeps `timeout` when it is milliseconds, `false` or per-phase limits, and `includeRaw` when it is true or
-  false; the request `id`, which OpenCode does not set, stays omitted. `http` still keeps names only: a client
-  certificate's key and passphrase are never written.
+  only (those on the request ICM sees, before the client adds its defaults); `timeout`, `includeRaw` and the
+  request `id`, which OpenCode's session requests do not set, stay omitted. `http` still keeps names only: a
+  client certificate's key and passphrase are never written.
 
 ### Host contract and tests (CP-ctx-101 C5, C7)
 

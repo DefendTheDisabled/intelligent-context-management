@@ -83,7 +83,7 @@ test("C1: the host flag is set only on refused rows, and only refused rows leave
 })
 
 // ---- C4 --------------------------------------------------------------------------------------------------------
-test("C4 T4: the merged request's top-level generation settings are kept; its transport fields stay omitted", () => {
+test("C4 T4: the merged request's top-level generation settings are kept; of its transport fields only header names are written", () => {
     const MARKER = "ZZPLANTEDSECRETZZ"
     const request = {
         model: { id: "gpt-6.2-sol", provider: "openai" },
@@ -106,35 +106,24 @@ test("C4 T4: the merged request's top-level generation settings are kept; its tr
     const projected = projectRequest(request, null)
     for (const key of ["maxTokens", "temperature", "topP", "topK", "frequencyPenalty", "presencePenalty", "seed", "stop"])
         assert.deepEqual(projected[key], (request as any)[key], `${key} kept exactly`)
-    // C4b (early A6 on b418): headers by name, timeout and includeRaw in their declared shapes, id omitted.
+    // C4b (early A6 on b418; fourth review M2): headers by name; timeout, includeRaw and id omitted.
     assert.deepEqual(projected.headers, { icm: "names", names: ["authorization"] }, "headers: names only")
-    assert.equal(projected.timeout, 1000, "timeout kept")
-    assert.equal(projected.includeRaw, true, "includeRaw kept")
-    assert.deepEqual(projected.id, { icm: "omitted" }, "id omitted")
+    for (const key of ["timeout", "includeRaw", "id"]) assert.deepEqual(projected[key], { icm: "omitted" }, `${key} omitted`)
     assert.doesNotMatch(JSON.stringify(projected), new RegExp(MARKER), "no transport value reaches the record")
     // A host that still sends the older `generation` object keeps it too.
     assert.deepEqual(projectRequest({ ...request, generation: { maxTokens: 9 } }, null).generation, { maxTokens: 9 })
 })
 
-test("C4b: transport fields keep names or declared shapes only; TLS material, free strings and odd shapes are never written", () => {
+test("C4b: of the transport fields only header and http names are written; values, TLS material and free strings never", () => {
     const MARKER = "ZZPLANTEDSECRETZZ"
     const encode = (fields: Record<string, unknown>) =>
         JSON.parse(encodeSnapshot({ header: {} as any, facts: null, sources: undefined }, { model: { id: "m", provider: "p" }, messages: [], ...fields })).request as Record<string, unknown>
-    const accessor = {}
-    Object.defineProperty(accessor, "total", { enumerable: true, get: () => 5 })
     const cases: [string, Record<string, unknown>, string, unknown][] = [
-        ["timeout false", { timeout: false }, "timeout", false],
-        ["timeout phases", { timeout: { total: 60_000, headers: false, chunk: 900_000 } }, "timeout", { total: 60_000, headers: false, chunk: 900_000 }],
-        ["timeout phase left unset", { timeout: { total: undefined, chunk: 5 } }, "timeout", { chunk: 5 }],
+        ["timeout number", { timeout: 60_000 }, "timeout", { icm: "omitted" }],
+        ["timeout phases", { timeout: { total: 60_000, chunk: 900_000 } }, "timeout", { icm: "omitted" }],
         ["timeout string", { timeout: `t-${MARKER}` }, "timeout", { icm: "omitted" }],
-        ["timeout zero", { timeout: 0 }, "timeout", { icm: "omitted" }],
-        ["timeout true", { timeout: true }, "timeout", { icm: "omitted" }],
-        ["timeout unknown phase", { timeout: { total: 5, [MARKER]: 1 } }, "timeout", { icm: "omitted" }],
-        ["timeout phase string", { timeout: { total: MARKER } }, "timeout", { icm: "omitted" }],
-        ["timeout phase accessor", { timeout: accessor }, "timeout", { icm: "omitted" }],
-        ["timeout array", { timeout: [5] }, "timeout", { icm: "omitted" }],
+        ["includeRaw true", { includeRaw: true }, "includeRaw", { icm: "omitted" }],
         ["includeRaw string", { includeRaw: MARKER }, "includeRaw", { icm: "omitted" }],
-        ["includeRaw false", { includeRaw: false }, "includeRaw", false],
         ["headers", { headers: { "x-opencode-session-id": `ses_${MARKER}`, Authorization: `Bearer ${MARKER}` } }, "headers", { icm: "names", names: ["x-opencode-session-id", "Authorization"] }],
         ["headers not an object", { headers: `Bearer ${MARKER}` }, "headers", { icm: "names", names: [] }],
         ["id", { id: `req-${MARKER}` }, "id", { icm: "omitted" }],
@@ -303,12 +292,12 @@ test("C7: a system message between the tool result and its follower leaves the w
 })
 
 // ---- C9 (early A6 on b418): user `!` results in both wrappers ------------------------------------------------
-test("C9 a user ! result parses in the merged wrapper and the older one, with either exit line, keyed by jobID ?? shellID", () => {
+test("C9 a user ! result parses in the merged wrapper (keyed by jobID ?? shellID) and the older one (keyed by shellID), with either exit line", () => {
     const shellID = "sh_c9", command = "exit 7"
     const shellRow: StoredRow = { id: "msg_c9_shell", type: "shell", shellID, command }
     const forms = [
-        { name: "background-result (b418)", open: `<background-result kind="shell" `, close: "\n</background-result>", exit: "Exit code: 7" },
-        { name: "shell (stored before the merge)", open: "<shell ", close: "\n</shell>", exit: "Exited with code 7" },
+        { name: "background-result (b418)", open: `<background-result kind="shell" `, close: "\n</background-result>", exit: "Exit code: 7", jobKeyed: true },
+        { name: "shell (stored before the merge)", open: "<shell ", close: "\n</shell>", exit: "Exited with code 7", jobKeyed: false },
     ]
     for (const form of forms) {
         const body = `partial output\n\n${form.exit}`
@@ -326,13 +315,21 @@ test("C9 a user ! result parses in the merged wrapper and the older one, with ei
             assert.equal(span.tail, form.close)
             assert.equal(spliceShellBody(text(shellID), span.bodyStart, span.bodyEnd, "X"), span.head + "X" + span.tail)
         }
-        // Core writes id="${jobID ?? shellID}" (shell/result.ts::notification).
-        const job = shellResultSpan(result(text("job_c9"), { jobID: "job_c9" }), [shellRow])
-        assert.ok(job, `${form.name}: a jobID names the id attribute`)
-        assert.equal(job.callID, shellCallID(shellID), `${form.name}: the callID stays the shellID's`)
-        assert.equal(shellResultSpan(result(text(shellID), { jobID: "job_c9" }), [shellRow]), undefined, `${form.name}: shellID id with a jobID`)
-        assert.equal(shellResultSpan(result(text("job_c9")), [shellRow]), undefined, `${form.name}: jobID id without a jobID`)
-        assert.equal(shellResultSpan(result(text(shellID), { jobID: 5 }), [shellRow]), undefined, `${form.name}: non-string jobID`)
+        if (form.jobKeyed) {
+            // The merged producer writes id="${jobID ?? shellID}" (shell/result.ts::notification).
+            const job = shellResultSpan(result(text("job_c9"), { jobID: "job_c9" }), [shellRow])
+            assert.ok(job, `${form.name}: a jobID names the id attribute`)
+            assert.equal(job.callID, shellCallID(shellID), `${form.name}: the callID stays the shellID's`)
+            assert.equal(shellResultSpan(result(text(shellID), { jobID: "job_c9" }), [shellRow]), undefined, `${form.name}: shellID id with a jobID`)
+            assert.equal(shellResultSpan(result(text("job_c9")), [shellRow]), undefined, `${form.name}: jobID id without a jobID`)
+            assert.equal(shellResultSpan(result(text("5"), { jobID: 5 }), [shellRow]), undefined, `${form.name}: a non-string jobID rejects the wrapper`)
+            assert.equal(shellResultSpan(result(text(shellID), { jobID: 5 }), [shellRow]), undefined, `${form.name}: ...whatever the id says`)
+        } else {
+            // Fourth review M1: the older wrapper keeps ICM's earlier rule, id = shellID whatever jobID holds.
+            for (const jobID of ["job_c9", null, 5])
+                assert.ok(shellResultSpan(result(text(shellID), { jobID }), [shellRow]), `${form.name}: shellID id with jobID ${JSON.stringify(jobID)}`)
+            assert.equal(shellResultSpan(result(text("job_c9"), { jobID: "job_c9" }), [shellRow]), undefined, `${form.name}: a jobID id is not the older rule`)
+        }
         const other = forms.find((item) => item !== form)!
         assert.equal(shellResultSpan(result(text(shellID, other.close)), [shellRow]), undefined, `${form.name}: the other wrapper's close`)
     }

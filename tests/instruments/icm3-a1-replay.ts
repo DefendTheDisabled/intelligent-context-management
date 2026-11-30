@@ -104,7 +104,7 @@ export function replayWithV2(jobs: ReplayJob[], prepared = converterSetup()): Re
 export function snapshotOfV2Request(
     input: Record<string, unknown>,
     prepared = converterSetup(),
-): { keys: string[]; record: Record<string, unknown>; bytes: string } {
+): { keys: string[]; record: Record<string, unknown>; bytes: string; transport: string } {
     const { env, source } = prepared
     const llm = pathToFileURL(join(source, "packages/ai/src/llm.ts")).href
     const snapshot = pathToFileURL(fileURLToPath(new URL("../../lib/host/v2/snapshot-record.ts", import.meta.url))).href
@@ -118,7 +118,9 @@ export function snapshotOfV2Request(
         const input = JSON.parse(await Bun.stdin.text())
         const built = request({ ...input, prompt: "hi" })
         const bytes = encodeSnapshot({ header: {}, facts: null, sources: undefined }, built)
-        console.log(JSON.stringify({ keys: Object.keys(built).filter((key) => built[key] !== undefined), bytes }))
+        // The transport values as Core's object holds them, before ICM's projection (the test's premise for its plants).
+        const transport = JSON.stringify({ headers: built.headers, http: built.http, id: built.id, timeout: built.timeout })
+        console.log(JSON.stringify({ keys: Object.keys(built).filter((key) => built[key] !== undefined), bytes, transport }))
     `
     const result = JSON.parse(
         execFileSync(hostBun(), ["--no-env-file", "--no-install", "--eval", program], {
@@ -131,7 +133,7 @@ export function snapshotOfV2Request(
             timeout: 120000,
         }),
     )
-    return { keys: result.keys, bytes: result.bytes, record: JSON.parse(result.bytes).request }
+    return { keys: result.keys, bytes: result.bytes, transport: result.transport, record: JSON.parse(result.bytes).request }
 }
 
 /** A shell result as Core's `shell/result.ts` takes it (`Result`): the record and the captured output. */

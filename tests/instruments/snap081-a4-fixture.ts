@@ -59,17 +59,8 @@ function expectedMember(key: string, value: any): unknown {
             other: keysOf(value).filter((name) => !["headers", "query", "body"].includes(name) && value[name] !== undefined) }
     }
     if (key === "providerOptions") return { icm: "keys", keys: keysOf(value) }
-    // CP-ctx-101 C4b: the merged request's top-level transport fields.
+    // CP-ctx-101 C4b: of the merged request's top-level transport fields, only header names.
     if (key === "headers") return { icm: "names", names: keysOf(value) }
-    if (key === "includeRaw") return typeof value === "boolean" ? value : { icm: "omitted" }
-    if (key === "timeout") {
-        const ok = (item: unknown) => item === false || (typeof item === "number" && Number.isFinite(item) && item > 0)
-        if (ok(value)) return value
-        if (!isPlain(value)) return { icm: "omitted" }
-        const entries = Object.entries(value).filter(([, item]) => item !== undefined)
-        return entries.every(([name, item]) => ["total", "headers", "chunk"].includes(name) && ok(item))
-            ? Object.fromEntries(entries) : { icm: "omitted" }
-    }
     return { icm: "omitted" }
 }
 function expectedRecord(request: any): string {

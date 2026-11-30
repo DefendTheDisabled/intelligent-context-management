@@ -217,22 +217,30 @@ test("T1: a refused row is absent from the request, the manageable map and stagi
             ;(h.config.tools.compress as any).protectedTools = compressHolds
             h.state().toolParameters.delete("call_ref")
         }
-        // T1-a: compress cannot preserve the refused row, which the model does not see.
-        const preserve = { topic: "evidence", content: { startId: refs.get("msg_fail")!, endId: refs.get("msg_ok")!, summary: "The failed and ordinary turns." },
-            preserve: [refs.get("msg_ref")!] }
-        await h.prepare("msg_cp1")
-        h.append({ id: "msg_cp1", type: "assistant", agent: "build", model, time: { created: now(h), completed: now(h) + 1 },
-            content: [tool("call_cp1", "staged", "compress", preserve)], finish: "tool-calls" })
-        const refused = String(await Promise.resolve(createCompressTool(h.toolContext).execute(preserve, h.invocation("msg_cp1", "call_cp1")))
-            .catch((error: unknown) => String(error)))
-        assert.match(refused, /not available in the current conversation context/, refused.split("\n")[0])
+        // T1-a: compress cannot preserve an output of the refused row, which the model does not see.
+        const compound = await stageCompress(h, "msg_cp1", refs.get("msg_fail")!, refs.get("msg_ok")!, { preserve: [fabricated] })
+        assert.match(compound, /not available in the current conversation context/, compound.split("\n")[0])
         assert.equal(h.state().stagedOps.length, 0)
+        // Fourth review B1: a message-level preserve of the refused row is accepted, as before the merge: it keeps the row
+        // unomitted (Core then still shows its recovery note) and reaches nothing hidden; the selection is unchanged.
+        const kept = await stageCompress(h, "msg_cp1b", refs.get("msg_fail")!, refs.get("msg_ok")!, { preserve: [refs.get("msg_ref")!] })
+        assert.equal(h.state().stagedOps.length, 1, `message-level preserve stages (${kept.split("\n")[0]})`)
+        const op = h.state().stagedOps[0] as any
+        assert.deepEqual([...op.manageableMessageIds].sort(), ["msg_fail", "msg_ok"], "the selection is unchanged")
+        assert.deepEqual([...op.manageableToolIds].sort(), ["call_fail", "call_ok"], "no output of the refused row is reached")
     } finally { await h.close() }
 })
 
+/** The text the request's messages carry as text, not as tool-call input (review four: a summary also appears inside
+ * the compress call's own arguments). */
+const requestTexts = (request: any): string[] => request.messages.flatMap((message: any) =>
+    typeof message.content === "string" ? [message.content]
+        : message.content.filter((part: any) => part.type === "text").map((part: any) => String(part.text)))
+
 /** Stage one compress over [start..end] in a fresh step of `h`; returns the tool's answer (a refusal is caught). */
-async function stageCompress(h: Awaited<ReturnType<typeof refusedScene>>, id: string, startId: string, endId: string) {
-    const args = { topic: "evidence", content: { startId, endId, summary: "The failed and ordinary turns." } }
+async function stageCompress(h: Awaited<ReturnType<typeof refusedScene>>, id: string, startId: string, endId: string,
+    extra: Record<string, unknown> = {}, summary = "The failed and ordinary turns.") {
+    const args = { topic: "evidence", content: { startId, endId, summary }, ...extra }
     await h.prepare(id)
     h.append({ id, type: "assistant", agent: "build", model, time: { created: now(h), completed: now(h) + 1 },
         content: [tool(`call_${id}`, "staged", "compress", args)], finish: "tool-calls" })
@@ -339,8 +347,10 @@ test("B1 (review R3-B1): a visible block anchored on a row that became unsent ca
         const seeded = await stageCompress(h, "msg_cp5", refs.get("msg_fail")!, refs.get("msg_ok")!)
         assert.equal(h.state().stagedOps.length, 1, `seed staged (${seeded.split("\n")[0]})`)
         assert.match(String(await h.execute("_seed")), /^Executed: 1 op/)
-        // The block's anchor row now reads as Core sends nothing of it (a refused response).
-        await h.complete("msg_fail", undefined, [{ type: "text", text: "failed turn text" }], { finish: "content-filter" })
+        // The block's anchor row now reads as Core sends nothing of it (a refused response). It keeps its tool output,
+        // so a selection that took the unsent anchor's outputs would show (mutation r4's survivor).
+        await h.complete("msg_fail", undefined, [{ type: "text", text: "failed turn text" }, tool("call_fail", "output of the failed turn")],
+            { finish: "content-filter" })
         const args = { topic: "evidence", content: { startId: "b1", endId: "b1", summary: "The rewritten account of the failed and ordinary turns." }, replace: ["b1"] }
         await h.prepare("msg_cp6")
         h.append({ id: "msg_cp6", type: "assistant", agent: "build", model, time: { created: now(h), completed: now(h) + 1 },
@@ -355,10 +365,72 @@ test("B1 (review R3-B1): a visible block anchored on a row that became unsent ca
         assert.deepEqual(op.manageableToolIds, [], "it takes no output of the unsent row")
         assert.match(String(await h.execute("_rewrite")), /^Executed: 1 op/)
         const next = await h.prepare("msg_next")
-        const text = JSON.stringify(next.request.messages)
-        assert.match(text, /The rewritten account of the failed and ordinary turns/, "the next request carries the rewritten block")
-        assert.doesNotMatch(text, /failed turn text/, "and still nothing of the unsent row")
+        const texts = requestTexts(next.request)
+        assert.ok(texts.some((text) => text.includes("The rewritten account of the failed and ordinary turns")),
+            "the next request carries the rewritten block as text, not only inside the compress call's arguments")
+        assert.ok(!texts.some((text) => text.includes("failed turn text")), "and still nothing of the unsent row")
     } finally { await h.close() }
+})
+
+test("B1 (fourth review): a rewrite that consumes a block anchored on a refused row can keep that row with a message-level preserve", async () => {
+    const outcomes: { keep: boolean; staged: string; omitted: boolean; carried: boolean }[] = []
+    for (const keep of [false, true]) {
+        const h = await refusedScene(false)
+        const execute = h.execute.bind(h)
+        ;(h as any).execute = async (suffix: string) => {
+            try { return await execute(suffix) } catch (error) {
+                throw new Error(`execute ${suffix} (keep ${keep}): ${(error as Error).message} | ${String((error as any).detail ?? "")}`)
+            }
+        }
+        try {
+            await h.prepare("msg_entry")
+            await h.complete("msg_entry", 18200)
+            const refs = h.state().messageRefs.byRawId
+            // b1 over [msg_fail..msg_ok], keeping msg_fail (still a sent failed row then) by an explicit preserve.
+            const seeded = await stageCompress(h, "msg_cp8", refs.get("msg_fail")!, refs.get("msg_ok")!, { preserve: [refs.get("msg_fail")!] },
+                "The first account of the ordinary turn.")
+            assert.equal(h.state().stagedOps.length, 1, `seed staged (${seeded.split("\n")[0]})`)
+            assert.match(String(await h.execute("_seed8")), /^Executed: 1 op/)
+            // The applying row settles (the fixture leaves its call running); the extended range below spans it.
+            await h.complete("msg_execute_seed8", undefined, [tool("call_execute_seed8", "Executed: 1 op", "execute-management", {})])
+            // The kept anchor then reads as refused; a later reply follows.
+            await h.complete("msg_fail", undefined, [{ type: "text", text: "failed turn text" }], { finish: "content-filter" })
+            h.append({ id: "msg_later", type: "assistant", agent: "build", model, finish: "tool-calls",
+                content: [{ type: "text", text: "later reply" }, tool("call_later", "later output")], time: { created: now(h), completed: now(h) + 1 } })
+            await h.prepare("msg_after")
+            await h.complete("msg_after", 18200)
+            const before = (await h.services.toolBridge.readPolicyView(h.sid)) as any
+            assert.ok(before.rawMessages.find((message: any) => message.info.id === "msg_fail")?.host?.row.replayExcluded, "PREMISE: the anchor is refused")
+            assert.equal(before.snapshot.view.omittedMessageIds.has("msg_fail"), false, "PREMISE: the earlier call kept it")
+            const ref = (id: string) => h.state().messageRefs.byRawId.get(id)!
+            assert.ok(ref("msg_later"), "PREMISE: the later reply is numbered")
+            const staged = await stageCompress(h, "msg_cp9", "b1", ref("msg_later"),
+                { replace: ["b1"], ...(keep ? { preserve: [ref("msg_fail")] } : {}) }, "The rewritten account through the later reply.")
+            assert.equal(h.state().stagedOps.length, 1, `keep ${keep}: the extend-and-rewrite stages (${staged.split("\n")[0]})`)
+            const op = h.state().stagedOps[0] as any
+            assert.deepEqual(op.consumedBlockIds, [1], "it consumes the block")
+            assert.ok(!op.manageableToolIds.includes("call_fail"), "it takes no output of the refused row")
+            assert.match(String(await h.execute(`_rewrite9${keep}`)), /^Executed: 1 op/)
+            const after = (await h.services.toolBridge.readPolicyView(h.sid)) as any
+            const next = await h.prepare(`msg_next9${keep}`)
+            const texts = requestTexts(next.request)
+            outcomes.push({ keep, staged: staged.split("\n")[0], omitted: after.snapshot.view.omittedMessageIds.has("msg_fail"),
+                carried: texts.some((text) => text.includes("The rewritten account through the later reply")) })
+            assert.ok(!texts.some((text) => text.includes("failed turn text")), `keep ${keep}: nothing of the refused row is sent`)
+            if (!keep) {
+                // CONFUSABLE: once a rewrite has omitted the refused anchor, a keep cannot bring it back (as at dfead96c,
+                // where an omitted row is outside the view): the keep covers only a refused row that is still unomitted.
+                const block = `b${Math.max(...after.snapshot.view.activeBlocks.keys())}`
+                const revived = await stageCompress(h, "msg_cp10", block, block, { replace: [block], preserve: [ref("msg_fail")] }, "Again.")
+                assert.match(revived, /not available in the current conversation context/, revived.split("\n")[0])
+                assert.equal(h.state().stagedOps.length, 0)
+            }
+        } finally { await h.close() }
+    }
+    const [plain, kept] = outcomes
+    assert.ok(plain.carried && kept.carried, `both rewrites are sent as text (${JSON.stringify(outcomes)})`)
+    assert.equal(plain.omitted, true, "without preserve the rewrite omits the anchor (as at dfead96c: rewrites do not inherit keeps)")
+    assert.equal(kept.omitted, false, "with a message-level preserve the anchor stays unomitted, so Core keeps showing its recovery note")
 })
 
 test("B1: a compress range holding only a refused row is refused before the queue changes; a boundary naming one moves inward", async () => {
@@ -445,7 +517,7 @@ test("C9 (A1-S) every user ! result Core's real userNotification writes parses a
 // ---- C4 / C4b (early A6 on b418): the allowlist over the merged host's REAL request object -----------------------
 test("C4 (A1-Q) ICM's snapshot keeps the merged request's generation settings and transport names, and none of their secret values", () => {
     const MARKER = "ZZPLANTEDSECRETZZ"
-    const { keys, record, bytes } = snapshotOfV2Request({
+    const { keys, record, bytes, transport } = snapshotOfV2Request({
         id: `req-${MARKER}`,
         model: { id: "gpt-6.2-sol", provider: "openai", route: { id: "openai-responses", protocol: "open-responses" } },
         maxTokens: 2048, temperature: 0.3, topP: 0.9, topK: 20, frequencyPenalty: 0.1, presencePenalty: 0.2, seed: 11, stop: ["END"],
@@ -458,13 +530,15 @@ test("C4 (A1-Q) ICM's snapshot keeps the merged request's generation settings an
     // PREMISE: Core's request carries the merged shape (top-level generation and transport fields) and the plants.
     for (const key of ["maxTokens", "stop", "headers", "timeout", "http", "includeRaw", "id"]) assert.ok(keys.includes(key), `PREMISE: Core keeps ${key} (${keys})`)
     assert.equal(keys.includes("generation"), false, "PREMISE: no generation object at b418")
+    // Fourth review O2: the plants are present in Core's own object before ICM projects it, so an upstream scrub
+    // cannot make the negative below pass by itself.
+    for (const plant of [`Bearer ${MARKER}`, `KEY-${MARKER}`, `req-${MARKER}`])
+        assert.ok(transport.includes(plant), `PREMISE: Core's request holds ${plant.split("-")[0]}…`)
     assert.deepEqual(
         [record.maxTokens, record.temperature, record.topP, record.topK, record.frequencyPenalty, record.presencePenalty, record.seed, record.stop],
         [2048, 0.3, 0.9, 20, 0.1, 0.2, 11, ["END"]], "generation settings kept exactly")
     assert.deepEqual(record.headers, { icm: "names", names: ["x-opencode-session-id", "Authorization"] })
-    assert.deepEqual(record.timeout, { total: 60_000, chunk: 900_000 })
-    assert.equal(record.includeRaw, true)
-    assert.deepEqual(record.id, { icm: "omitted" })
+    for (const key of ["timeout", "includeRaw", "id"]) assert.deepEqual(record[key], { icm: "omitted" }, `${key} omitted`)
     const http = record.http as { icm: string; headers: string[]; query: string[]; body: string[]; other: string[] }
     assert.deepEqual([http.icm, http.headers, http.query, http.body], ["names", [], ["key"], []], "http: names only")
     assert.deepEqual([...http.other].sort(), ["encoding", "tls"], "http: TLS appears only as a name")
