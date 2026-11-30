@@ -128,10 +128,11 @@ test("T1: a refused row is absent from the request, the manageable map and stagi
         const failRef = map.find(([, call]) => call === "call_fail")?.[0]
         assert.ok(failRef, "T1-b CONTROL: the failed row's output is offered")
         // T1-a: the policy view's presented set (topology census, compress's view) and its active table follow Core.
-        const view = await h.services.toolBridge.readPolicyView(h.sid)
-        assert.ok(view.rawMessages.some((message) => message.info.id === "msg_ref"), "PREMISE: the stored row is read")
-        assert.ok(!view.messages.some((message) => message.info.id === "msg_ref"), "the presented set excludes the refused row")
-        assert.ok(view.messages.some((message) => message.info.id === "msg_fail"), "CONTROL: the failed row is presented")
+        // The tool bridge types the read narrowly; the full policy read carries `messages` (presented) and `active`.
+        const view = (await h.services.toolBridge.readPolicyView(h.sid)) as any
+        assert.ok(view.rawMessages.some((message: any) => message.info.id === "msg_ref"), "PREMISE: the stored row is read")
+        assert.ok(!view.messages.some((message: any) => message.info.id === "msg_ref"), "the presented set excludes the refused row")
+        assert.ok(view.messages.some((message: any) => message.info.id === "msg_fail"), "CONTROL: the failed row is presented")
         const active = view.active.get("call_ref") as any
         assert.deepEqual({ kind: active?.kind, reason: active?.reason }, { kind: "external-bodyless", reason: "storage-only" },
             "the refused output is classified storage-only: stored, with no live body")
@@ -186,7 +187,7 @@ test("T1-d: a compress range spanning a refused row stages and executes, and cou
                 content: [tool("call_cp2", "staged", "compress", args)], finish: "tool-calls" })
             const staged = String(await createCompressTool(h.toolContext).execute(args, h.invocation("msg_cp2", "call_cp2")))
             assert.equal(h.state().stagedOps.length, 1, `staged (${staged.split("\n")[0]})`)
-            planned.push(h.state().stagedOps[0].plannedTokens as number)
+            planned.push((h.state().stagedOps[0] as any).plannedTokens as number)
             const executed = String(await h.execute("_t1d"))
             assert.match(executed, /^Executed: 1 op/, executed.split("\n")[0])
         } finally { await h.close() }
@@ -217,7 +218,7 @@ for (const [route, model] of [["GPT", GPT], ["Anthropic CONTROL", CLAUDE]] as co
         const { h, ref } = await reasoningRow(model)
         try {
             const { operation } = await h.stage("The deliberation concluded.", ref, "_t2")
-            const staged = operation.removedComponents?.reasoning ?? 0
+            const staged = (operation as any).removedComponents?.reasoning ?? 0
             const executed = String(await h.execute("_t2"))
             assert.match(executed, /^Executed: 1 op/, executed.split("\n")[0])
             const view = await h.core.domain.view(h.sid, { presented: false })
