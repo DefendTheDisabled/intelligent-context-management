@@ -130,6 +130,14 @@ const shellCases: [string, any, any[], unknown][] = [
         NONE,
     ],
     [
+        // CP-ctx-101 (M1b S03): a wrapper whose id is unset is skipped, so `undefined` alone no longer
+        // reaches the type check; a defined non-string shellID still must be refused.
+        "A1c shellID: metadata shellID is a number, text says id=5",
+        sRow(hd("5", "completed", "ls") + "hi" + TAIL, { shellID: 5 }),
+        [],
+        NONE,
+    ],
+    [
         "A1d state: metadata lacks state, text literally says state=undefined",
         sRow(hd("S1", "undefined", "ls") + "hi" + TAIL, { state: undefined }),
         [],
