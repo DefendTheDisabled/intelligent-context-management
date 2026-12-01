@@ -227,8 +227,8 @@ test("T7: the upstream fork notice (a stored event notice) maps as a notice", ()
     assert.ok((message.info as any).notice, "info.notice marks it as a notice")
 })
 
-// ---- C7: the CP-099 walk-back's mirror at b418ce8acc ---------------------------------------------------------------
-// At b418ce8acc Core's Anthropic lowering holds a tool-change marker (a system message carrying `tools`) and releases it
+// ---- C7: the CP-099 walk-back's mirror at 9ddacac735 ---------------------------------------------------------------
+// At 9ddacac735 Core's Anthropic lowering holds a tool-change marker (a system message carrying `tools`) and releases it
 // just before the next assistant message (`anthropic-messages.ts` releaseHeld), so a marker anywhere between the anchor's
 // tool CALL and the follower lands between the tool result and the follower on the wire: not the field miss shape. A
 // marker before the call is released before the call's own message and leaves the result next to the follower.

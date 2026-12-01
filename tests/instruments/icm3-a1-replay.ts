@@ -1,5 +1,5 @@
 // Author: Partner-Opus 2026-11-30T12:05-06:00
-// CP-ctx-101 A1-R / A1-G. The pinned host's (V2_PIN, b418ce8acc at CP-ctx-101) REAL converter (to-llm-message.ts) and OpenAI Responses lowering
+// CP-ctx-101 A1-R / A1-G. The pinned host's (V2_PIN, 9ddacac735 at CP-ctx-101) REAL converter (to-llm-message.ts) and OpenAI Responses lowering
 // (open-responses.ts lowerMessages) answer two questions per stored row, independently of ICM's mirrors:
 //   - does Core send anything from this row at all (A1-R: refused rows send nothing)?
 //   - does the GPT body carry an encrypted reasoning item from this row (A1-G)?

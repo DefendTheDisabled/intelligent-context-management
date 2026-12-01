@@ -19,7 +19,7 @@ export const spliceShellBody = (text: string, start: number, end: number, body: 
 
 /**
  * The two wrappers OpenCode has written around a `!` result, newest first (CP-ctx-101 C9). Since
- * the v2.4.3 merge (b418ce8acc) Core writes `<background-result kind="shell" …>`
+ * the v2.4.3 merge (9ddacac735) Core writes `<background-result kind="shell" …>`
  * (`shell/result.ts::notification`, `session/background-result.ts::render`); rows stored by
  * earlier Core keep `<shell …>`. The merged producer puts `id="${jobID ?? shellID}"` first, so that wrapper is keyed
  * by it (a `jobID` of another type rejects that wrapper); the older wrapper keeps ICM's earlier rule, `id` is the

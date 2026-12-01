@@ -123,7 +123,7 @@ export function basicSpec(
 export const bindings = {
     v1: "8881b757daf91247a065de2bf4f61535c7893c4b",
     v1Host: "9d75c7495e",
-    converter: "b418ce8acc",
+    converter: "9ddacac735",
     stepProtection: 0,
     placeholders: false,
     compaction:

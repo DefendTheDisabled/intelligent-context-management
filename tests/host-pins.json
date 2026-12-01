@@ -1,6 +1,6 @@
 {
     "about": "acf-opencode commits that ICM's tests, instruments and scripts name, and whether acf-opencode's published history holds them. Public ones are in acf-main-v2 as acf-opencode publishes it: its history was rewritten once before its first public release, and the IDs here are the rewritten ones. Maintainer-only ones are from acf-opencode's unpublished 1.x line: a test that reads one skips, naming the commit, when ICM_HOST_REPO lacks it, and ICM_REQUIRE_V1_ORACLES=1 turns that skip into a failure (tests/local-checkouts.ts). `readers` are the files that read a maintainer-only commit from Git; its other sites cite it as a label. tests/host-pins.test.ts checks this file against the tree. tests/history-pins.json lists this repository's own commits.",
-    "checkedAgainst": "acf-opencode local v2.2.5-acf.1 (tag object f9c1cf37ae16719c308baf79fae04e7884910593, commit ed7bada74dcda98cd58dbdffcb9ec42e4a55fd05), 2026-11-28; public fork not verified; 0c14d3e5d4 (C0) and b418ce8acc (A1 converter, the v2.4.3-acf.1 candidate), added for ICM 3.3.0-trial.1 (CP-ctx-101), are on local acf-main-v2 / agent/upstream-v2.4.3-merge and not yet in a published tag",
+    "checkedAgainst": "acf-opencode local v2.2.5-acf.1 (tag object f9c1cf37ae16719c308baf79fae04e7884910593, commit ed7bada74dcda98cd58dbdffcb9ec42e4a55fd05), 2026-11-28; public fork not verified; 0c14d3e5d4 (C0) and 9ddacac735 (A1 converter, the frozen v2.4.3 head, a fast-forward of the merge 623c1e609a through b418ce8acc), added for ICM 3.3.0-trial.1 (CP-ctx-101), are on local acf-main-v2 / agent/upstream-v2.4.3-merge and not yet in a published tag",
     "maintainerOnly": [
         {
             "commit": "9d75c7495ee577509fd158c2c6ac752880e8f3c0",
@@ -62,13 +62,15 @@
             ]
         },
         {
-            "commit": "b418ce8acc60885d886647dd64b0444dcd9b9d13",
+            "commit": "9ddacac7351a41a51acc674b47a747d2b8289bbd",
             "sites": [
                 "lib/host/v2/cache-anchor.ts",
                 "lib/host/v2/replay.ts",
+                "lib/host/v2/shell-rows.ts",
                 "tests/cp101-v243-merge.test.ts",
                 "tests/cp101-v243-units.test.ts",
                 "tests/fixtures/icm3-a1.json",
+                "tests/host-v2-discriminators.test.ts",
                 "tests/instruments/icm3-a1-host.ts",
                 "tests/instruments/icm3-a1-replay.ts",
                 "tests/instruments/icm3-a1-spec.ts",
