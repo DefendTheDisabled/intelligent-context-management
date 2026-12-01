@@ -91,12 +91,19 @@ An isolated test reproduced the rebuild and the omitted earlier reasoning with t
 acf-opencode v2.2.5-acf.2, Claude Code 2.1.301 and a local test endpoint; it used no Claude account
 and did not run OpenCode and ICM together.
 
-**Problems on ACF's side, in acf-opencode's provider.** With acf-opencode v2.2.5-acf.2, three
+**Problems on ACF's side, in acf-opencode's provider.** With acf-opencode v2.2.5-acf.2, four
 further problems are in acf-opencode's copy of the provider, not in the SDK's interface. Claude does
 not receive ICM's instructions in its system prompt. It does not see the inline message labels
-agents use to name what they manage. And overflow protection can neither apply a staged queue
-automatically nor set ordinary tool results aside, so a request that grows too large may fail. ICM's
-notices and tools can still appear in such a session; that does not make it supported.
+agents use to name what they manage. Overflow protection can neither apply a staged queue
+automatically nor set ordinary tool results aside, so a request that grows too large may fail. And
+the provider selects Claude Code's own system-prompt preset and appends the agent role and
+instructions it captured from OpenCode, although the SDK also accepts a custom prompt in place of the
+preset. In our isolated test, every captured request's system prompt also included a Claude Code
+identity line, and Claude Code added its own environment and token-count messages; we did not test
+whether those additions remain with a custom prompt or under a subscription login. These inputs from
+Claude Code can change how an agent behaves compared with a direct route, and they do not appear in
+the request OpenCode prepares, which makes that behavior harder to diagnose. ICM's notices and tools
+can still appear in such a session; that does not make it supported.
 
 **What proper support would need.** The Claude Agent SDK accepting an edited conversation history, so
 that a context manager's edits reach Claude as native turns, keeping tool calls as tool calls and the
@@ -114,8 +121,19 @@ overflow protection qualifying at the point where Claude Code sends the request.
   managed switches to OpenCode's own compaction only after a successful handover at an eligible use;
   automatic and overflow compaction then follow OpenCode's `compaction.auto`. See
   [Switching to compaction, and back](acf-opencode.md#switching-to-compaction-and-back).
-- **A subscription plan with ICM:** OpenCode connects a ChatGPT Plus or Pro plan through its OpenAI
+- **A ChatGPT plan with ICM:** OpenCode connects a ChatGPT Plus or Pro plan through its OpenAI
   provider: connect OpenAI, then choose **Sign in with ChatGPT** or one of the legacy Codex sign-ins
   (OpenCode's provider docs). Both use the `openai` provider ID. When no mode is set, or `auto` wins,
   ICM's built-in choice runs GPT-6.2 or later, recognized by the model ID sent to the provider, in
   `compact`, with notices stored.
+- **OpenCode Go with ICM:** OpenCode Go is OpenCode's own subscription to open coding models
+  ([OpenCode Go](https://opencode.ai/docs/go/)). You subscribe in the OpenCode Console; on acf-opencode
+  v2.2.5-acf.2 the documented setup is then to run `/connect`, select **OpenCode Go**, enter your Go
+  API key and choose an `opencode-go/*` model; the
+  [current OpenCode Go guide](https://opencode.ai/docs/go/#how-it-works) describes selecting **OpenCode**
+  and signing in with an OpenCode account. DeepSeek V4.1 Flash requires the workspace to allow
+  **Global** under **Settings › Privacy › Regions** in the Console. On Go, ICM fully supports DeepSeek V4.1 Flash and
+  counts GLM-5.3 and GLM-5.3 Flash exactly, though they are less exercised (see the table above). When
+  no mode is set, or `auto` wins, ICM's built-in choice runs these models in `optimize` if the model's
+  context window is at least `modeAutoThreshold` (300,000 tokens by default), and in `cyclic` if it is
+  smaller or not known ([Choosing a mode](modes.md#modes)).
