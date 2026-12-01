@@ -975,6 +975,11 @@ describe("CP-ctx-099 R14: the applying request's row, held on the next request",
         run.anchors.prepared(run.slot, facts(run.s, "b", 12, undefined, 1), log)
         assert.equal(run.anchors.project(run.slot, facts(run.s, "c", 12, reading("b", 12, 1)), [], null, log), undefined)
         assert.deepEqual(line(lines, "ICM cache anchor held-skipped").map((d) => d.reason), ["unwitnessed"])
+        // A final preparation ICM never saw (its prepared callback missed): B's reading names attempt 1, the witness attempt 0.
+        ;({ lines, log } = logged())
+        run = applying(log)
+        assert.equal(run.anchors.project(run.slot, facts(run.s, "c", 12, reading("b", 12, 1)), [], null, log), undefined)
+        assert.deepEqual(line(lines, "ICM cache anchor held-skipped").map((d) => d.reason), ["unwitnessed"])
         // A reading bound to another render of B, and a reading of B on B itself, are not the witness's successor either.
         for (const [id, binding] of [["c", reading("b", 13)], ["b", reading("b", 12)]] as const) {
             ;({ lines, log } = logged())
