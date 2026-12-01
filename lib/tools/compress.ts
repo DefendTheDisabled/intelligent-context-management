@@ -14,7 +14,7 @@ import type { PluginConfig } from "../config"
 import { loadPrompt } from "../prompts"
 import { getCurrentParams } from "../token-utils"
 import { formatSignedTopologyTokens } from "../messages/topology-surface"
-import { isMessageOutsideModelView, isNativelyCompacted, isReplayExcluded, withoutDroppedReasoning } from "../shared-utils"
+import { isKeptMessageCurrent, isMessageOutsideModelView, isReplayExcluded, withoutDroppedReasoning } from "../shared-utils"
 import { buildRawMessageIndex, deriveAppliedCallIndex } from "../messages/active-representation"
 import { candidateCommitSurvival } from "../state/output-authority-candidate-render"
 import { computeOrderedPartIdsFingerprint } from "../state/fingerprints"
@@ -361,19 +361,36 @@ export function createCompressTool(ctx: ManageToolContext): ReturnType<typeof to
                 // row is not omitted. A message-level `preserve` keeps exactly that: the row stays unomitted, as
                 // it could before the merge (`dfead96c`), e.g. when a rewrite consumes the block anchored on it.
                 // It reaches nothing hidden: a compound ref into the row keeps the outside-view refusal, and a
-                // row already omitted or natively compacted keeps it too.
-                const refusedKeepGate = (rawId: string): ParentGate | undefined => {
+                // row already omitted or natively compacted keeps it too (`isKeptMessageCurrent`, shared with the
+                // later-compress queue check and execution).
+                // Fifth review S1: the range is judged on the NAMED interval, as `resolveBoundaryIds` does before it
+                // trims unsent endpoints inward. A kept refused row that the trim left outside the selection is already
+                // kept (`trimmed`): it is neither a boundary nor selected, so the keep needs no record.
+                const namedIndex = (side: "start" | "end", fallback: number): number => {
+                    const named = normalized.find((n) => n.side === side)?.named
+                    const rawId = named === undefined ? undefined : state.messageRefs.byRef.get(named)
+                    const index = rawId === undefined ? undefined : rawIndexForStageGuards.messageIndexById.get(rawId)
+                    return index ?? fallback
+                }
+                const namedStart = namedIndex("start", startReference.rawIndex)
+                const namedEnd = namedIndex("end", endReference.rawIndex)
+                const refusedKeepGate = (rawId: string): ParentGate | "trimmed" | undefined => {
                     const message = indexedMessage(rawId)
                     if (!message || !isReplayExcluded(message)) return undefined
-                    if (isNativelyCompacted(state, message) || compressionOmittedMessageIds.has(rawId)) return undefined
+                    if (!isKeptMessageCurrent(state, message, compressionOmittedMessageIds)) return undefined
                     const index = rawIndexForStageGuards.messageIndexById.get(rawId)!
-                    return index < startReference.rawIndex || index > endReference.rawIndex ? "outside-range" : "ok"
+                    if (index >= startReference.rawIndex && index <= endReference.rawIndex) return "ok"
+                    return index >= namedStart && index <= namedEnd ? "trimmed" : "outside-range"
                 }
                 for (const ref of preserveRefs) {
                     if (isMessageRef(ref)) {
                         const rawId = state.messageRefs.byRef.get(ref)
                         if (!rawId) throw parentRefusal(ref, "not-found")
                         const gate = refusedKeepGate(rawId) ?? parentGate(rawId)
+                        if (gate === "trimmed") {
+                            logger.info("Compress preserve of a refused row already outside the selection", { ref, ...invocation })
+                            continue
+                        }
                         if (gate !== "ok") throw parentRefusal(ref, gate)
                         preserveMessageIds.add(rawId)
                         continue

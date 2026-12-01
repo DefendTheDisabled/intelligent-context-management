@@ -310,6 +310,24 @@ export const isMessageOutsideModelView = (
 export const isReplayExcluded = (msg: WithParts): boolean => msg.host?.row.replayExcluded === true
 
 /**
+ * CP-ctx-101 (fourth review B1, fifth review B1) — whether a whole-message keep (a compress `preserve` naming a message)
+ * is current. A message in the model's view is; so is a refused row (`isReplayExcluded`) that is neither natively
+ * compacted nor omitted by ICM: Core sends none of its content, but still shows its snapshot recovery note, labelled
+ * with the row's number, while it is unomitted, and the keep holds exactly that. One predicate for every reader of a
+ * message keep: compress's admission, the check a later compress makes against the queue
+ * (`queue-result.ts::assertNoStaleQueuedCompressPreserve`) and execution (`staged-queue.ts`). A compound preserve's
+ * parent keeps `isMessageOutsideModelView`, so nothing inside a refused row is reached.
+ */
+export const isKeptMessageCurrent = (
+    state: SessionState,
+    msg: WithParts,
+    compressionOmittedMessageIds: ReadonlySet<string>,
+): boolean =>
+    isReplayExcluded(msg)
+        ? !isNativelyCompacted(state, msg) && !compressionOmittedMessageIds.has(msg.info.id)
+        : !isMessageOutsideModelView(state, msg, compressionOmittedMessageIds)
+
+/**
  * CP-ctx-101 C8 (review S3, R3-B2): Core sends no reasoning from a row whose reasoning it drops (`host/v2/replay.ts`
  * `dropsReasoning`: any error, or interrupted reasoning), so every reader that values the request carries none either:
  * the presented copy (`policy-view.ts::cleanSources`), the application views (`application-accounting.ts::countingForm`)

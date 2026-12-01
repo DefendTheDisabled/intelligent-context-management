@@ -433,6 +433,57 @@ test("B1 (fourth review): a rewrite that consumes a block anchored on a refused 
     assert.equal(kept.omitted, false, "with a message-level preserve the anchor stays unomitted, so Core keeps showing its recovery note")
 })
 
+test("B1 (fifth review): a kept refused row is not a stale target for a later, disjoint compress in the same queue", async () => {
+    for (const keep of [false, true]) {
+        const h = await refusedScene(true)
+        try {
+            h.append({ id: "msg_more", type: "assistant", agent: "build", model, finish: "tool-calls",
+                content: [{ type: "text", text: "a separate reply" }, tool("call_more", "separate output ".repeat(40))],
+                time: { created: now(h), completed: now(h) + 1 } })
+            await h.prepare("msg_entry")
+            await h.complete("msg_entry", 18200)
+            const refs = h.state().messageRefs.byRawId
+            const first = await stageCompress(h, "msg_q1", refs.get("msg_fail")!, refs.get("msg_ok")!,
+                keep ? { preserve: [refs.get("msg_ref")!] } : {})
+            assert.equal(h.state().stagedOps.length, 1, `keep ${keep}: the first compress stages (${first.split("\n")[0]})`)
+            // The queue check a later compress makes reads the first operation's keep with the predicate admission and
+            // execution use (`isKeptMessageCurrent`); the full model-view gate would call the refused row stale.
+            const second = await stageCompress(h, "msg_q2", refs.get("msg_more")!, refs.get("msg_more")!, {}, "The separate reply.")
+            assert.equal(h.state().stagedOps.length, 2, `keep ${keep}: the second, disjoint compress stages (${second.split("\n")[0]})`)
+            assert.match(String(await h.execute(`_q${keep}`)), /^Executed: 2 op/, `keep ${keep}: both apply in one plan`)
+            const after = (await h.services.toolBridge.readPolicyView(h.sid)) as any
+            assert.equal(after.snapshot.view.omittedMessageIds.has("msg_ref"), false, `keep ${keep}: the refused row stays unomitted`)
+            assert.equal(after.snapshot.view.omittedMessageIds.has("msg_more"), true, `keep ${keep}: the second range applied`)
+        } finally { await h.close() }
+    }
+})
+
+test("B1 (fifth review S1): a keep of a refused row that the range's inward trim left outside the selection is already satisfied", async () => {
+    const h = await refusedScene(true)
+    try {
+        await h.prepare("msg_entry")
+        await h.complete("msg_entry", 18200)
+        const refs = h.state().messageRefs.byRawId
+        // Named msg_ref..msg_ok: the start trims inward to msg_ok; keeping msg_ref is satisfied, not refused.
+        const trimmed = await stageCompress(h, "msg_s1", refs.get("msg_ref")!, refs.get("msg_ok")!, { preserve: [refs.get("msg_ref")!] })
+        assert.equal(h.state().stagedOps.length, 1, `staged (${trimmed.split("\n")[0]})`)
+        const op = h.state().stagedOps[0] as any
+        assert.equal(op.anchorMessageId, "msg_ok", "the start moved inward past the refused row")
+        assert.deepEqual([...op.manageableMessageIds], ["msg_ok"], "the refused row is neither a boundary nor selected")
+        assert.deepEqual([...(op.outputAuthorityEvidence?.messagePreserveIds ?? [])], [], "the keep needs no record")
+    } finally { await h.close() }
+    // CONFUSABLE: a refused row outside the NAMED interval is still outside the range.
+    const g = await refusedScene(true)
+    try {
+        await g.prepare("msg_entry")
+        await g.complete("msg_entry", 18200)
+        const refs = g.state().messageRefs.byRawId
+        const outside = await stageCompress(g, "msg_s2", refs.get("msg_ok")!, refs.get("msg_ok")!, { preserve: [refs.get("msg_ref")!] })
+        assert.match(outside, /its message is outside the range/, outside.split("\n")[0])
+        assert.equal(g.state().stagedOps.length, 0)
+    } finally { await g.close() }
+})
+
 test("B1: a compress range holding only a refused row is refused before the queue changes; a boundary naming one moves inward", async () => {
     const h = await refusedScene(true)
     try {
@@ -529,7 +580,7 @@ test("C4 (A1-Q) ICM's snapshot keeps the merged request's generation settings an
     })
     // PREMISE: Core's request carries the merged shape (top-level generation and transport fields) and the plants.
     for (const key of ["maxTokens", "stop", "headers", "timeout", "http", "includeRaw", "id"]) assert.ok(keys.includes(key), `PREMISE: Core keeps ${key} (${keys})`)
-    assert.equal(keys.includes("generation"), false, "PREMISE: no generation object at b418")
+    assert.equal(keys.includes("generation"), false, "PREMISE: no generation object at the pinned host (V2_PIN)")
     // Fourth review O2: the plants are present in Core's own object before ICM projects it, so an upstream scrub
     // cannot make the negative below pass by itself.
     for (const plant of [`Bearer ${MARKER}`, `KEY-${MARKER}`, `req-${MARKER}`])

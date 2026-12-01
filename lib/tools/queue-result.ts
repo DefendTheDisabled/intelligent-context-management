@@ -13,7 +13,7 @@ import {
     countedContributions,
 } from "../state/staged-queue"
 import { formatSignedTopologyTokens, formatTopologyTokens } from "../messages/topology-surface"
-import { getDisplayCeiling, getEffectiveInputBoundary, isMessageOutsideModelView } from "../shared-utils"
+import { getDisplayCeiling, getEffectiveInputBoundary, isKeptMessageCurrent, isMessageOutsideModelView } from "../shared-utils"
 import { getCapacityFigure } from "../state/context-count"
 import { formatManagedItemsList, formatTokenCount as formatTokenCountUi } from "../ui/utils"
 import { parseCompoundRef } from "../messages/utils"
@@ -296,6 +296,11 @@ export function assertNoStaleQueuedCompressPreserve(
         if (!message) return false
         return !isMessageOutsideModelView(state, message, compressionOmittedMessageIds)
     }
+    const keptMessageIsCurrent = (messageId: string): boolean => {
+        const index = raw.messageIndexById.get(messageId)
+        const message = index === undefined ? undefined : messages[index]
+        return message !== undefined && isKeptMessageCurrent(state, message, compressionOmittedMessageIds)
+    }
     for (const op of state.stagedOps) {
         if (op.tool !== "compress") continue
         const resolution = resolvePreserveParents(raw, op.preserveCallIds)
@@ -308,7 +313,9 @@ export function assertNoStaleQueuedCompressPreserve(
             }
         }
         for (const messageId of op.outputAuthorityEvidence.messagePreserveIds) {
-            if (!parentIsCurrent(messageId)) {
+            // CP-ctx-101 (fifth review B1): a whole-message keep is judged by the predicate admission and execution
+            // use, so a current keep of a refused row (unomitted, not natively compacted) is not stale.
+            if (!keptMessageIsCurrent(messageId)) {
                 // §3.4 — the message domain keeps the stable reverse map; no second label field.
                 throw stale(op, state.messageRefs.byRawId.get(messageId) ?? messageId)
             }
