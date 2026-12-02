@@ -96,19 +96,22 @@ further problems are in acf-opencode's copy of the provider, not in the SDK's in
 not receive ICM's instructions in its system prompt. It does not see the inline message labels
 agents use to name what they manage. Overflow protection can neither apply a staged queue
 automatically nor set ordinary tool results aside, so a request that grows too large may fail. And
-the provider selects Claude Code's own system-prompt preset and appends the agent role and
-instructions it captured from OpenCode, although the SDK also accepts a custom prompt in place of the
-preset. In our isolated test, every captured request's system prompt also included a Claude Code
-identity line, and Claude Code added its own environment and token-count messages; we did not test
-whether those additions remain with a custom prompt or under a subscription login. These inputs from
-Claude Code can change how an agent behaves compared with a direct route, and they do not appear in
-the request OpenCode prepares, which makes that behavior harder to diagnose. ICM's notices and tools
-can still appear in such a session; that does not make it supported.
+the provider puts Claude Code's own built-in prompt ahead of the agent's instructions (the SDK
+documents a way to replace it, which the provider does not use), and in our test Claude Code added
+its own messages to every request. These inputs can change how an agent behaves compared with a
+direct route, and they are not in the request OpenCode prepares, which makes that behavior harder to
+diagnose. ICM's notices and tools can still appear in such a session; that does not make it
+supported.
 
-**What proper support would need.** The Claude Agent SDK accepting an edited conversation history, so
-that a context manager's edits reach Claude as native turns, keeping tool calls as tool calls and the
-reasoning the edit does not invalidate. The provider problems above would also need fixing, and
-overflow protection qualifying at the point where Claude Code sends the request.
+**What proper support would need.** For use with a Claude plan, direct access to Claude with the
+plan's login, so that OpenCode, not Claude Code, builds the request Claude receives, as it does on a
+direct Claude provider. The SDK itself is the obstacle: with its current interface, Claude Code keeps
+its own transcript and builds every request, so ICM, or any other harness or plugin design, reaches
+Claude only as far as that interface allows, and any route through it keeps that limit. Within the
+SDK, an input that accepted edited native turns and still-valid reasoning, with a matching change to
+the provider, could avoid the restart and the quoted rebuild after an edit, keeping tool calls as tool
+calls. Claude Code would still build the final request, and the provider problems above would still
+need fixing, and overflow protection would still need qualifying on that route.
 
 **Routes that work:**
 - **Claude with ICM:** use a direct Claude provider, `anthropic` with an API key, or `amazon-bedrock`.
@@ -132,8 +135,8 @@ overflow protection qualifying at the point where Claude Code sends the request.
   API key and choose an `opencode-go/*` model; the
   [current OpenCode Go guide](https://opencode.ai/docs/go/#how-it-works) describes selecting **OpenCode**
   and signing in with an OpenCode account. DeepSeek V4.1 Flash requires the workspace to allow
-  **Global** under **Settings › Privacy › Regions** in the Console. On Go, ICM fully supports DeepSeek V4.1 Flash and
-  counts GLM-5.3 and GLM-5.3 Flash exactly, though they are less exercised (see the table above). When
+  **Global** under **Settings › Privacy › Regions** in the Console. On Go, ICM fully supports
+  DeepSeek V4.1 Flash and counts GLM-5.3 and GLM-5.3 Flash exactly, though they are less exercised (see the table above). When
   no mode is set, or `auto` wins, ICM's built-in choice runs these models in `optimize` if the model's
   context window is at least `modeAutoThreshold` (300,000 tokens by default), and in `cyclic` if it is
   smaller or not known ([Choosing a mode](modes.md#modes)).
