@@ -195,7 +195,18 @@ test("CP-102 bound 2 (no established Core path; characterized): a checkpoint com
                     retiredIds: all.filter((r: any) => r.retired).map((r: any) => r.id as string) })
                 await h.complete(id, 10500 + i)
             }
-            return { before, after, processed: h.entry().ownerState.compactionProcessedSeq }
+            // The window ends when an event drops the proof; here ICM's own next application. The reset is still owed, so
+            // no derivation leaves a reset-free proof and the exact proof cannot re-arm: both arms derive alike.
+            await applyCompress(h, async (k) => { await h.prepare(k) }, "msg_u2", "msg_a2", "2")
+            const end: { paths: Path[]; kinds: string[] }[] = []
+            for (let i = 0; i < 3; i++) {
+                const paths: Path[] = [], kinds: string[] = []
+                setRestoreSelectionObserverForTests({ path: (_i, _f, p) => paths.push(p), selected: (_i, _f, v) => kinds.push(v.counter.kind) })
+                try { await h.prepare(`msg_cut_end${i}`) } finally { setRestoreSelectionObserverForTests(undefined) }
+                end.push({ paths, kinds })
+                await h.complete(`msg_cut_end${i}`, 10700 + i)
+            }
+            return { before, after, end, processed: h.entry().ownerState.compactionProcessedSeq }
         } finally { setRestoreSelectionObserverForTests(undefined); await h.close(); setQuietExactProofForTests(true) }
     }
     const on = await run(true), off = await run(false)
@@ -210,6 +221,10 @@ test("CP-102 bound 2 (no established Core path; characterized): a checkpoint com
         assert.deepEqual([...step.retiredIds].sort(), off.before.map((head) => head.id).sort()); assert.equal(step.rawInput, true)
     }
     for (const step of on.after) { assert.deepEqual(step.retiredIds, []); assert.equal(step.rawInput, false) }
+    // After the proof is dropped, the two arms take the same selections and the exact proof never reuses while the
+    // reset stays owed (its proofs now descend from derivations that owed it).
+    assert.deepEqual(on.end.map((step) => step.kinds), off.end.map((step) => step.kinds))
+    assert.ok(on.end.every((step) => !step.paths.includes("quiet")), `on: ${JSON.stringify(on.end.map((s) => s.paths))}`)
     // f333895e (exact proof off): derive owes the reset and moves to the legacy fallback, which retires the Opus-priced
     // placeholder records and sends the raw call again.
     for (const step of off.after) {

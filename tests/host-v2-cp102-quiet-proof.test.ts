@@ -308,6 +308,15 @@ test("CP-102 unit: readingCurrencyIdentity is the identity observeReadingCurrenc
         const registry = state.ordinaryCounters!
         assert.equal(registry.resolvePreferred(exact).profileId, "claudeUtokV5Opus")
         assert.notEqual(registry.resolvePreferred({ ...exact, apiModelId: null }).profileId, "claudeUtokV5Opus")
+        // A request observation for this reading under another configured model is a conflict: no API ID.
+        const forward = state.ordinaryRequestObservations.get(selected.info.id)
+        assert.ok(forward, "calibration: the reading's request was observed")
+        const other = { ...state, ordinaryRequestObservations: new Map([[selected.info.id, { ...forward, modelId: "another-model" }]]) }
+        const crossed = readingCurrencyIdentity(other as any, undefined, selected)
+        assert.equal(crossed.conflicted, true)
+        assert.equal(crossed.identity.apiModelId, null)
+        const providerCrossed = readingCurrencyIdentity({ ...state, ordinaryRequestObservations: new Map([[selected.info.id, { ...forward, providerId: "another-provider" }]]) } as any, undefined, selected)
+        assert.equal(providerCrossed.identity.apiModelId, null)
     } finally { await h.close() }
 })
 
