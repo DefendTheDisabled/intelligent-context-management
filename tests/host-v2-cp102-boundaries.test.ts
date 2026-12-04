@@ -173,28 +173,43 @@ test("CP-102 bound 2 (no established Core path; characterized): a checkpoint com
             assert.match(String(await createExecuteTool(h.toolContext).execute({}, h.invocation("msg_exec", "call_exec"))), /^Executed: 1 op/)
             h.state().contextAwareness.managementPhaseActive = false
             await h.complete("msg_exec", 10350, [tool("call_exec", "Executed: 1 op", "execute-management", {})]); await warmTurns("msg_after", 3, 10400)
+            const liveHeads = async () => (await h.context.view(h.sid, { presented: false })).records
+                .filter((r: any) => r.meta?.kind === "applied-call" && !r.retired && !r.masked).map((r: any) => ({ id: r.id as string, counter: r.meta.counter as string }))
+            const before = await liveHeads()
             const revision = h.core.drive.snapshot().revision
             const row = h.core.drive.snapshot().rows.find((r: any) => r.message.id === cut.id)!
             assert.equal((row.message as any).status, "running")
             Object.assign(row.message, decodeRow({ ...cut, model, status: "completed" }))
             assert.equal(h.core.drive.snapshot().revision, revision, "calibration: completing the row moves no Core revision")
-            const after: { paths: Path[]; kinds: string[]; shown: boolean; records: [string, boolean][] }[] = []
+            const after: { paths: Path[]; kinds: string[]; shown: boolean; rawInput: boolean; records: [string, boolean][]; retiredIds: string[] }[] = []
             for (let i = 0; i < 4; i++) {
                 const paths: Path[] = [], kinds: string[] = []
                 setRestoreSelectionObserverForTests({ path: (_i, _f, p) => paths.push(p), selected: (_i, _f, v) => kinds.push(v.counter.kind) })
                 const id = `msg_cut_after${i}`
                 let prepared!: Awaited<ReturnType<Fixture["prepare"]>>
                 try { prepared = await h.prepare(id) } finally { setRestoreSelectionObserverForTests(undefined) }
-                const records = (await h.context.view(h.sid, { presented: false })).records.filter((r: any) => r.meta?.kind === "applied-call")
-                    .map((r: any) => [r.meta.counter, !!r.retired] as [string, boolean])
-                after.push({ paths, kinds, shown: JSON.stringify(prepared.request.messages).includes("This call's summary became block"), records })
+                const all = (await h.context.view(h.sid, { presented: false })).records.filter((r: any) => r.meta?.kind === "applied-call")
+                const records = all.map((r: any) => [r.meta.counter, !!r.retired] as [string, boolean])
+                const sent = JSON.stringify(prepared.request.messages)
+                after.push({ paths, kinds, shown: sent.includes("This call's summary became block"), rawInput: sent.includes(`"startId":"${input.content.startId}"`), records,
+                    retiredIds: all.filter((r: any) => r.retired).map((r: any) => r.id as string) })
                 await h.complete(id, 10500 + i)
             }
-            return { after, processed: h.entry().ownerState.compactionProcessedSeq }
+            return { before, after, processed: h.entry().ownerState.compactionProcessedSeq }
         } finally { setRestoreSelectionObserverForTests(undefined); await h.close(); setQuietExactProofForTests(true) }
     }
     const on = await run(true), off = await run(false)
     assert.equal(on.processed, null, "calibration: ICM never recorded the checkpoint in the window")
+    // Re-review R3-2: before the checkpoint both arms hold the same two live applied-call heads, priced under Opus.
+    for (const arm of [on, off]) {
+        assert.equal(arm.before.length, 2, "calibration: the compress pair's two live heads")
+        assert.ok(arm.before.every((head) => head.counter === "claudeUtokV5Opus"))
+    }
+    // Off: exactly those two are retired and the original call input is sent again. On: neither, and it is not.
+    for (const step of off.after) {
+        assert.deepEqual([...step.retiredIds].sort(), off.before.map((head) => head.id).sort()); assert.equal(step.rawInput, true)
+    }
+    for (const step of on.after) { assert.deepEqual(step.retiredIds, []); assert.equal(step.rawInput, false) }
     // f333895e (exact proof off): derive owes the reset and moves to the legacy fallback, which retires the Opus-priced
     // placeholder records and sends the raw call again.
     for (const step of off.after) {

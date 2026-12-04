@@ -564,6 +564,8 @@ export function createIcmV2RestoreSelection(options: Options) {
                 const marked = !!(slot && warm.get(slot)?.application)
                 const carried = !!(slot && warm.get(slot)?.resetFree)
                 const quick = await quiet(facts, slot)
+                // CP-ctx-102 re-review R3-1: a preparation superseded during quiet's awaits stops here, before any view.
+                current()
                 if (quick !== undefined && quick !== RECORDS_CURRENT) testObserver?.path?.(facts.sessionID, facts, "quiet")
                 const trace: { path?: "records-current" | "full"; resetOwed?: boolean } = {}
                 const value = quick !== undefined && quick !== RECORDS_CURRENT ? quick
