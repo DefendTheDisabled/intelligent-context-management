@@ -1,15 +1,18 @@
 /**
  * CP-ctx-102 section 3: the bounds of the exact proof's reset guard.
  *
- * The guard (`resetFree`) is taken from the derivation that set the warm proof, so it holds only while no compaction
- * row reaches the session after that derivation. Core does not add one to a session an owner manages (CP-ocp-097
- * 17.3). These cases pin the adjacent paths:
+ * The guard (`resetFree`) is taken from the derivation that set the warm proof, so it holds only while no checkpoint
+ * becomes eligible for the session after that derivation. Core does not admit native compaction into a session an
+ * owner manages (CP-ocp-097 17.3; a summary started while the session was unmanaged is not applied once it is managed,
+ * context-management:3268). These cases pin the adjacent paths:
  *  - handover and return: the session leaves ICM, gains compaction rows, and comes back. The return re-enrolls the
  *    session, so ICM's next preparation refreshes its accounting facts, sees the new enrollment and sets the entry
  *    aside (owner.ts preRender), which drops the warm proof: the next preparation derives in full.
- *  - a native summary that lands after enrollment (the merge's accepted edge case; never on daily today): outside the
- *    contract. Characterized, not equalized: the exact proof keeps the counter the live owner uses until ICM's next
- *    state write records the checkpoint, where `derive` would have moved the selection to the legacy fallback.
+ *  - a checkpoint that becomes eligible while a reset-free proof is warm, with no Core revision change (no Core path is
+ *    established; the A3 fake completes a running compaction row in place). Characterized, not equalized: the exact
+ *    proof keeps the live owner's counter, where `derive` applies the owed reset and moves to the legacy fallback. With
+ *    production counters that changes the request bytes and the applied-call records, so it is not a timing-only edge;
+ *    it lasts until an event drops the proof (no bound in requests or time). Reported to the owner, not guarded.
  */
 import assert from "node:assert/strict"
 import { test } from "node:test"
@@ -141,60 +144,67 @@ test("CP-102 bound 1: after a handover and return, the next preparation derives 
     assert.ok(tails(on, "msg_b_back").slice(2).every((path) => path === "quiet"), `and steady state resumes after it: ${tails(on, "msg_b_back")}`)
 })
 
-async function lateSummaryScript() {
-    let h!: Fixture
-    const { trace, measure, turn } = recorder(() => h)
-    h = await fixture()
-    try {
-        await seedWithApplication(h, turn, measure)
-        const before = await appliedRecords(h)
-        // Outside Core's contract: a compaction row lands in the managed session (the merge's accepted edge case, a
-        // native summary started before enrollment that completes after it).
-        const seq = h.core.drive.snapshot().clock + 1
-        h.core.drive.append({ seq, message: decodeRow({ id: "msg_b_late_cut", type: "compaction", status: "completed", reason: "manual",
-            summary: "native summary that started before enrollment", model: ALIAS, time: { created: (seq + 1) * 100 } }) })
-        const commitsBefore = h.commits.length
-        for (let i = 0; i < 4; i++) await turn(`msg_b_late${i}`, 10600 + i * 10)
-        const after = await appliedRecords(h)
-        const processed = h.entry().ownerState.compactionProcessedSeq, commits = h.commits.slice(commitsBefore)
-        // What ends the window: ICM's next state write (here a deliberate application) records the checkpoint.
-        await applyCompress(h, measure, "msg_b_u2", "msg_b_a2", "2")
-        for (let i = 0; i < 3; i++) await turn(`msg_b_end${i}`, 10800 + i * 10)
-        const view = await h.context.view(h.sid, { presented: false, bodies: true })
-        const ids = new Set(view.records.flatMap((record: any) => record.id.match(UUID) ?? []) as string[]), seen = new Map<string, string>()
-        for (const entry of trace) entry.request = canonical(entry.request, ids, seen)
-        return { trace, before, after, commits, processed, processedAfter: h.entry().ownerState.compactionProcessedSeq, seq, final: await appliedRecords(h) }
-    } finally { await h.close() }
-}
-
-test("CP-102 bound 2 (outside Core's contract): a compaction row landing in a managed session; the exact proof keeps the live owner's counter until its proof is dropped", async () => {
-    const on = await lateSummaryScript()
-    const off = await withExactProof(false, lateSummaryScript)
-    const kinds = (trace: Entry[]) => trace.filter((e) => e.k.startsWith("msg_b_late")).map((e) => e.selected.at(-1)?.kind)
-    // ICM has not recorded the checkpoint during the window: its saved state still names the earlier one.
-    assert.notEqual(on.processed, on.seq, "calibration: no ICM state write recorded the checkpoint in the window")
-    // With the exact proof the selection stays on the counter the live owner uses and its applied-call records are priced under.
-    assert.ok(kinds(on.trace).every((kind) => kind === "claudeUtokV5Opus"), `on: ${kinds(on.trace)}`)
-    // Without it (f333895e), derive applies the owed reset to its read-model and moves to the legacy fallback.
-    assert.ok(kinds(off.trace).slice(1).every((kind) => kind === "legacy-claude2"), `off: ${kinds(off.trace)}`)
-    // The exact proof writes nothing: no commit in the window, and the applied-call records are unchanged.
-    assert.equal(on.commits.length, 0, `on: no commit in the window: ${JSON.stringify(on.commits.map((c: any) => c.records?.length))}`)
-    assert.deepEqual(on.after.map((r: any) => [r.id, r.retired?.rev ?? null]), on.before.map((r: any) => [r.id, r.retired?.rev ?? null]))
-    // What ends the window: the next event that drops the warm proof, here ICM's own application (CP-ctx-096). From then on
-    // the two arms are the same derivation (the reset is still owed, so the proof is never reset-free), until a cold
-    // restore or a lifecycle reconcile records the checkpoint, as before this CP.
-    assert.equal(on.processedAfter, null, "calibration: the application does not record the checkpoint")
-    assert.deepEqual(tails(on.trace, "msg_b_end"), ["full", "full", "full"])
-    const end = (trace: Entry[]) => trace.filter((e) => e.k.startsWith("msg_b_end"))
-    for (const [index, entry] of end(on.trace).entries()) {
-        assert.deepEqual(entry.selected, end(off.trace)[index].selected, `${entry.k}: the same selection once the proof is dropped`)
-        assert.equal(entry.request, end(off.trace)[index].request, `${entry.k}: byte-identical prepared request once the proof is dropped`)
+test("CP-102 bound 2 (no established Core path; characterized): a checkpoint completing in place while a reset-free proof is warm", async () => {
+    // Review F3, probe C: production counters, so the applied-call placeholder's shrink decision differs between them.
+    const run = async (on: boolean) => {
+        setQuietExactProofForTests(on)
+        const model = ALIAS
+        const h = await createA3Fixture({ carrier: "allow", model: model as any, apiModelID: "claude-opus-5-5",
+            change: (config) => { config.tools.settings.appliedCallPlaceholders = true } })
+        try {
+            const cut = { id: "msg_cut", type: "compaction", reason: "manual", summary: "native checkpoint", time: { created: 800 } }
+            h.append({ ...cut, status: "running" })
+            for (let i = 0; i < 3; i++) {
+                h.append({ id: `msg_u${i}`, type: "user", text: `question ${i}` })
+                await h.complete(`msg_a${i}`, 10100 + i, [tool(`call_rd${i}`, "line ".repeat(900), "read", { path: "src/file.ts" })])
+            }
+            const warmTurns = async (prefix: string, n: number, total: number) => { for (let i = 0; i < n; i++) { const id = prefix + i; await h.prepare(id); await h.complete(id, total + i) } }
+            await warmTurns("msg_w", 3, 10200)
+            const view = await h.context.view(h.sid, { presented: false }), ref = (id: string) => formatMessageRef((view.rows.find((r: any) => r.id === id) as any).ordinal)
+            const input = { topic: "format marker", content: { startId: ref("msg_u0"), endId: ref("msg_a1"), summary: "a".repeat(48) } }, raw = "staged"
+            await h.prepare("msg_stage"); const call = tool("call_stage", raw, "compress", input)
+            h.append({ id: "msg_stage", type: "assistant", agent: "build", model, content: [call] })
+            Object.assign(h.state().contextAwareness, { activated: true, managementPhaseActive: true, managementPhaseShown: true })
+            h.state().managementPhaseActiveLastStep = true; h.state().phaseReason = "optimization-checkpoint"
+            const staged = String(await createCompressTool(h.toolContext).execute(input as any, h.invocation("msg_stage", "call_stage")))
+            assert.equal(h.state().stagedOps.length, 1, staged); await h.complete("msg_stage", 10300, [call])
+            await h.prepare("msg_exec")
+            h.append({ id: "msg_exec", type: "assistant", agent: "build", model, content: [{ type: "tool", id: "call_exec", name: "execute-management", state: { status: "running", input: {}, metadata: {} }, time: { created: 900 } }] })
+            assert.match(String(await createExecuteTool(h.toolContext).execute({}, h.invocation("msg_exec", "call_exec"))), /^Executed: 1 op/)
+            h.state().contextAwareness.managementPhaseActive = false
+            await h.complete("msg_exec", 10350, [tool("call_exec", "Executed: 1 op", "execute-management", {})]); await warmTurns("msg_after", 3, 10400)
+            const revision = h.core.drive.snapshot().revision
+            const row = h.core.drive.snapshot().rows.find((r: any) => r.message.id === cut.id)!
+            assert.equal((row.message as any).status, "running")
+            Object.assign(row.message, decodeRow({ ...cut, model, status: "completed" }))
+            assert.equal(h.core.drive.snapshot().revision, revision, "calibration: completing the row moves no Core revision")
+            const after: { paths: Path[]; kinds: string[]; shown: boolean; records: [string, boolean][] }[] = []
+            for (let i = 0; i < 4; i++) {
+                const paths: Path[] = [], kinds: string[] = []
+                setRestoreSelectionObserverForTests({ path: (_i, _f, p) => paths.push(p), selected: (_i, _f, v) => kinds.push(v.counter.kind) })
+                const id = `msg_cut_after${i}`
+                let prepared!: Awaited<ReturnType<Fixture["prepare"]>>
+                try { prepared = await h.prepare(id) } finally { setRestoreSelectionObserverForTests(undefined) }
+                const records = (await h.context.view(h.sid, { presented: false })).records.filter((r: any) => r.meta?.kind === "applied-call")
+                    .map((r: any) => [r.meta.counter, !!r.retired] as [string, boolean])
+                after.push({ paths, kinds, shown: JSON.stringify(prepared.request.messages).includes("This call's summary became block"), records })
+                await h.complete(id, 10500 + i)
+            }
+            return { after, processed: h.entry().ownerState.compactionProcessedSeq }
+        } finally { setRestoreSelectionObserverForTests(undefined); await h.close(); setQuietExactProofForTests(true) }
     }
-    // In the window the prepared requests are the same bytes (the re-priced placeholders render the same), and at the end
-    // both arms hold the same live applied-call heads under the same counter: F1 changes when the counter-change restore
-    // runs, not what it leaves.
-    const late = (trace: Entry[]) => trace.filter((e) => e.k.startsWith("msg_b_late"))
-    for (const [index, entry] of late(on.trace).entries()) assert.equal(entry.request, late(off.trace)[index].request, `${entry.k}: same bytes in the window`)
-    const heads = (records: any[]) => records.filter((r) => !r.retired && !r.masked).map((r) => `${r.record?.field}:${r.meta?.counter}`).sort()
-    assert.deepEqual(heads(on.final), heads(off.final))
+    const on = await run(true), off = await run(false)
+    assert.equal(on.processed, null, "calibration: ICM never recorded the checkpoint in the window")
+    // f333895e (exact proof off): derive owes the reset and moves to the legacy fallback, which retires the Opus-priced
+    // placeholder records and sends the raw call again.
+    for (const step of off.after) {
+        assert.deepEqual(step.kinds, ["legacy-claude2", "legacy-claude2"]); assert.equal(step.shown, false)
+        assert.ok(step.records.every(([, retired]) => retired))
+    }
+    // With the exact proof: the live owner's Opus counter, the placeholder kept and shown, its records live, for as long
+    // as the proof stands (all four requests here).
+    for (const step of on.after) {
+        assert.deepEqual(step.paths, ["quiet"]); assert.deepEqual(step.kinds, ["claudeUtokV5Opus", "claudeUtokV5Opus"]); assert.equal(step.shown, true)
+        assert.ok(step.records.length > 0 && step.records.every(([counter, retired]) => counter === "claudeUtokV5Opus" && !retired))
+    }
 })

@@ -24,6 +24,8 @@ import { createOrdinaryCounterRegistry } from "../lib/accounting/registry"
 import { LEGACY_BODY_COUNTER } from "../lib/accounting/legacy-body-counter"
 import { observeReadingCurrency, readingCurrencyIdentity } from "../lib/state/reading-provenance"
 import { readAccountingReading } from "../lib/host/v2/accounting"
+import { activeOrdinaryCounter } from "../lib/state/ordinary-accounting"
+import { buildOrdinaryCounterEpoch } from "../lib/state/ordinary-counter-epoch"
 import { createCompressTool } from "../lib/tools/compress"
 import { createExecuteTool } from "../lib/tools/execute"
 import { formatMessageRef } from "../lib/ref-grammar"
@@ -307,4 +309,108 @@ test("CP-102 unit: readingCurrencyIdentity is the identity observeReadingCurrenc
         assert.equal(registry.resolvePreferred(exact).profileId, "claudeUtokV5Opus")
         assert.notEqual(registry.resolvePreferred({ ...exact, apiModelId: null }).profileId, "claudeUtokV5Opus")
     } finally { await h.close() }
+})
+
+// --- Review findings (GPT-6.2 Sol, relay 2026-12-03T19-45_review_cp-ctx-102-quiet-proof.md) ---
+
+/** Review F1: an older preparation's accounting resumes while a younger preparation's exact proof awaits its reading
+ * row, and installs another epoch. The proof must decide on what is current after its awaits, not on the counter it
+ * captured before them. `overlap: false` runs the same steps in order. */
+async function overlapRun(on: boolean, overlap: boolean) {
+    setQuietExactProofForTests(on)
+    const h = await fixtureFor("claude-alias")
+    const held = () => Promise.withResolvers<void>()
+    const a = { arrived: held(), release: held() }, b = { arrived: held(), release: held() }
+    let old: Promise<unknown> | undefined, younger: Promise<unknown> | undefined
+    const bodies = h.core.domain.bodies
+    try {
+        let w!: Awaited<ReturnType<Fixture["prepare"]>>
+        for (let i = 0; i < 4; i++) { w = await h.prepare(`msg_o_w${i}`); await h.complete(`msg_o_w${i}`, 10100 + i) }
+        const hook = h.runtime.owner.registration.hooks.preRender
+        const facts = async () => ({ ...w.f, revision: h.core.drive.snapshot().revision, reading: await h.reading() })
+        const bind = async (id: string) => assert.ok(await h.core.drive.prepared({ ...(w as any).preparedInput, assistantMessageID: id, revision: h.core.drive.snapshot().revision }))
+        const project = async (f: any, id: string, api = f.apiModelID) =>
+            assert.ok(await h.core.drive.project({ ...f, apiModelID: api, assistantMessageID: id, attempt: 0, request: w.request, sources: (w as any).sources }))
+        const kind = () => activeOrdinaryCounter(h.state()).profileId
+        const older = "msg_o_conflict", newer = "msg_o_observed"
+        // The older reading's request records conflicting API IDs, so its accounting falls back to the legacy counter.
+        await bind(older); await project(await facts(), older, "claude-opus-4-8"); await h.complete(older, 10200)
+        assert.equal(h.state().ordinaryRequestObservations.get(older), null, "calibration: a recorded conflict")
+        const fa = await facts()
+        let aReads = 0, bReads = 0
+        ;(h.core.domain as any).bodies = (async (...args: Parameters<typeof bodies>) => {
+            const row = args[1]?.length === 1 ? args[1][0] : undefined
+            if (row === older && ++aReads === 2 && overlap) { a.arrived.resolve(); await a.release.promise }
+            if (row === newer && ++bReads === 1 && overlap) { b.arrived.resolve(); await b.release.promise }
+            return bodies(...args)
+        }) as typeof bodies
+        old = Promise.resolve(hook(fa))
+        if (overlap) await Promise.race([a.arrived.promise, old.then(() => assert.fail("calibration: the older accounting did not pause"))])
+        else await old
+        assert.equal(kind(), overlap ? "claudeUtokV5Opus" : "legacy-claude2", "calibration: the older epoch is installed only after its release")
+        await project(fa, newer); await bind(newer); await h.complete(newer, 10300)
+        const fb = await facts()
+        assert.equal(fb.reading!.assistantMessageID, newer)
+        const out = { paths: [] as Path[], selected: [] as string[], inside: undefined as string | undefined }
+        setRestoreSelectionObserverForTests({ path: (_i, f, p) => { if (f === fb) out.paths.push(p) }, selected: (_i, f, v) => { if (f === fb) out.selected.push(v.counter.kind) } })
+        younger = Promise.resolve(hook(fb))
+        if (overlap) {
+            await Promise.race([b.arrived.promise, younger.then(() => assert.fail("calibration: the younger restore did not pause"))])
+            a.release.resolve(); await old
+            out.inside = kind()
+            assert.equal(out.inside, "legacy-claude2", "calibration: the older accounting installed the legacy epoch inside the younger proof's await")
+            b.release.resolve()
+        }
+        await younger
+        return out
+    } finally {
+        a.release.resolve(); b.release.resolve()
+        await Promise.allSettled([old, younger].filter(Boolean) as Promise<unknown>[])
+        ;(h.core.domain as any).bodies = bodies
+        setRestoreSelectionObserverForTests(undefined); await h.close(); setQuietExactProofForTests(true)
+    }
+}
+
+test("CP-102 review F1: an epoch installed during the proof's awaits is not returned under the proof it captured", async () => {
+    const on = await overlapRun(true, true), off = await overlapRun(false, true), ordered = await overlapRun(true, false)
+    assert.deepEqual(off.selected, ["claudeUtokV5Opus", "claudeUtokV5Opus"], "calibration: derive takes the Opus counter")
+    assert.deepEqual(on.selected, off.selected, "with the exact proof, both consumers take what derive takes")
+    assert.notDeepEqual(on.paths, ["quiet"], "the proof declined: the active counter moved during its awaits")
+    assert.deepEqual(ordered.selected, off.selected)
+})
+
+/** Review F2: an identity whose counter is preferred but whose epoch cannot be built (an API ID past the epoch's member
+ * limit) makes derive refuse its currency; the exact proof must not reuse in its place. */
+async function longIdRun(on: boolean, api: string) {
+    setQuietExactProofForTests(on)
+    const { registry } = await injectedModernRegistry()
+    const h = await createA3Fixture({ carrier: "allow", model: ROUTES["claude-alias"].model as any, apiModelID: "claude-opus-5", ordinaryCounters: registry,
+        change: (config) => { config.tools.settings.appliedCallPlaceholders = true } })
+    try {
+        let w!: Awaited<ReturnType<Fixture["prepare"]>>
+        for (let i = 0; i < 4; i++) { w = await h.prepare(`msg_l_w${i}`); await h.complete(`msg_l_w${i}`, 10100 + i) }
+        const f = async () => ({ ...w.f, apiModelID: api, revision: h.core.drive.snapshot().revision, reading: await h.reading() })
+        const hook = h.runtime.owner.registration.hooks.preRender
+        await hook(await f())
+        const row = "msg_l_remapped"
+        assert.ok(await h.core.drive.project({ ...(await f()), assistantMessageID: row as any, attempt: 0, request: w.request, sources: (w as any).sources }))
+        assert.ok(await h.core.drive.prepared({ ...(w as any).preparedInput, assistantMessageID: row, revision: h.core.drive.snapshot().revision }))
+        await h.complete(row, 10200)
+        const id = h.state().ordinaryRequestObservations.get(row)!
+        assert.equal(id.apiModelId, api); assert.equal(registry.resolvePreferred(id).profileId, "claudeUtokV5Opus")
+        const out = { epoch: buildOrdinaryCounterEpoch(id, registry.resolvePreferred(id)) !== null, paths: [] as Path[], selected: [] as string[], error: null as string | null }
+        setRestoreSelectionObserverForTests({ path: (_i, _f, p) => out.paths.push(p), selected: (_i, _f, v) => out.selected.push(v.counter.kind) })
+        try { await hook(await f()) } catch (error: any) { out.error = error?.detail ?? String(error) }
+        return out
+    } finally { setRestoreSelectionObserverForTests(undefined); await h.close(); setQuietExactProofForTests(true) }
+}
+
+test("CP-102 review F2: an identity derive's currency would refuse (its epoch cannot be built) is not reused", async () => {
+    const long = "claude-opus-5-" + "x".repeat(497), valid = "claude-opus-5-" + "x".repeat(494)
+    const on = await longIdRun(true, long), off = await longIdRun(false, long), control = await longIdRun(true, valid)
+    assert.equal(on.epoch, false, "calibration: the 511-byte API ID makes no epoch")
+    assert.equal(off.error, "ICM restore selection's reading currency is unestablished", "calibration: derive refuses it")
+    assert.deepEqual([on.error, on.selected], [off.error, off.selected], "with the exact proof, the same refusal and no selection")
+    assert.equal(control.epoch, true); assert.equal(control.error, null)
+    assert.deepEqual(control.paths, ["quiet"], "a 508-byte API ID that makes an epoch is still reused")
 })

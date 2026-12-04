@@ -5,6 +5,7 @@ import type { Logger } from "../../logger"
 import type { OrdinaryCounterRegistry } from "../../accounting/ordinary-body-counter"
 import { ordinaryBodyCounterDescriptorsEqual } from "../../accounting/ordinary-body-counter"
 import { activeOrdinaryCounter, prepareOrdinaryDependencies, unwrapCounter } from "../../state/ordinary-accounting"
+import { buildOrdinaryCounterEpoch } from "../../state/ordinary-counter-epoch"
 import { cloneStateForValuation } from "../../tools/projection-queue-valuation"
 import { computeReconciliation } from "../../messages/sync"
 import { applyContextUsageTransition } from "../../hooks"
@@ -457,14 +458,19 @@ export function createIcmV2RestoreSelection(options: Options) {
         const slot = options.getSlot(id)
         if (slot) { warm.delete(slot); forkSettled.delete(slot); held.delete(slot) }
     }
+    /** The records gate: `known` is still the slot's warm proof, and it covers these facts (tuple, accounting
+     * presentation, record revision). Synchronous, so `quiet` can re-check it after its awaits (CP-ctx-102). */
+    const qualifies = (facts: PreRenderFacts, slot: IcmV2OwnerSession, known: NonNullable<ReturnType<typeof warm.get>>) =>
+        warm.get(slot) === known && !!slot.policy && !slot.reconcilePending && known.tuple === tuple(facts) &&
+        sameAccountingPresentation(slot.accounting, facts.revision) &&
+        known.presentation === (slot.accounting.recordRevision ?? slot.accounting.presentationRevision)
     /** A selection when the warm slot proves it; RECORDS_CURRENT when only the reading's counter or
      * identity is unproved (the records gate passed); undefined when the records are not proved. */
     const quiet = async (facts: PreRenderFacts, slot: IcmV2OwnerSession | undefined):
         Promise<AppliedCallSelection | typeof RECORDS_CURRENT | undefined> => {
         if (!slot?.policy || slot.reconcilePending) return
         const known = warm.get(slot), state = slot.policy
-        if (!known || known.tuple !== tuple(facts) || !sameAccountingPresentation(slot.accounting, facts.revision) ||
-            known.presentation !== (slot.accounting.recordRevision ?? slot.accounting.presentationRevision)) return
+        if (!known || !qualifies(facts, slot, known) || !slot.accounting) return
         // CP-ctx-096: an application-advanced proof covers the records only. Derive's records-current arm loads the saved
         // state (pending normalization, owed reset), screens the serving population, corroborates the reading and runs
         // the currency transition as the full derive would; it skips only the record branch, and only while Core's
@@ -496,7 +502,20 @@ export function createIcmV2RestoreSelection(options: Options) {
         if (!selected) return RECORDS_CURRENT
         const exact = readingCurrencyIdentity(state, undefined, selected).identity
         await options.ordinaryCounters.prepareFor(exact)
-        return proves(exact) ? selection(state) : RECORDS_CURRENT
+        // The awaits above can interleave with another preparation's accounting or writer (review F1). Decide only on
+        // operands read now, with no await before the selection is taken: the same warm proof still qualifies these
+        // facts (else the records are not proved, and derive runs in full); the identity derive would compute is still
+        // the one prepared; its epoch can be built, as derive's currency requires (review F2); and it resolves to the
+        // counter `selection` returns.
+        if (!qualifies(facts, slot, known) || slot.policy !== state) return
+        if (state.ordinaryReadingIdentity === null) return RECORDS_CURRENT
+        const now = readingCurrencyIdentity(state, undefined, selected).identity
+        if (now.providerId !== exact.providerId || now.modelId !== exact.modelId || now.apiModelId !== exact.apiModelId)
+            return RECORDS_CURRENT
+        const resolved = options.ordinaryCounters.resolvePreferred(now)
+        if (buildOrdinaryCounterEpoch(now, resolved) === null) return RECORDS_CURRENT
+        if (!ordinaryBodyCounterDescriptorsEqual(unwrapCounter(activeOrdinaryCounter(state)), resolved)) return RECORDS_CURRENT
+        return selection(state)
     }
     return {
         prepare(facts: PreRenderFacts): Promise<void> {
