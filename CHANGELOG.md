@@ -8,6 +8,22 @@ development session.
 
 ---
 
+## [3.3.0-trial.2] - trial build, not released
+
+3.3.0-trial.1 with one change to how ICM prepares each request (CP-ctx-102). ICM's system prompt, tool
+descriptions, model tool schemas and notices and the configuration schema are unchanged from trial.1.
+
+### Request preparation with a model configured under an alias (CP-ctx-102)
+
+- Before each request ICM checks whether the counter it chose for the session's last measured response still
+  holds; when it can prove that it does, it reuses its earlier choice instead of rebuilding it from the session's
+  stored history. For a model configured under a name other than its API model ID (for example `opus-5-5` for
+  `claude-opus-5-5`), that proof could never pass, so ICM rebuilt the choice on every request, reading the whole
+  stored history twice. In long sessions this made each request wait: about 430 ms at 25,000 stored rows. ICM
+  now proves it with the exact model identity the rebuild itself would use, so these sessions reuse their choice
+  as other models already did. The choice is the same either way; only the time to reach it changes. After a
+  restart, the first requests still rebuild, as before.
+
 ## [3.3.0-trial.1] - trial build, not released
 
 3.2.0-trial.3 made ready for acf-opencode's merge of upstream OpenCode v2.4.3 (head `9ddacac735`,

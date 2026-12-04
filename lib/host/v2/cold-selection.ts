@@ -21,7 +21,7 @@ import { CorePreInstallRefusal } from "./records/errors"
 import { suppressedBlocks, type AppliedCallSelection, type SelectAppliedCalls } from "./applied-call-policy"
 import type { ContextDomain, PreRenderFacts, View } from "./owner-contract"
 import type { IcmV2OwnerSession } from "./owner"
-import { observeReadingCurrency } from "../../state/reading-provenance"
+import { observeReadingCurrency, readingCurrencyIdentity } from "../../state/reading-provenance"
 import { isAtOrBeforeAnchor } from "../../state/post-management-baseline"
 import { forkRegionCensus } from "./fork-regions"
 import { beginIcmApplication, type IcmV2Application } from "./state-commit"
@@ -96,6 +96,13 @@ let ownApplicationAdvanceOff = false
 export function setOwnApplicationAdvanceForTests(enabled: boolean): void {
     if (process.env.ICM_TEST_RAW_FREEZE !== "1") throw new Error("setOwnApplicationAdvanceForTests is test-only")
     ownApplicationAdvanceOff = !enabled
+}
+/** CP-ctx-102: test-only switch for `quiet`'s exact-identity proof, so a suite can show the path it changes (the
+ * calibration arm). Off, `quiet` proves with the API/null pair alone, as before this CP. */
+let quietExactProofOff = false
+export function setQuietExactProofForTests(enabled: boolean): void {
+    if (process.env.ICM_TEST_RAW_FREEZE !== "1") throw new Error("setQuietExactProofForTests is test-only")
+    quietExactProofOff = !enabled
 }
 /** Test-only observation of each restore selection's path and of each selection a consumer took (CP-ctx-096 r2). */
 export interface RestoreSelectionTestObserver {
@@ -248,12 +255,14 @@ function selection(state: NonNullable<IcmV2OwnerSession["policy"]>): AppliedCall
  * local state is a read-model for the SAME public M1b and v1 kernels the real owner uses. */
 async function derive(options: Options, facts: PreRenderFacts, warm: IcmV2OwnerSession | undefined,
     current: () => void, preparedView?: View, recordsCurrent = false, index = true,
-    trace?: { path?: "records-current" | "full" }): Promise<AppliedCallSelection> {
+    trace?: { path?: "records-current" | "full"; resetOwed?: boolean }): Promise<AppliedCallSelection> {
     const { context, config, logger } = options
     const latest = preparedView ?? await context.view(facts.sessionID, { presented: false, boundary: "latest", bodies: true })
     current()
     const loaded = await loadIcmV2State(context, facts.sessionID, latest)
     current()
+    // CP-ctx-102: whether this derive's state is the warm clone with no compaction reset, for the proof it leaves.
+    if (trace) trace.resetOwed = loaded.resetOwed
     if (loaded.normalizations.length) throw new IcmV2RestoreSelectionRefusal("ICM normalization must settle before restoring applied-call inputs")
     const state = warm?.policy ? cloneStateForValuation(warm.policy) : restorePolicyHistory(loaded.state, facts.sessionID)
     if (warm?.policy) {
@@ -426,11 +435,16 @@ async function derive(options: Options, facts: PreRenderFacts, warm: IcmV2OwnerS
 /** One selection per current facts OBJECT, plus scalar qualification on the real warm slot.
  * No raw graph/view/body, detached state, completed-job ledger or unbounded preparation list. */
 export function createIcmV2RestoreSelection(options: Options) {
-    interface Prepared { facts: PreRenderFacts; value?: AppliedCallSelection; job?: Promise<void>; operation?: IcmV2Application }
+    interface Prepared { facts: PreRenderFacts; value?: AppliedCallSelection; job?: Promise<void>; operation?: IcmV2Application
+        /** CP-ctx-102: this selection's derive owed no compaction reset (or, quiet, the proof it used had none). */
+        resetFree?: boolean }
     const pending = new Map<Session.ID, Prepared>()
     // `application`: CP-ctx-096 moved this proof across ICM's own application. Its records are proved, but its first use
     // re-establishes everything else through derive's records-current arm; `observedWarm` then sets a plain proof.
-    let warm = new WeakMap<IcmV2OwnerSession, { tuple: string; presentation?: number; application?: true }>()
+    // `resetFree` (CP-ctx-102): the derive this proof descends from owed no compaction reset, so derive's state is the
+    // warm policy's clone. It travels with the proof across ICM's own record advances; every lifecycle event, a
+    // compaction included, drops the proof, and an application's advance starts a proof without it.
+    let warm = new WeakMap<IcmV2OwnerSession, { tuple: string; presentation?: number; application?: true; resetFree?: true }>()
     // R8: a fork child's R-83 retirement is needed on its first load and after invalidation,
     // not on every step. Lifecycle invalidation (and an application) clears the latch.
     let forkSettled = new WeakSet<IcmV2OwnerSession>()
@@ -466,11 +480,23 @@ export function createIcmV2RestoreSelection(options: Options) {
         const identities = [identity, { ...identity, apiModelId: null }]
         for (const candidate of identities) await options.ordinaryCounters.prepareFor(candidate)
         const active = unwrapCounter(activeOrdinaryCounter(state))
+        const proves = (candidate: typeof identity) =>
+            ordinaryBodyCounterDescriptorsEqual(active, options.ordinaryCounters.resolvePreferred(candidate))
         // This is a discrimination proof, not last-request-counter reuse: every possible
         // same-model API/null reading resolution must choose the actual active arithmetic.
-        if (identities.some((candidate) => !ordinaryBodyCounterDescriptorsEqual(active,
-            options.ordinaryCounters.resolvePreferred(candidate)))) return RECORDS_CURRENT
-        return selection(state)
+        if (identities.every(proves)) return selection(state)
+        // CP-ctx-102: the pair above cannot pass for a model whose configured ID is an alias of its API ID
+        // (`opus-5-5` for `claude-opus-5-5`): with no API ID the registry has nothing to recognize and returns its
+        // declared legacy fallback. Prove instead with the one identity derive's currency would resolve for this
+        // reading. That holds only while derive's state is the warm policy's clone: in a running process (no
+        // CP-ctx-068 R1 inference, which reads history) and with no compaction reset owed at this proof's chain
+        // (a reset clears the forward observations the identity reads). Otherwise derive decides, as before.
+        if (quietExactProofOff || !known.resetFree || state.ordinaryReadingIdentity === null) return RECORDS_CURRENT
+        const selected = await readAccountingReading(options.context, facts.sessionID, reading)
+        if (!selected) return RECORDS_CURRENT
+        const exact = readingCurrencyIdentity(state, undefined, selected).identity
+        await options.ordinaryCounters.prepareFor(exact)
+        return proves(exact) ? selection(state) : RECORDS_CURRENT
     }
     return {
         prepare(facts: PreRenderFacts): Promise<void> {
@@ -517,13 +543,15 @@ export function createIcmV2RestoreSelection(options: Options) {
                 // counts selections completed and published under that mark (records-current, or full when the proof
                 // missed); it is not a count of selections a consumer took.
                 const marked = !!(slot && warm.get(slot)?.application)
+                const carried = !!(slot && warm.get(slot)?.resetFree)
                 const quick = await quiet(facts, slot)
                 if (quick !== undefined && quick !== RECORDS_CURRENT) testObserver?.path?.(facts.sessionID, facts, "quiet")
-                const trace: { path?: "records-current" | "full" } = {}
+                const trace: { path?: "records-current" | "full"; resetOwed?: boolean } = {}
                 const value = quick !== undefined && quick !== RECORDS_CURRENT ? quick
                     : await derive(options, facts, slot, current, prepared, quick === RECORDS_CURRENT && !needsRecordCheck, true, trace)
                 current()
                 next.value = value
+                next.resetFree = quick !== undefined && quick !== RECORDS_CURRENT ? carried : trace.resetOwed === false
                 if (marked) options.logger.forSession(facts.sessionID).debug("ICM restore selection completed under an application mark",
                     { path: quick !== undefined && quick !== RECORDS_CURRENT ? "quiet" : trace.path ?? "none", revision: facts.revision })
                 } finally { next.operation?.finish() }
@@ -542,7 +570,8 @@ export function createIcmV2RestoreSelection(options: Options) {
         observedWarm(facts: PreRenderFacts) {
             const slot = options.getSlot(facts.sessionID), prepared = pending.get(facts.sessionID)
             if (slot?.policy && prepared?.facts === facts && prepared.value)
-                warm.set(slot, { tuple: tuple(facts), presentation: slot.accounting?.recordRevision ?? slot.accounting?.presentationRevision })
+                warm.set(slot, { tuple: tuple(facts), presentation: slot.accounting?.recordRevision ?? slot.accounting?.presentationRevision,
+                    ...(prepared.resetFree ? { resetFree: true as const } : {}) })
         },
         /** Cost fix D5: ICM's own accepted write that changed no record the selection depends on
          * (applied-call `tool.input` and, since CP-ctx-090, `tool.output` replacements) keeps a warm slot current. `view` is the CAS base

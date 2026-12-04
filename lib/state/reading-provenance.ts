@@ -378,10 +378,19 @@ function readingsBetweenAgree(
     return true
 }
 
-/** Pure reading-specific resolution. Current request identity is used ONLY for the mismatch result. */
-export function observeReadingCurrency(
+/**
+ * CP-ctx-102: the identity `observeReadingCurrency` resolves a reading's counter from, and the facts
+ * it is built from, in one place. `observeReadingCurrency` takes all of its identity from here, so a
+ * caller that must predict that identity (the restore selection's quiet proof) cannot drift from it.
+ *
+ * `messages` is the CP-ctx-068 R1 domain (`readingsBetweenAgree`), read only when a resumed process
+ * could still infer restored continuity (`ordinaryReadingIdentity === null`). Without it the inferred
+ * arm is not taken; a caller may omit it only where `ordinaryReadingIdentity !== null`, where that arm's
+ * first condition already fails, so the result is the same as with any domain.
+ */
+export function readingCurrencyIdentity(
     state: SessionState,
-    messages: WithParts[],
+    messages: WithParts[] | undefined,
     selected: ProviderReadingSelection,
 ) {
     const saved = validateAcceptedReadingBinding(
@@ -430,6 +439,7 @@ export function observeReadingCurrency(
         saved !== null &&
         saved.conflicted !== true &&
         saved.identity.apiModelId !== null &&
+        messages !== undefined &&
         readingsBetweenAgree(messages, saved, selected) &&
         (forwardMatches ||
             (forward === undefined &&
@@ -451,6 +461,17 @@ export function observeReadingCurrency(
                 ? saved!.identity.apiModelId
                 : null,
     }
+    return { saved, sameReading, messageBelongs, conflicted, restoredContinuity, identity }
+}
+
+/** Pure reading-specific resolution. Current request identity is used ONLY for the mismatch result. */
+export function observeReadingCurrency(
+    state: SessionState,
+    messages: WithParts[],
+    selected: ProviderReadingSelection,
+) {
+    const { saved, sameReading, messageBelongs, conflicted, restoredContinuity, identity } =
+        readingCurrencyIdentity(state, messages, selected)
     const counters = state.ordinaryCounters ?? LEGACY_ONLY_REGISTRY
     let counter = counters.resolvePreferred(identity)
     const active = resolveEpochBodyCounter(state, state.ordinaryCounterEpoch)
