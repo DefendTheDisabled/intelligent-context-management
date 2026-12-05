@@ -32,6 +32,12 @@ configuration schema are unchanged from trial.3.
   stay in the session's history and are left out of ICM's management and accounting, also after an undo that
   removes the handover boundary. Message IDs are unchanged, and ICM's new block numbers continue after any
   earlier ones, including ICM's own from before the other plugin.
+- **A session handed back and returned.** When ICM hands a session to native compaction and later takes it back,
+  ICM continues that new enrollment from what it saved: its records and block numbering continue, while an open
+  management phase, its staged queue and promotions do not carry over, as when a phase closes. This now holds
+  however the return is first noticed, including when another ICM process handled it first.
+- **After a failed preparation.** ICM adds its fallback system text only while OpenCode shows ICM managing the
+  session; for a session handed over or taken over, it adds nothing.
 - **Block numbers.** ICM's new block numbers continue after the highest number on any record the session keeps,
   another plugin's included, so a number is not reused while its record survives.
 - **Documentation.** Switching to another context-management plugin requires removing ICM's entry: a disabled ICM
