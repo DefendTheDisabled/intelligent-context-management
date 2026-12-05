@@ -248,7 +248,7 @@ describe("CP-ctx-094 C-2 — the bare status an applying execute made stale is w
         } finally { for (const scene of [mixedCopy, bareCopy, noText]) await scene.h.close() }
     })
 
-    it("LIFETIME: a bare copy a management lifetime still names is kept; the phase closes on its first sight, as without the seam", async () => {
+    it("LIFETIME: a bare copy a management lifetime still names is kept; it records first sight, and the phase closes after the response to that request is terminal, as without the seam", async () => {
         // Review r12 B1. A bare copy waits under the row's key; ICM's draft is a management restatement, so its stored
         // callback binds the management lifetime to that key, and the copy's receipt is the lifetime's first-sight evidence.
         const restate = (h: Fixture) => {
