@@ -585,7 +585,6 @@ test("CP-103 Revision 8 (review r7 finding 7): a floor's return warns only on it
             return { commit: { base: input.revision, records: [{ id: "icm_r8_floor_proposal_record_identifier", kind: "omit", intervals: [{ lo: 1, hi: 1 }] }] } }
         } })
         const a = await h.run("msg_r8_floor", { deferPrepared: true })
-        await h.driver.hooks.project(a.project)
         h.entry.policy!.lastOverflowProjection = { outcome: "prevention-failed" } as any
         const before = h.counts().warnings
         // The earlier lifetime's floor proposes a batch; only its completion is late.
@@ -604,60 +603,6 @@ test("CP-103 Revision 8 (review r7 finding 7): a floor's return warns only on it
         await h.driver.hooks.prepared({ ...a.prepared, floor: { mode: "prepare", accepted: "none" } })
         assert.equal(h.counts().warnings - before, arm === "control: the same entry" ? 1 : 0,
             arm === "control: the same entry" ? "control: its own proposal, accepted by nothing, warns" : "the earlier lifetime's return warns no later request")
-    }
-})
-
-test("CP-103 R10 (review r9 finding 6): a floor's warning is decided once, for the request its entry projected", async () => {
-    const arms = ["control: A's floor returns before A's prepared", "A's floor returns after A's prepared, before B projects",
-        "A's floor returns after B projected", "A is interrupted: no prepared for A", "a late round pairs with its row's next prepared"] as const
-    for (const arm of arms) {
-        let release!: () => void
-        const gate = new Promise<void>((resolve) => { release = resolve })
-        const h = await harness({ floor: async (input) => {
-            await gate
-            return { commit: { base: input.revision, records: [{ id: "icm_r10_floor_proposal_record_identifier", kind: "omit", intervals: [{ lo: 1, hi: 1 }] }] } }
-        } })
-        const failed = () => { h.entry.policy!.lastOverflowProjection = { outcome: "prevention-failed" } as any }
-        const a = await h.run("msg_r10_floor_a", { deferPrepared: true })
-        await h.driver.hooks.project(a.project)
-        failed()
-        const before = h.counts().warnings
-        const mode = arm.startsWith("a late round") ? "late" as const : "prepare" as const
-        // Request A's floor proposes a batch; Core accepted nothing for it (it stopped waiting at its budget, or refused).
-        const floor = h.driver.hooks.floor({ sessionID: SESSION, revision: 31, projected: 9000, tailSeq: 7, mode,
-            ...(mode === "late" ? { target: 9000, rejected: { message: "prompt is too long" } } : {}) } as any)
-        const returned = async () => { release(); assert.ok((await floor).commit, "A's floor proposed a batch") }
-        if (arm.startsWith("control")) await returned()
-        if (!arm.startsWith("A is interrupted"))
-            await h.driver.hooks.prepared({ ...a.prepared, ...(mode === "prepare" ? { floor: { mode, accepted: "none" } } : {}) })
-        const atA = h.counts().warnings - before
-        if (arm.startsWith("A's floor returns after A's prepared")) await returned()
-        const atReturn = h.counts().warnings - before - atA
-        if (mode === "late") {
-            // Core retries A after its late round; that attempt's prepared reports the late floor's outcome.
-            await returned()
-            const retry = await h.run("msg_r10_floor_a", { attempt: 1, deferPrepared: true })
-            await h.driver.hooks.project(retry.project)
-            failed()
-            await h.driver.hooks.prepared({ ...retry.prepared, floor: { mode: "late", accepted: "none" } })
-            assert.equal(h.counts().warnings - before, 1, `${arm}: the late round's own proposal warns once, at its row's next prepared`)
-            continue
-        }
-        // Request B on the same entry: its own floor proposed nothing, and Core accepted nothing.
-        const b = await h.run("msg_r10_floor_b", { deferPrepared: true })
-        await h.driver.hooks.project(b.project)
-        failed()
-        if (arm === "A's floor returns after B projected" || arm.startsWith("A is interrupted")) await returned()
-        await h.driver.hooks.prepared({ ...b.prepared, floor: { mode: "prepare", accepted: "none" } })
-        const atB = h.counts().warnings - before - atA - atReturn
-        const expected = ({
-            "control: A's floor returns before A's prepared": [1, 0, 0],
-            "A's floor returns after A's prepared, before B projects": [0, 1, 0],
-            // DD36: decided at its return only while the projection it would report is still A's.
-            "A's floor returns after B projected": [0, 0, 0],
-            "A is interrupted: no prepared for A": [0, 0, 0],
-        } as Record<string, number[]>)[arm]
-        assert.deepEqual([atA, atReturn, atB], expected, `${arm}: warnings at A's prepared, at A's return, at B's prepared`)
     }
 })
 

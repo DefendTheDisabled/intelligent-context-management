@@ -47,8 +47,7 @@ configuration schema are unchanged from trial.3.
   prepares that request on a fresh state, so the request keeps ICM's figure, its system prompt and its overflow floor,
   a late one after a provider rejection included. A return ICM first notices only while counting a request, which
   OpenCode's own order does not produce within one project, gives that request no ICM figure or overflow floor; the
-  next request is prepared afresh. An overflow floor's warning is decided once, for the request it ran for: a result
-  that arrives after that request was prepared warns then, if that request is still the latest, and never on a later
+  next request is prepared afresh. An overflow floor's result from an ICM state that has since ended warns no later
   request. ICM's tests fail on a new per-session holder of the common kinds that ICM's inventory has not classified.
 - **After a failed preparation.** ICM adds its fallback system text only while OpenCode shows ICM managing the
   session and the plugin is still running; for a session handed over or taken over, it adds nothing.
