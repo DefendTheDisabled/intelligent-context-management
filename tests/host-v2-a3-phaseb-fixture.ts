@@ -290,6 +290,13 @@ export async function createA3Fixture(options: {
         /** Run only the context hook, with no preRender of this request's own (Core can skip the owner's
          *  preparation), and return its event; nothing is projected or prepared. */
         skipPreRender?: boolean
+        /** CP-ctx-103 R10: runs after Core's preRender returned (or its budget ended) and before Core renders. */
+        afterPreRender?: () => void | Promise<void>
+        /** CP-ctx-103 R10, Core's order: project and prepared carry the revision Core rendered at, not a later head
+         *  (native `acf/context/prepare.ts:121-133`), so an owner write that lands after the render does not move them.
+         *  The C0 fake's `drive.project` substitutes its current head (`fake.ts:565`), so this calls the owner's project
+         *  hook as native Core's `observe` does, with the rendered revision, under Core's project budget. */
+        renderedRevision?: boolean
     } = {}) => {
         if (extra.promote ?? previous !== id) promote()
         previous = id
@@ -300,6 +307,8 @@ export async function createA3Fixture(options: {
             assert.deepEqual(failuresSince(failuresBefore, "preRender"), [], `real C0 preRender failed: ${JSON.stringify(logs.slice(-3))}`)
             assert.equal(core.drive.status().status, "active", `real C0 preRender failed: ${JSON.stringify(logs.slice(-3))}`)
         }
+        await extra.afterPreRender?.()
+        const renderedAt = core.drive.snapshot().revision
         const presented = core.drive.present({}, model)
         const converted = host.convert(presented.rows.map((row) => row.message), core.drive.snapshot().rows.map((row) => row.message),
             presented.labels, model)
@@ -326,11 +335,16 @@ export async function createA3Fixture(options: {
         const sources = new Map(request.messages.flatMap((message) => {
             const source = final.sources.get(message); return source ? [[message, source] as const] : []
         }))
-        const input = { ...f, revision: core.drive.snapshot().revision, assistantMessageID: id as any, attempt, request, sources }
-        const projection = await core.drive.project(input)
+        const input = { ...f, revision: extra.renderedRevision ? renderedAt : core.drive.snapshot().revision, assistantMessageID: id as any, attempt, request, sources }
+        const projectBudget = options.budgets?.project ?? 2000
+        const projection = extra.renderedRevision
+            ? await Promise.race([Promise.resolve(runtime.owner.registration.hooks.project(input as any)).then((value) => value,
+                (error) => { hookFailures.push({ hook: "project", error: String(error) }); return undefined }),
+                new Promise<undefined>((done) => setTimeout(done, projectBudget, undefined))])
+            : await core.drive.project(input)
         assert.ok(projection, `actual project failed: ${JSON.stringify(logs.slice(-3))}`)
         const preparedInput = { sessionID: sid, assistantMessageID: (extra.preparedIdentity?.row ?? id) as any,
-            attempt: extra.preparedIdentity?.attempt ?? attempt, revision: core.drive.snapshot().revision,
+            attempt: extra.preparedIdentity?.attempt ?? attempt, revision: extra.renderedRevision ? renderedAt : core.drive.snapshot().revision,
             boundary: model, request }
         const prepared = extra.finish === false ? undefined : await core.drive.prepared(preparedInput)
         if (extra.finish !== false) assert.ok(prepared)

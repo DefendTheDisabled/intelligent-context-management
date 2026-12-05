@@ -531,22 +531,6 @@
   },
   {
    "file": "owner.ts",
-   "name": "restorations",
-   "kind": "WeakMap",
-   "scope": "createIcmV2Owner",
-   "disposition": "object-keyed",
-   "reason": "R9 (r8 findings B1, B2): a WeakMap by one request's PreRenderFacts; the restoration it holds is that request's only, and it publishes only while those facts are the session's current ones"
-  },
-  {
-   "file": "owner.ts",
-   "name": "reprojections",
-   "kind": "WeakMap",
-   "scope": "createIcmV2Owner",
-   "disposition": "object-keyed",
-   "reason": "R9 (r8 finding B2): a WeakMap by one request's PreRenderFacts; only that request's late floor, while those facts are current, awaits the second projection it holds"
-  },
-  {
-   "file": "owner.ts",
    "name": "registered",
    "kind": "let",
    "scope": "createIcmV2Owner",
@@ -703,15 +687,23 @@
    "kind": "Map",
    "scope": "createIcmV2RequestDriver",
    "disposition": "entry-matched",
-   "reason": "R8 (r7 finding 7): each floor return names the entry its floor ran for; appended only while that entry is still the session's, consumed only by that entry's prepared"
+   "reason": "R8/R10 (r7 finding 7, r9 finding 6): each floor return names the entry its floor ran for and the row that entry last projected; appended only while that entry is still the session's and that row's prepared has not already reported the floor, consumed only by that entry's prepared for that row"
   },
   {
    "file": "request-driver.ts",
-   "name": "preparedRounds",
+   "name": "projectedRows",
    "kind": "WeakMap",
    "scope": "createIcmV2RequestDriver",
    "disposition": "entry-keyed",
-   "reason": "R9 (r8 finding S1): a WeakMap by entry; a set-aside entry's round is unreachable from its successor, and a floor's return is kept only while its entry's round is the one it began in"
+   "reason": "R10 (r9 finding 6): a WeakMap by entry, the row its last projection named; a set-aside entry's row is unreachable from its successor"
+  },
+  {
+   "file": "request-driver.ts",
+   "name": "preparedRows",
+   "kind": "WeakMap",
+   "scope": "createIcmV2RequestDriver",
+   "disposition": "entry-keyed",
+   "reason": "R10 (r9 finding 6): a WeakMap by entry, the row and floor outcome its last prepared reported; decides a late floor return once, for that row only"
   },
   {
    "file": "request-driver.ts",

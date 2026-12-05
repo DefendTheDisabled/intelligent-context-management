@@ -24,7 +24,6 @@ import type { ShellResultSpan } from "./shell-rows"
 import { createIcmV2Lifecycle, type IcmV2LifecycleReader, type LifecycleLog } from "./lifecycle"
 import { accountingRefreshNeeded, ensureAccountingFacts } from "./accounting-facts"
 import { awaitIcmApplication, icmApplication, icmApplicationRunning, IcmV2ReadinessDeclined, ICM_HOOK_WAIT_SHARE, markIcmHookStart } from "./state-commit"
-import { sessionLifetimes } from "./lifetimes"
 
 /** CP-ctx-103 review F1: a preRender's receipt pairs its context event without a Core read only this long after
  * the preRender began; an older receipt is re-admitted against Core's current owner and tenure first. An ordinary
@@ -152,190 +151,139 @@ export function createIcmV2Owner(
     // fresh session gated on every load, so absent facts (a Core before Q-AS) count as a primary.
     const owns = (_sessionID: Session.ID, agent: Agent.ID, _model: Model.Ref, facts: OwnsFacts): boolean =>
         icmOwnsSession(disabled, agent, facts?.parentID)
-    // One request's preparation, as preRender runs it. CP-ctx-103 R9: a restoration for the same request (below) runs it too.
-    const preparation = (facts: PreRenderFacts) => {
-        const existing = sessions.get(facts.sessionID)
-        let cold = !existing || !initializedPolicies.has(existing) || coldPreparations.has(facts.sessionID)
-        const refresh = !!existing?.accounting && accountingRefreshNeeded(existing.accounting, facts)
-        const prepare = async () => {
-            if (existing?.accounting && refresh) {
-                const enrolledSeq = existing.accounting.enrolledSeq
-                // CP-ctx-103 R6: a view that ended this lifetime comes back unpublished ("report"); the entry was set
-                // aside where the view arrived, and this preparation restores afresh. An enrollment change without
-                // that (a context not observed) sets aside this entry only while it is still the current one: never a
-                // successor installed during the await (review r5 finding 2).
-                const view = await ensureAccountingFacts(context, existing, facts, options.log,
-                    () => !closing && currentFacts.get(facts.sessionID) === facts && sessions.get(facts.sessionID) === existing,
-                    "report")
-                if (view && sessions.get(facts.sessionID) !== existing) cold = true
-                else if (view && view.enrolledSeq !== enrolledSeq) {
-                    setAside(facts.sessionID)
-                    cold = true
-                }
-            }
-            // CP-ctx-103 A2 (review r6 finding 1): the request facts are published only by the session's current
-            // preparation. One the refresh above outlived stops here: its facts would replace a newer request's.
-            if (closing || currentFacts.get(facts.sessionID) !== facts) return
-            options.observeFacts?.(facts)
-            // A returned lifecycle callback may still owe publication/queue cleanup.
-            // Retry in its existing lane before any reader or warm writer can use it,
-            // EXCEPT while an application or normalization is unsettled: the reaction
-            // declines (IcmV2ReadinessDeclined) until the settle step below resumes or
-            // observes it, so failing here refused every later preparation and never
-            // settled (N-1; G-2 for a normalized floor batch). Then retry: a typed decline there still
-            // leaves reconcilePending for the next preparation (D4); any other error propagates.
-            const retryReaction = async (beforeSettle: boolean) => {
-                const entry = sessions.get(facts.sessionID)
-                if (!entry?.reconcilePending || icmApplication(entry)) return true
-                try {
-                    await controller.retry(facts.sessionID)
-                } catch (error) {
-                    if (!beforeSettle || !(error instanceof IcmV2ReadinessDeclined)) throw error
-                }
-                ready()
-                return currentFacts.get(facts.sessionID) === facts
-            }
-            if (!await retryReaction(true)) return
-            await options.beforeRestoreAppliedCalls?.(facts)
-            if (!await retryReaction(false)) return
-            // Cost fix D2: a truly cold preparation (no entry yet, so the restorations follow) takes a process-wide
-            // first-come slot, held to the end of this preparation (cold-admission.ts). Waiting here breaks no
-            // budget: Core stops waiting for preRender after its budget without marking the owner failing, the
-            // context hook already waits for this preparation, and project/floor/prepared follow that hook.
-            const release = cold && !sessions.get(facts.sessionID) && options.admitCold ? await options.admitCold(facts.sessionID) : undefined
-            try {
-            if (release) { ready(); if (currentFacts.get(facts.sessionID) !== facts) return }
-            if (options.restoreAppliedCalls) {
-                await options.restoreAppliedCalls(facts, cold)
-            }
-            let entry = sessions.get(facts.sessionID)
-            let view: View | undefined
-            if (!entry) {
-                // Share only the cold-publication lane. Warm ordinary requests do
-                // not wait on a lifecycle reader after Core's callback timeout.
-                const loaded = await controller.runSession(facts.sessionID, async () => {
-                    ready()
-                    const existing = sessions.get(facts.sessionID)
-                    if (existing) return { entry: existing, view: undefined }
-                    const view = await context.view(facts.sessionID, {
-                        presented: false,
-                        boundary: "latest",
-                    })
-                    return {
-                        entry: (await controller.restore(facts.sessionID, view)) ?? undefined,
-                        view,
-                    }
-                })
-                ready()
-                entry = loaded.entry
-                view = loaded.view
-                if (entry && view && entry.latestViewRevision !== view.revision)
-                    view = undefined
-            }
-            if (!entry?.policy) return
-            if (entry.policy && !initializedPolicies.has(entry)) {
-                const isSubAgent = await isSubagent(facts.sessionID)
-                if (currentFacts.get(facts.sessionID) !== facts) return
-                applyEnrollmentContextAwarenessPolicy(
-                    entry.policy,
-                    options.config.contextAwareness,
-                    {
-                        sessionID: facts.sessionID,
-                        isSubAgent,
-                        agentName: facts.agent,
-                        modelId: facts.model.id,
-                        variant: undefined,
-                        providerId: facts.model.providerID,
-                        apiModelId: facts.apiModelID,
-                    },
-                )
-                initializedPolicies.add(entry)
-            }
-            if (currentFacts.get(facts.sessionID) !== facts) return
-            await options.hooks.preRender(facts)
-            if (closing) return
-            if (currentFacts.get(facts.sessionID) !== facts || sessions.get(facts.sessionID) !== entry || !entry.policy) return
-            if (!checkedTemplates.has(entry)) {
-                if (view && view.revision !== entry.latestViewRevision) view = undefined
-                // A lifecycle-first cold entry already owns this template census.
-                // Reuse only its exact current head; the label CAS needs those two
-                // metadata fields, not another history or a fabricated full View.
-                const accounting = entry.accounting
-                const observed = accounting?.template && accounting.expectedRevision === facts.revision &&
-                    entry.latestViewRevision === facts.revision ? {
-                        revision: accounting.expectedRevision, template: accounting.template.template,
-                    } : undefined
-                const labelView = view ?? observed ?? await context.view(facts.sessionID, {
-                    presented: false,
-                    boundary: "latest",
-                })
-                // CP-ctx-103 R6 (audit E1): the label write is this entry's only while it is still the current one,
-                // rechecked after the view read above in the same synchronous step as the commit.
-                const result = await commitLabelTemplate(context, facts.sessionID, labelView, labels, entry,
-                    () => !closing && sessions.get(facts.sessionID) === entry && !!entry.policy)
-                if (result && !result.ok)
-                    options.log("ICM label commit rejected; will check again", {
-                        rejections: result.rejected,
-                    })
-                else checkedTemplates.add(entry)
-            }
-            } finally { release?.() }
-        }
-        return { existing, cold, refresh, prepare }
-    }
-    // A preparation skipped behind ICM's own application, run once for its own request when that application has stopped.
-    const runSkipped = (sessionID: Session.ID): Promise<void> | undefined => {
-        const skipped = skippedPreparations.get(sessionID)
-        if (!skipped) return undefined
-        skippedPreparations.delete(sessionID)
-        if (!runtimeReady || closing || currentFacts.get(sessionID) !== skipped.facts) return undefined
-        return timed("preRender", async () => {
-            try { await skipped.run() }
-            catch (error) {
-                declined("preRender", sessionID, error)
-                if (currentFacts.get(sessionID) === skipped.facts) skippedPreparations.set(sessionID, skipped)
-            }
-        })
-    }
-    // CP-ctx-103 R9 (review r8 findings B1, B2): Core settles ownership before preRender, but ICM can first observe a
-    // return (handed to native compaction and enrolled again) only later in the request: its preparation was parked behind
-    // ICM's own running application, or another reader ended the entry first. The request then reaches project with no
-    // current entry. Restore one for that same request, once, from its own facts, and project the request again on it, so
-    // the request is counted on the current enrollment and its late floor has a projection to plan on. Never for a
-    // session the newest view shows another owner holds, and never while ICM's own application is still running.
-    const restorations = new WeakMap<PreRenderFacts, Promise<boolean>>()
-    // The request's second projection, which its late floor awaits: Core may have stopped waiting for project first.
-    const reprojections = new WeakMap<PreRenderFacts, Promise<unknown>>()
-    const restoreForRequest = async (hook: "project", sessionID: Session.ID, started: number): Promise<boolean> => {
-        if (closing || !runtimeReady) return false
-        if (sessions.get(sessionID)?.policy) return true
-        const facts = currentFacts.get(sessionID)
-        if (!facts || sessionLifetimes(context).foreign(sessionID)) return false
-        let pending = restorations.get(facts)
-        if (!pending) {
-            if (icmApplicationRunning(context, sessionID, sessions.get(sessionID)) && !await settled(hook, sessionID, started)) return false
-            pending = restorations.get(facts)
-        }
-        if (!pending) {
-            if (closing || currentFacts.get(sessionID) !== facts || sessionLifetimes(context).foreign(sessionID)) return false
-            const { prepare } = preparation(facts)
-            options.log("ICM restores this request's session: its hold ended and resumed during the request", { sessionID, hook })
-            pending = timed("preRender", async () => {
-                try { await prepare() }
-                catch (error) { declined("preRender", sessionID, error) }
-                return !closing && currentFacts.get(sessionID) === facts && !!sessions.get(sessionID)?.policy
-            })
-            restorations.set(facts, pending)
-            const done = pending.then(() => {}, () => {})
-            coldPreparations.set(sessionID, done)
-            void done.then(() => { if (coldPreparations.get(sessionID) === done) coldPreparations.delete(sessionID) })
-        }
-        return pending.catch(() => false)
-    }
     const hooks: OwnerHooks = {
         preRender: (facts) => {
             const started = performance.now()
-            const { existing, cold, refresh, prepare } = preparation(facts)
+            const existing = sessions.get(facts.sessionID)
+            let cold = !existing || !initializedPolicies.has(existing) || coldPreparations.has(facts.sessionID)
+            const refresh = !!existing?.accounting && accountingRefreshNeeded(existing.accounting, facts)
+            const prepare = async () => {
+                // CP-ctx-103 R10 (C50): an entry already ended before this preparation ran (by the park branch's admission
+                // read below, or any other reader) is not refreshed: the preparation restores afresh.
+                if (existing?.accounting && refresh && sessions.get(facts.sessionID) !== existing) cold = true
+                else if (existing?.accounting && refresh) {
+                    const enrolledSeq = existing.accounting.enrolledSeq
+                    // CP-ctx-103 R6: a view that ended this lifetime comes back unpublished ("report"); the entry was set
+                    // aside where the view arrived, and this preparation restores afresh. An enrollment change without
+                    // that (a context not observed) sets aside this entry only while it is still the current one: never a
+                    // successor installed during the await (review r5 finding 2).
+                    const view = await ensureAccountingFacts(context, existing, facts, options.log,
+                        () => !closing && currentFacts.get(facts.sessionID) === facts && sessions.get(facts.sessionID) === existing,
+                        "report")
+                    if (view && sessions.get(facts.sessionID) !== existing) cold = true
+                    else if (view && view.enrolledSeq !== enrolledSeq) {
+                        setAside(facts.sessionID)
+                        cold = true
+                    }
+                }
+                // CP-ctx-103 A2 (review r6 finding 1): the request facts are published only by the session's current
+                // preparation. One the refresh above outlived stops here: its facts would replace a newer request's.
+                if (closing || currentFacts.get(facts.sessionID) !== facts) return
+                options.observeFacts?.(facts)
+                // A returned lifecycle callback may still owe publication/queue cleanup.
+                // Retry in its existing lane before any reader or warm writer can use it,
+                // EXCEPT while an application or normalization is unsettled: the reaction
+                // declines (IcmV2ReadinessDeclined) until the settle step below resumes or
+                // observes it, so failing here refused every later preparation and never
+                // settled (N-1; G-2 for a normalized floor batch). Then retry: a typed decline there still
+                // leaves reconcilePending for the next preparation (D4); any other error propagates.
+                const retryReaction = async (beforeSettle: boolean) => {
+                    const entry = sessions.get(facts.sessionID)
+                    if (!entry?.reconcilePending || icmApplication(entry)) return true
+                    try {
+                        await controller.retry(facts.sessionID)
+                    } catch (error) {
+                        if (!beforeSettle || !(error instanceof IcmV2ReadinessDeclined)) throw error
+                    }
+                    ready()
+                    return currentFacts.get(facts.sessionID) === facts
+                }
+                if (!await retryReaction(true)) return
+                await options.beforeRestoreAppliedCalls?.(facts)
+                if (!await retryReaction(false)) return
+                // Cost fix D2: a truly cold preparation (no entry yet, so the restorations follow) takes a process-wide
+                // first-come slot, held to the end of this preparation (cold-admission.ts). Waiting here breaks no
+                // budget: Core stops waiting for preRender after its budget without marking the owner failing, the
+                // context hook already waits for this preparation, and project/floor/prepared follow that hook.
+                const release = cold && !sessions.get(facts.sessionID) && options.admitCold ? await options.admitCold(facts.sessionID) : undefined
+                try {
+                if (release) { ready(); if (currentFacts.get(facts.sessionID) !== facts) return }
+                if (options.restoreAppliedCalls) {
+                    await options.restoreAppliedCalls(facts, cold)
+                }
+                let entry = sessions.get(facts.sessionID)
+                let view: View | undefined
+                if (!entry) {
+                    // Share only the cold-publication lane. Warm ordinary requests do
+                    // not wait on a lifecycle reader after Core's callback timeout.
+                    const loaded = await controller.runSession(facts.sessionID, async () => {
+                        ready()
+                        const existing = sessions.get(facts.sessionID)
+                        if (existing) return { entry: existing, view: undefined }
+                        const view = await context.view(facts.sessionID, {
+                            presented: false,
+                            boundary: "latest",
+                        })
+                        return {
+                            entry: (await controller.restore(facts.sessionID, view)) ?? undefined,
+                            view,
+                        }
+                    })
+                    ready()
+                    entry = loaded.entry
+                    view = loaded.view
+                    if (entry && view && entry.latestViewRevision !== view.revision)
+                        view = undefined
+                }
+                if (!entry?.policy) return
+                if (entry.policy && !initializedPolicies.has(entry)) {
+                    const isSubAgent = await isSubagent(facts.sessionID)
+                    if (currentFacts.get(facts.sessionID) !== facts) return
+                    applyEnrollmentContextAwarenessPolicy(
+                        entry.policy,
+                        options.config.contextAwareness,
+                        {
+                            sessionID: facts.sessionID,
+                            isSubAgent,
+                            agentName: facts.agent,
+                            modelId: facts.model.id,
+                            variant: undefined,
+                            providerId: facts.model.providerID,
+                            apiModelId: facts.apiModelID,
+                        },
+                    )
+                    initializedPolicies.add(entry)
+                }
+                if (currentFacts.get(facts.sessionID) !== facts) return
+                await options.hooks.preRender(facts)
+                if (closing) return
+                if (currentFacts.get(facts.sessionID) !== facts || sessions.get(facts.sessionID) !== entry || !entry.policy) return
+                if (!checkedTemplates.has(entry)) {
+                    if (view && view.revision !== entry.latestViewRevision) view = undefined
+                    // A lifecycle-first cold entry already owns this template census.
+                    // Reuse only its exact current head; the label CAS needs those two
+                    // metadata fields, not another history or a fabricated full View.
+                    const accounting = entry.accounting
+                    const observed = accounting?.template && accounting.expectedRevision === facts.revision &&
+                        entry.latestViewRevision === facts.revision ? {
+                            revision: accounting.expectedRevision, template: accounting.template.template,
+                        } : undefined
+                    const labelView = view ?? observed ?? await context.view(facts.sessionID, {
+                        presented: false,
+                        boundary: "latest",
+                    })
+                    // CP-ctx-103 R6 (audit E1): the label write is this entry's only while it is still the current one,
+                    // rechecked after the view read above in the same synchronous step as the commit.
+                    const result = await commitLabelTemplate(context, facts.sessionID, labelView, labels, entry,
+                        () => !closing && sessions.get(facts.sessionID) === entry && !!entry.policy)
+                    if (result && !result.ok)
+                        options.log("ICM label commit rejected; will check again", {
+                            rejections: result.rejected,
+                        })
+                    else checkedTemplates.add(entry)
+                }
+                } finally { release?.() }
+            }
             const call = timed("preRender", async () => {
                 ready()
                 currentFacts.set(facts.sessionID, facts)
@@ -349,10 +297,22 @@ export function createIcmV2Owner(
                 skippedPreparations.delete(facts.sessionID)
                 if (icmApplicationRunning(context, facts.sessionID, sessions.get(facts.sessionID)) && !await settled("preRender", facts.sessionID, started)) {
                     if (currentFacts.get(facts.sessionID) !== facts) return
-                    options.observeFacts?.(facts)
-                    skippedPreparations.set(facts.sessionID, { facts, run: prepare })
-                    options.log("ICM preparation skipped behind its own running application", { sessionID: facts.sessionID })
-                    return
+                    // CP-ctx-103 R10 (C50, review r8 B1): Core settled this load's owner before preRender
+                    // (`acf/context/prepare.ts:106-118`), but a parked preparation skips the refresh that would admit a
+                    // return. Read Core's view once, on this rare path only: the observer ends an entry whose enrollment
+                    // Core replaced, which also finishes that entry's application (`lifecycle.ts drop`). The preparation
+                    // then runs now, as an ordinary cold one, instead of parking.
+                    if (sessions.get(facts.sessionID)) {
+                        await context.view(facts.sessionID, { presented: false, boundary: "latest" }).catch(() => undefined)
+                        ready()
+                        if (currentFacts.get(facts.sessionID) !== facts) return
+                    }
+                    if (icmApplicationRunning(context, facts.sessionID, sessions.get(facts.sessionID))) {
+                        options.observeFacts?.(facts)
+                        skippedPreparations.set(facts.sessionID, { facts, run: prepare })
+                        options.log("ICM preparation skipped behind its own running application", { sessionID: facts.sessionID })
+                        return
+                    }
                 }
                 ready()
                 if (currentFacts.get(facts.sessionID) !== facts) return
@@ -387,36 +347,13 @@ export function createIcmV2Owner(
             return timed("project", async () => {
                 ready()
                 if (icmApplicationRunning(context, input.sessionID, sessions.get(input.sessionID))) await settled("project", input.sessionID, started)
-                // CP-ctx-103 R9 (review r8 finding B1): a preparation this request parked behind ICM's own application runs
-                // here once that application has stopped, so the projection reads the entry that preparation would leave.
-                const skipped = icmApplicationRunning(context, input.sessionID, sessions.get(input.sessionID)) ? undefined : runSkipped(input.sessionID)
-                if (skipped) await skipped.catch((error) => options.log("ICM parked preparation failed before projection", { sessionID: input.sessionID, error: String(error) }))
                 try { return await options.hooks.project(input) }
-                catch (error) {
-                    // R9 (B1, B2): the request found ICM's hold ended and resumed: project once more on the entry restored for it.
-                    if (!sessions.get(input.sessionID)?.policy) {
-                        const facts = currentFacts.get(input.sessionID)
-                        const retry = (async () => await restoreForRequest("project", input.sessionID, started)
-                            ? { projected: await options.hooks.project(input) } : undefined)()
-                        if (facts) reprojections.set(facts, retry.catch(() => undefined))
-                        const outcome = await retry.catch((again) => {
-                            declined("project", input.sessionID, again)
-                            return { projected: { figure: 0, overTrigger: false } }
-                        })
-                        if (outcome) return outcome.projected
-                    }
-                    declined("project", input.sessionID, error); return { figure: 0, overTrigger: false }
-                }
+                catch (error) { declined("project", input.sessionID, error); return { figure: 0, overTrigger: false } }
             })
         },
         floor: (input) =>
             timed("floor", async () => {
                 ready()
-                // CP-ctx-103 R9 (review r8 finding B2): a late round for a request that found ICM's hold ended and resumed
-                // waits for that request's restoration and second projection, which Core may have stopped waiting for, so
-                // the floor plans on the restored entry and can still withhold.
-                const facts = currentFacts.get(input.sessionID), reprojected = facts && reprojections.get(facts)
-                if (input.mode === "late" && reprojected) await reprojected
                 try { return await options.hooks.floor(input) }
                 catch (error) { declined("floor", input.sessionID, error); return {} }
             }),
@@ -466,7 +403,17 @@ export function createIcmV2Owner(
         /** The work a preRender skipped behind a running own application, for this same request only: the
          * caller runs it once that application has stopped. Undefined, synchronously, when none is owed. */
         prepareSkipped(sessionID: Session.ID): Promise<void> | undefined {
-            return runSkipped(sessionID)
+            const skipped = skippedPreparations.get(sessionID)
+            if (!skipped) return undefined
+            skippedPreparations.delete(sessionID)
+            if (!runtimeReady || closing || currentFacts.get(sessionID) !== skipped.facts) return undefined
+            return timed("preRender", async () => {
+                try { await skipped.run() }
+                catch (error) {
+                    declined("preRender", sessionID, error)
+                    if (currentFacts.get(sessionID) === skipped.facts) skippedPreparations.set(sessionID, skipped)
+                }
+            })
         },
         /** Whether this context event follows ICM's own preRender of it: false, or "fresh", or "aged" when the
          * receipt is older than ICM_CONTEXT_RECEIPT_TRUST_MS. A receipt names no preparation (Core's context event

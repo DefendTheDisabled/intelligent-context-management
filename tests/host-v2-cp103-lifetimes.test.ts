@@ -18,7 +18,6 @@ import { createSessionState } from "../lib/state/state"
 import type { PolicyBasis } from "../lib/host/v2/policy-view"
 import type { ShellResultSpan } from "../lib/host/v2/shell-rows"
 import { harness, id, request } from "./host-v2-services-fixture"
-import { beginIcmApplication } from "../lib/host/v2/state-commit"
 import { loadA3HostConversion } from "./host-v2-a3-phaseb-host"
 
 const raw = (core: ReturnType<typeof createFake>) => core.domain.view(SESSION, { presented: false })
@@ -141,147 +140,40 @@ function rendered(h: Awaited<ReturnType<typeof harness>>, f: PreRenderFacts, nam
 const small = { context: 12_000, input: 12_000, output: 200, auto: false, ceiling: 12_000 }
 const liveWithholding = (view: View) => view.records.filter((entry) => !entry.retired && (entry.meta as { kind?: string } | undefined)?.kind === "withholding")
 
-const RESTORED = "ICM restores this request's session: its hold ended and resumed during the request"
 const tailSeq = (view: View) => view.rows.filter((row) => row.type === "assistant").at(-1)!.seq
 
-test("CP-103 R9 (review r8 findings B1, B2): a request that first sees a return after preRender is counted on an entry restored for it: one answer, one floor commit, no failure for Core", async () => {
-    for (const arm of ["control: same enrollment", "reference: preRender itself sees the return", "B1: preRender parked behind ICM's own application", "B2: another reader ended the entry first, after a prior project failure"] as const) {
+test("CP-103 R10 (residual R-1; direct hooks, not Core's order): a projection that first sees its hold end gives no figure, and the same request's late floor recovers nothing", async () => {
+    for (const arm of ["control: same enrollment", "same-owner return", "takeover"] as const) {
         const h = await harness()
+        let other: { dispose(): Promise<void> } | undefined
         try {
-            await h.prepare(undefined, small)
+            const f = await h.prepare(undefined, small)
             const first = h.owner.sessions.get(SESSION)!
             first.policy!.contextAwareness.managementPhaseActive = true
-            first.policy!.promotedCallIds.add("call_r9_grant")
-            const mark = h.commits.length
-            let f: PreRenderFacts
-            if (arm.startsWith("reference")) {
-                await returnToIcm(h)
-                f = await h.prepare(undefined, small)
-                assert.notEqual(h.owner.sessions.get(SESSION), first, "reference: the preparation restored the entry")
-            } else if (arm.startsWith("B1")) {
-                // Native order (Astra r8 B1): Core returned the session to ICM before this preRender, but ICM's own application
-                // (an operator sweep) still runs, so the preparation parks without the warm refresh that would see the return.
-                const app = beginIcmApplication(h.context, SESSION, first)
-                await returnToIcm(h)
-                f = await h.prepare(undefined, small)
-                assert.equal(h.owner.sessions.get(SESSION), first, "B1: the preparation parked without seeing the return")
-                assert.ok(h.logs.includes("ICM preparation skipped behind its own running application"))
-                app.finish()
-            } else if (arm.startsWith("B2")) {
-                f = await h.prepare(undefined, small)
-                // A project failure Core already counted: one more and the session is failing.
-                const hooks = h.driver.hooks as { project: typeof h.driver.hooks.project }, project = hooks.project
-                hooks.project = async () => { hooks.project = project; throw new Error("planted project failure") }
-                assert.equal(await h.core.drive.project({ ...f, ...rendered(h, f, "r9_strike") } as any), undefined, "the planted failure")
-                await returnToIcm(h)
-                await h.context.view(SESSION, { presented: false, boundary: "latest" })
-                assert.equal(first.policy, null, "B2: another reader's view ended the entry before project")
-            } else {
-                assert.ok((await h.core.domain.commit(SESSION, { base: (await raw(h.core)).revision, author: { kind: "operator" }, records: [] })).ok)
-                f = await h.prepare(undefined, small)
+            if (arm === "same-owner return") await returnToIcm(h)
+            else if (arm === "takeover") other = await takeOver(h)
+            else assert.ok((await h.core.domain.commit(SESSION, { base: (await raw(h.core)).revision, author: { kind: "operator" }, records: [] })).ok)
+            const head = await raw(h.core), commits = h.commits.length
+            // The owner's own hooks, called directly: the projection's refresh read is the first view of the change, an
+            // order single-process Core does not produce (CP section 3); another activation's work can.
+            const projection = await Promise.resolve(h.owner.registration.hooks.project({ ...f, revision: head.revision, ...rendered(h, f, `r10_${arm.length}`) } as any))
+                .then((value) => value, (error: Error) => error)
+            const late = await Promise.resolve(h.owner.registration.hooks.floor({ sessionID: SESSION, revision: head.revision, projected: 0, target: 0,
+                rejected: { message: "prompt is too long" }, counts: { input: 13_000, limit: 12_000, unit: "tokens" }, tailSeq: tailSeq(head), mode: "late" } as any))
+                .then((value) => value, (error: Error) => error)
+            if (arm === "control: same enrollment") {
+                assert.ok(!(projection instanceof Error) && projection.figure > 0 && projection.overTrigger, "control: the request has its figure")
+                assert.ok(!(late instanceof Error) && late.commit, "control: its late floor proposes a batch")
+                continue
             }
-            const head = await raw(h.core)
-            const projected = await h.core.drive.project({ ...f, revision: head.revision, ...rendered(h, f, `r9_${arm.length}`) } as any)
-            assert.deepEqual(h.core.drive.warnings().filter((warning) => warning.hook === "project"), [], "project answered within its budget")
-            assert.ok(projected && projected.figure > 0 && projected.overTrigger, `${arm}: the request has ICM's figure (${projected?.figure})`)
-            assert.equal(h.core.drive.status().status, "active", `${arm}: Core counts no project failure`)
-            const entry = h.owner.sessions.get(SESSION)!
-            if (arm.startsWith("control")) {
-                assert.equal(entry, first, "control: the entry stays")
-                assert.equal(h.logs.includes(RESTORED), false)
-            } else if (!arm.startsWith("reference")) {
-                assert.notEqual(entry, first, `${arm}: a fresh entry for the current enrollment`)
-                assert.equal(first.policy, null)
-                assert.equal(entry.policy!.contextAwareness.managementPhaseActive, false, "no phase carried")
-                assert.equal(entry.policy!.promotedCallIds.size, 0, "no grant carried")
-                assert.deepEqual(entry.policy!.stagedOps, [], "no queue carried")
-                // B1's parked preparation restored the entry itself; B2's projection restored it for its request.
-                assert.equal(h.logs.filter((text) => text === RESTORED).length, arm.startsWith("B2") ? 1 : 0, `${arm}: restorations`)
-            }
-            // Condition 1: the restoration's own write is the one a preparation makes after a return (Core's reset owed at
-            // the handover, as the reference arm's preRender makes it), once; the projection itself commits nothing.
-            const own = h.commits.slice(mark).map((commit) => ({ author: commit.author.kind, records: commit.records.length, state: commit.state !== undefined }))
-            assert.deepEqual(own, arm.startsWith("control") ? [] : [{ author: "preparation", records: 0, state: true }], `${arm}: ICM's own writes`)
-            // Condition 1: one floor for the request, with the restored entry's authority.
-            const before = liveWithholding(await h.core.domain.view(SESSION, { presented: false, bodies: true })).length
-            const now = await raw(h.core)
-            const floored = await h.core.drive.floor({ sessionID: SESSION, revision: now.revision, projected: projected!.figure, tailSeq: tailSeq(now), mode: "prepare" })
-            assert.equal(floored.floor.accepted, "commit", `${arm}: the floor batch is accepted`)
-            assert.equal(floored.results.filter((result) => result.ok).length, 1, "one accepted floor commit")
-            assert.ok(liveWithholding(await h.core.domain.view(SESSION, { presented: false, bodies: true })).length > before, "and it withholds")
-        } finally { await h.close() }
+            assert.ok(projection instanceof Error && /hold on this session ended during the projection|not managing this session now/.test(projection.message),
+                `${arm}: no ICM figure; Core's estimate applies`)
+            assert.ok(late instanceof Error || (!late.commit && !late.fallback), `${arm}: the same request's late floor proposes nothing`)
+            assert.equal(first.policy, null, `${arm}: the old entry was set aside where the view arrived`)
+            assert.equal(h.owner.sessions.has(SESSION), false, `${arm}: nothing published`)
+            assert.equal(h.commits.length, commits, `${arm}: no ICM commit`)
+        } finally { await other?.dispose(); await h.close() }
     }
-})
-
-test("CP-103 R9 (review r8 finding B2): a late round after Core stopped waiting for project waits for the request's restoration and second projection, and withholds", async () => {
-    for (const arm of ["control: the projection finished before the late round", "the late round arrives while the restoration still runs"] as const) {
-        let hold: Promise<void> | undefined, reached!: () => void
-        const h = await harness(undefined, {
-            // The restoration's cold read of the session answers only when released.
-            wrapView: (view) => async (...args) => {
-                const options = args[1] as { bodies?: boolean; boundary?: unknown } | undefined
-                if (hold && options?.boundary === "latest" && !options.bodies) {
-                    const gate = hold
-                    hold = undefined
-                    reached()
-                    await gate
-                }
-                return view(...args)
-            },
-        })
-        try {
-            await h.prepare(undefined, small)
-            const first = h.owner.sessions.get(SESSION)!
-            const f = await h.prepare(undefined, small)
-            await returnToIcm(h)
-            await h.context.view(SESSION, { presented: false, boundary: "latest" })
-            assert.equal(first.policy, null, "another reader ended the entry")
-            const head = await raw(h.core)
-            let release!: () => void
-            const gate = new Promise<void>((resolve) => { release = resolve })
-            const arrived = new Promise<void>((resolve) => { reached = resolve })
-            if (!arm.startsWith("control")) hold = gate
-            // Core stopped waiting for project: its answer is not awaited before the late round.
-            const projecting = Promise.resolve(h.owner.registration.hooks.project({ ...f, revision: head.revision, ...rendered(h, f, "r9_late") } as any))
-            if (arm.startsWith("control")) await projecting
-            else await arrived
-            const lateInput = async () => {
-                const now = await raw(h.core)
-                return { sessionID: SESSION, revision: now.revision, projected: 0, target: 0, rejected: { message: "prompt is too long" },
-                    counts: { input: 13_000, limit: 12_000, unit: "tokens" }, tailSeq: tailSeq(now), mode: "late" } as any
-            }
-            const before = liveWithholding(await h.core.domain.view(SESSION, { presented: false, bodies: true })).length
-            const late = h.owner.registration.hooks.floor(await lateInput())
-            if (!arm.startsWith("control")) {
-                assert.equal(h.owner.sessions.has(SESSION), false, "the late round began before the restoration finished")
-                release()
-            }
-            const proposal = await late
-            assert.ok(proposal.commit, `${arm}: the late floor proposes a batch on the restored entry`)
-            const accepted = await h.core.domain.commit(SESSION, { ...proposal.commit!, author: { kind: "operator" } } as any)
-            assert.ok(accepted.ok, "and Core can accept it")
-            assert.ok(liveWithholding(await h.core.domain.view(SESSION, { presented: false, bodies: true })).length > before, "it withholds")
-            assert.ok((await projecting).figure > 0, "the request's own projection answered too")
-        } finally { await h.close() }
-    }
-})
-
-test("CP-103 R9 (condition 2): another owner's session is never restored for a request; no figure, no commit", async () => {
-    const h = await harness()
-    let other: { dispose(): Promise<void> } | undefined
-    try {
-        const f = await h.prepare(undefined, small)
-        const first = h.owner.sessions.get(SESSION)!
-        other = await takeOver(h)
-        const head = await raw(h.core), commits = h.commits.length
-        await assert.rejects(Promise.resolve(h.owner.registration.hooks.project({ ...f, revision: head.revision, ...rendered(h, f, "r9_takeover") } as any)),
-            /hold on this session ended|not managing this session now/, "no ICM figure")
-        assert.equal(first.policy, null)
-        assert.equal(h.owner.sessions.has(SESSION), false, "nothing restored")
-        assert.equal(h.logs.includes(RESTORED), false, "no restoration was attempted")
-        assert.equal(h.commits.length, commits, "no commit")
-        assert.equal(sessionLifetimes(h.context).foreign(SESSION), true)
-    } finally { await other?.dispose(); await h.close() }
 })
 
 test("CP-103 A2 (review r6 finding 4): an accepted applied-call write notifies only the work that is still current", async () => {

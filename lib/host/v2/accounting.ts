@@ -770,11 +770,12 @@ export function createIcmV2Accounting(options: {
         if (prep.settling) await settledWithin(prep.settling, icmHookWaitRemaining("project", input))
         try { return await projectRequest(slot, prep, input) }
         catch (error) {
-            // CP-ctx-103 Revision 8: a view this projection read showed Core enrolling the session for ICM again, or another
-            // owner, and the observer set its entry aside. The request gets no ICM figure and Core's own estimate and late
-            // floor apply. Native Core cannot produce this order: it resolves ownership only in the session's serialized
-            // runner, before preRender (session/runner/llm.ts:426, :631, :181), and ICM's answer is fixed within an
-            // activation (owner.ts icmOwnsSession). Only another activation's work reaches it (CP section 3, residual R-1).
+            // CP-ctx-103 R8/R10 (C43, residual R-1): a view this projection read showed Core enrolling the session for ICM
+            // again, or another owner, and the observer set its entry aside. This request gets no ICM figure, and its late
+            // floor has no entry, so it recovers nothing. Single-process Core does not produce this mid-request discovery:
+            // one coordinator runs each session's requests (session/execution.ts:113-142), Core settles this load's owner
+            // before preRender (acf/context/prepare.ts:106-118), the context hook waits for preRender's own work, and
+            // preRender's park branch reads Core's view before it parks (owner.ts, C50). Another activation's work can.
             if (!slot.policy) throw new IcmV2Superseded("ICM's hold on this session ended during the projection; Core's own estimate applies to this request")
             // F2: an own application that began across one of this projection's awaits declines it alike.
             if (error instanceof IcmV2ReadinessDeclined && preparations.get(slot) === prep) {

@@ -19,8 +19,6 @@ export interface SessionLifetimes {
     /** Ends the current lifetime when `view` shows another owner or a newer enrollment; says which. */
     observe(id: Session.ID | string, view: { readonly owner?: unknown; readonly enrolledSeq?: unknown }): "not-managing" | "returned" | undefined
     end(id: Session.ID | string): void
-    /** Whether the newest view seen shows another owner (CP-ctx-103 R9: no restoration is attempted for it). */
-    foreign(id: Session.ID | string): boolean
 }
 
 type Lifetime = { generation: number; enrolled?: number; foreign: boolean }
@@ -54,7 +52,6 @@ export function createSessionLifetimes(): SessionLifetimes {
             return "returned"
         },
         end(id) { of(id).generation++ },
-        foreign: (id) => sessions.get(id)?.foreign === true,
     }
 }
 

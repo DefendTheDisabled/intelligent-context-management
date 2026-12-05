@@ -240,13 +240,13 @@ export function createIcmV2RequestDriver(options: {
     // CP-ctx-103 Revision 8 (review r7 finding 7): each return carries the entry its floor ran for (`entry`, undefined
     // with none). It is kept only while that entry is still the session's when the floor returns, and only that entry's
     // prepared consumes it, so a floor an earlier lifetime started never warns on a later request.
-    const floorReturns = new Map<Session.ID, { mode: "prepare" | "late"; proposed: boolean; entry: object | undefined }[]>()
-    // CP-ctx-103 R9 (review r8 finding S1): each entry's prepared rounds, counted at prepared. A floor's return is kept only
-    // while its entry's round is the one the floor began in: a floor Core stopped waiting for, which returns after its own
-    // request's prepared, warns on no later request. A late round begins after the prepared it follows, so the late and
-    // prepare floors of one recovery still pair at the next prepared.
-    const preparedRounds = new WeakMap<object, number>()
-    const roundOf = (entry: object | undefined) => entry ? preparedRounds.get(entry) ?? 0 : 0
+    const floorReturns = new Map<Session.ID, { mode: "prepare" | "late"; proposed: boolean; entry: object | undefined
+        row: string | undefined }[]>()
+    // CP-ctx-103 R10 (review r9 finding 6): a floor belongs to the request its entry last projected (FloorInput names
+    // no row), and only that row's prepared decides its warning. A floor that returns after its own row's prepared
+    // already reported the same floor as accepting nothing is decided at its return, with the outcome it computed.
+    const projectedRows = new WeakMap<object, string>()
+    const preparedRows = new WeakMap<object, { row: string; floor: { mode: "prepare" | "late"; accepted: string } | undefined }>()
     const entryFor = (id: Session.ID) => {
         if (!options.active()) return undefined
         const entry = options.getSlot(id)
@@ -256,12 +256,13 @@ export function createIcmV2RequestDriver(options: {
         entryFor(id) === entry && entry.policy === policy
     const userWarning = (sessionID: Session.ID, message: string) =>
         options.chat ? options.chat(sessionID, message) : options.warn(message)
-    const warnOverflow = (state: SessionState) => {
-        const outcome = state.lastOverflowProjection?.outcome
+    const warnOutcome = (sessionID: Session.ID, outcome: NonNullable<SessionState["lastOverflowProjection"]>["outcome"] | undefined) => {
         const warnings = outcome ? buildOverflowWarnings(outcome) : []
-        for (const warning of warnings) void userWarning(state.sessionId as Session.ID, warning.message)
+        for (const warning of warnings) void userWarning(sessionID, warning.message)
         return warnings.length > 0
     }
+    const warnOverflow = (state: SessionState) =>
+        warnOutcome(state.sessionId as Session.ID, state.lastOverflowProjection?.outcome)
     const rearmUnknownReset = (entry: IcmV2OwnerSession, rows?: Map<string, NoticeReceipt>) => {
         const state = entry.policy!
         const reset = state.noticeDelivery.successfulKeys.reset
@@ -760,6 +761,7 @@ export function createIcmV2RequestDriver(options: {
         async project(input) {
             const entry = entryFor(input.sessionID)
             const policy = entry?.policy
+            if (entry) projectedRows.set(entry, input.assistantMessageID)
             if (entry) {
                 const pending = new Map<string, string>()
                 for (const lifetime of [entry.policy!.noticeDelivery.checkpoint, entry.policy!.noticeDelivery.management]) {
@@ -821,12 +823,20 @@ export function createIcmV2RequestDriver(options: {
             return projected
         },
         async floor(input) {
-            const entry = entryFor(input.sessionID), policy = entry?.policy, round = roundOf(entry)
+            const entry = entryFor(input.sessionID), policy = entry?.policy
+            const row = entry && projectedRows.get(entry)
             const queued = policy?.stagedOps.length ?? 0
             const result = await options.accounting.floor(input)
-            const returned = { mode: input.mode, proposed: !!(result.commit || result.fallback), entry }
-            if (entryFor(input.sessionID) === entry && roundOf(entry) === round)
-                floorReturns.set(input.sessionID, [...(floorReturns.get(input.sessionID) ?? []), returned].slice(-2))
+            const returned = { mode: input.mode, proposed: !!(result.commit || result.fallback), entry, row }
+            if (entry && entryFor(input.sessionID) === entry) {
+                const prepared = preparedRows.get(entry)
+                if (row !== undefined && prepared?.row === row && prepared.floor?.mode === input.mode) {
+                    // Its own prepared has already reported this floor (it timed out there): decide it now, once, while
+                    // the projection it reads is still this row's. A newer request's projection drops it (DD36).
+                    if (prepared.floor.accepted === "none" && returned.proposed && projectedRows.get(entry) === row)
+                        warnOutcome(input.sessionID, policy?.lastOverflowProjection?.outcome)
+                } else floorReturns.set(input.sessionID, [...(floorReturns.get(input.sessionID) ?? []), returned].slice(-2))
+            }
             // The one debug line at the floor's return; the floor runs only above its trigger.
             logger(input.sessionID).debug("ICM floor returned", { floorReturn: JSON.stringify({ mode: input.mode,
                 revision: input.revision, commit: floorProposal(result.commit), fallback: floorProposal(result.fallback) }) })
@@ -852,9 +862,10 @@ export function createIcmV2RequestDriver(options: {
             // entry exists. Accepted writes are not evidence about this load.
             options.appliedCalls.observePrepared?.(input)
             const entry = entryFor(input.sessionID)
-            const ownFloorReturns = (floorReturns.get(input.sessionID) ?? []).filter((returned) => returned.entry === entry)
+            const ownFloorReturns = (floorReturns.get(input.sessionID) ?? [])
+                .filter((returned) => returned.entry === entry && returned.row === input.assistantMessageID)
             floorReturns.delete(input.sessionID)
-            if (entry) preparedRounds.set(entry, roundOf(entry) + 1)
+            if (entry) preparedRows.set(entry, { row: input.assistantMessageID, floor: input.floor })
             const frame = entry && drafts.get(entry)
             const draft = frame?.id === input.assistantMessageID ? frame.captured : undefined
             const snapshots = options.config.snapshots

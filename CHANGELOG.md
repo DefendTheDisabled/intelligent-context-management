@@ -42,12 +42,14 @@ configuration schema are unchanged from trial.3.
   can handle a session moved there and back. Work ICM began before such a change now changes nothing that belongs
   to what follows: it publishes no request facts over a newer request's (which could choose the wrong mode for that
   request), sends no notifications about its write to ICM's next state for the session, removes no recovery check
-  made after it, and pairs no saved correction with a later enrollment's state. A request that ICM first sees after
-  a return, because its preparation waited behind ICM's own management work or another reader noticed the return
-  first, is restored and counted on ICM's current state for that same request, so it keeps ICM's figure and its
-  overflow floor, a late one after a provider rejection included. An overflow floor's result that arrives after
-  its own request was prepared warns no later request. ICM's tests fail on a new per-session holder of the common
-  kinds that ICM's inventory has not classified.
+  made after it, and pairs no saved correction with a later enrollment's state. When a request's preparation would
+  wait behind ICM's own management work, ICM first checks whether OpenCode returned the session to it since; if so it
+  prepares that request on a fresh state, so the request keeps ICM's figure, its system prompt and its overflow floor,
+  a late one after a provider rejection included. A return ICM first notices only while counting a request, which
+  OpenCode's own order does not produce within one project, gives that request no ICM figure or overflow floor; the
+  next request is prepared afresh. An overflow floor's warning is decided once, for the request it ran for: a result
+  that arrives after that request was prepared warns then, if that request is still the latest, and never on a later
+  request. ICM's tests fail on a new per-session holder of the common kinds that ICM's inventory has not classified.
 - **After a failed preparation.** ICM adds its fallback system text only while OpenCode shows ICM managing the
   session and the plugin is still running; for a session handed over or taken over, it adds nothing.
 - **Block numbers.** ICM's new block numbers continue after the highest number on any record the session keeps,
