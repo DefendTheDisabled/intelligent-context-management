@@ -345,19 +345,24 @@ export function createIcmV2RequestDriver(options: {
             for (const [stored, receipt] of [...rows ?? []]) if (receipt.id === record.id) rows!.delete(stored)
             logger(sessionID).info("ICM stale status withdrawn", detail)
         } else if (outcome === "delivered" || outcome === "absent") logger(sessionID).debug("ICM stale status not withdrawn", detail)
-        else logger(sessionID).warn("ICM stale status not withdrawn", detail)
+        else if (outcome === "not-owner") logger(sessionID).warn("ICM stale status not withdrawn", detail)
+        // No result, or an error: Core may or may not have withdrawn it (CP-ocp-124 P-8; review r18 M1).
+        else logger(sessionID).warn("ICM stale status withdrawal not confirmed", detail)
         return true
     }
     const store = async (id: Session.ID, entry: IcmV2OwnerSession, notice?: PreparedIcmNotice) => {
-        let policy = entry.policy!
+        const policy = entry.policy!
         if (!current(id, entry, policy)) return
         const key = notice?.key
         // C-2 (review r17): a write of a key being withdrawn waits for that withdrawal, so Core never hands it the copy
-        // being withdrawn; Core then admits it anew (CP-ocp-124 P-9).
+        // being withdrawn; Core then admits it anew (CP-ocp-124 P-9). The draft keeps the policy it was composed under:
+        // replaced meanwhile, it is dropped, as a store of a replaced policy always is (review r18). Native Core never
+        // stores a key twice while its execute runs (CP-ctx-094 section 8.13), so this is a cheap guard, not a path the
+        // runner produces.
         const inflight = key ? withdrawing.get(entry)?.get(key) : undefined
         if (inflight) {
+            logger(id).debug("ICM notice store waits for its key's withdrawal", { key })
             await inflight.catch(() => undefined)
-            policy = entry.policy!
             if (!current(id, entry, policy)) return
         }
         policy.requestContext.store = async (input) => {

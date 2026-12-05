@@ -295,5 +295,16 @@
     ],
     "pattern": "^ORDER:",
     "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-store-adopts-policy",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "        const policy = entry.policy!\n        if (!current(id, entry, policy)) return\n        const key = notice?.key\n        // C-2 (review r17): a write of a key being withdrawn waits for that withdrawal, so Core never hands it the copy\n        // being withdrawn; Core then admits it anew (CP-ocp-124 P-9). The draft keeps the policy it was composed under:\n        // replaced meanwhile, it is dropped, as a store of a replaced policy always is (review r18). Native Core never\n        // stores a key twice while its execute runs (CP-ctx-094 section 8.13), so this is a cheap guard, not a path the\n        // runner produces.\n        const inflight = key ? withdrawing.get(entry)?.get(key) : undefined\n        if (inflight) {\n            logger(id).debug(\"ICM notice store waits for its key's withdrawal\", { key })\n            await inflight.catch(() => undefined)\n            if (!current(id, entry, policy)) return",
+    "to": "        let policy = entry.policy!\n        if (!current(id, entry, policy)) return\n        const key = notice?.key\n        // C-2 (review r17): a write of a key being withdrawn waits for that withdrawal, so Core never hands it the copy\n        // being withdrawn; Core then admits it anew (CP-ocp-124 P-9). The draft keeps the policy it was composed under:\n        // replaced meanwhile, it is dropped, as a store of a replaced policy always is (review r18). Native Core never\n        // stores a key twice while its execute runs (CP-ctx-094 section 8.13), so this is a cheap guard, not a path the\n        // runner produces.\n        const inflight = key ? withdrawing.get(entry)?.get(key) : undefined\n        if (inflight) {\n            logger(id).debug(\"ICM notice store waits for its key's withdrawal\", { key })\n            await inflight.catch(() => undefined)\n            policy = entry.policy!\n            if (!current(id, entry, policy)) return",
+    "tests": [
+      "tests/host-v2-cp094-c2-stale-status.test.ts"
+    ],
+    "pattern": "^WAITING STORE:",
+    "expect": "killed"
   }
 ]

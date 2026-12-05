@@ -131,6 +131,8 @@ const consumeAppliedTrigger = (h: Fixture) => {
 }
 const KEPT_CHANGED = "ICM stale status kept: its notice changed after the execute began"
 const KEPT_LIFETIME = "ICM stale status kept: a notice lifetime depends on it"
+const WAITS = "ICM notice store waits for its key's withdrawal"
+const logged = (h: Fixture, message: string) => h.logs.some((log) => log.message === message)
 /** LIFETIME's set-up: ICM's next draft for the row is a management restatement, so its stored callback binds the
  * management lifetime to the row's key, and the receipt Core returns is that lifetime's first-sight evidence. */
 const restateManagement = (h: Fixture) => {
@@ -746,9 +748,9 @@ describe("CP-ctx-094 C-2 — the bare status an applying execute made stale is w
                     consumeAppliedTrigger(h)
                     await h.prepare("msg_execute", 0, { promote: false })
                 })()
-                // Give the second write every chance to reach Core first; it must not before the withdrawal settles.
-                for (let turn = 0; turn < 50 && written(h, "prep:msg_execute").length < 2; turn++)
-                    await new Promise((done) => setImmediate(done))
+                // Review r18 M1: pinned on the wait itself, not on event-loop turns.
+                await until(() => logged(h, WAITS) || written(h, "prep:msg_execute").length >= 2, "the second store waits or reaches Core")
+                assert.equal(written(h, "prep:msg_execute").length, 1, "the second store waits; it has not reached Core")
                 return real(input)
             },
             execute: async (h) => {
@@ -765,6 +767,46 @@ describe("CP-ctx-094 C-2 — the bare status an applying execute made stale is w
             assert.deepEqual(copies.map((item) => item.text), [drafts[1].text], "Core holds the second write's own copy")
             assert.notEqual(copies[0].id, calls[0].input.noticeID, "a new copy, not the withdrawn one")
         } finally { await h.close() }
+    })
+
+    it("WAITING STORE: a store that waited for a withdrawal keeps its draft's policy; replaced meanwhile, the draft is dropped", async () => {
+        // Review r18 (related authority check). Fixture-only ordering (CP section 8.13: native Core never stores a key twice
+        // while its execute runs); this pins the cheap guard. A second write of the row's key waits for the withdrawal; the
+        // entry's policy object is replaced while it waits. Before Revision 19 the store took the replacement on waking and
+        // wrote the old draft under it. CONTROL: no replacement; the write is admitted anew after the withdrawal.
+        for (const replace of [false, true]) {
+            const hold = latch()
+            let second: Promise<unknown> | undefined
+            const { h, calls } = await applyScene({
+                withdraw: async (input, real) => { hold.reached = true; await hold.promise; return real(input) },
+                execute: async (h) => {
+                    await h.prepare("msg_execute")
+                    const pass = withdrawNow(h, "msg_execute")
+                    await until(() => hold.reached, "the withdrawal in flight")
+                    await h.prepare("msg_between", 0, { promote: false })
+                    consumeAppliedTrigger(h)
+                    second = h.prepare("msg_execute", 0, { promote: false }).catch(() => undefined)
+                    await until(() => logged(h, WAITS), "the second store waits")
+                    if (replace) { const entry = h.entry(); entry.policy = { ...entry.policy! } }
+                    hold.open()
+                    await pass; await second
+                    return ""
+                } })
+            try {
+                const at = replace ? "replaced" : "control"
+                assert.equal(calls.length, 1, `${at}: the settled bare status is withdrawn`)
+                const drafts = written(h, "prep:msg_execute")
+                const copies = waiting(h).filter((item) => item.key === "prep:msg_execute")
+                if (replace) {
+                    assert.equal(drafts.length, 1, "replaced: the waiting draft is dropped, never written under the replacement")
+                    assert.deepEqual(copies, [], "replaced: nothing waits under the key")
+                } else {
+                    assert.equal(drafts.length, 2, "control: the second write is made")
+                    assert.deepEqual(copies.map((item) => item.text), [drafts[1].text], "control: Core holds its own new copy")
+                    assert.notEqual(copies[0].id, calls[0].input.noticeID)
+                }
+            } finally { await h.close() }
+        }
     })
 
     it("BOUND: the policy is bound before the application; replaced while it installs, the pass withdraws nothing", async () => {
@@ -848,7 +890,9 @@ describe("CP-ctx-094 C-2 — the bare status an applying execute made stale is w
                 assert.ok(rowFor(scene.h, "prep:msg_execute"), `${name}: shown as before (the inherited stale line)`)
             }
             const outcome = (scene: { h: Fixture }) => {
-                const log = stale(scene.h).find((item) => item.message === "ICM stale status not withdrawn")
+                // No answer, or an error: not confirmed either way (CP-ocp-124 P-8; review r18 M1).
+                const log = stale(scene.h).find((item) => item.message === "ICM stale status not withdrawn"
+                    || item.message === "ICM stale status withdrawal not confirmed")
                 assert.ok(log, "the outcome is logged")
                 return log
             }
@@ -856,6 +900,9 @@ describe("CP-ctx-094 C-2 — the bare status an applying execute made stale is w
             assert.deepEqual([outcome(scenes.notOwner).level, outcome(scenes.notOwner).data.outcome], ["warn", "not-owner"])
             assert.deepEqual([outcome(scenes.thrown).level, outcome(scenes.thrown).data.outcome], ["warn", "failed"])
             assert.deepEqual([outcome(scenes.unrecognized).level, outcome(scenes.unrecognized).data.outcome], ["warn", "failed"])
+            assert.deepEqual([outcome(scenes.delivered), outcome(scenes.notOwner), outcome(scenes.thrown), outcome(scenes.unrecognized)]
+                .map((log) => log.message), ["ICM stale status not withdrawn", "ICM stale status not withdrawn",
+                "ICM stale status withdrawal not confirmed", "ICM stale status withdrawal not confirmed"], "a definite answer is 'not withdrawn'; none is 'not confirmed'")
         } finally { for (const scene of Object.values(scenes)) await scene.h.close() }
     })
 
