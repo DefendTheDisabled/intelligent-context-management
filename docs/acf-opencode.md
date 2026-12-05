@@ -155,6 +155,16 @@ identify, such as a Git URL, removal cannot prove uninstall; use `"enabled": fal
 load. After a crash mid-reply, the first `/compact` can show the disabled line once while the resumed
 attempt finishes; a later step performs the handover.
 
+## Switching to another context-management plugin
+
+In each project, OpenCode lets one context-management plugin manage sessions. A disabled ICM
+(`"enabled": false`) still registers and holds that place, so another plugin cannot take its sessions
+over; to switch, remove ICM's entry as described above. On an acf-opencode build with owner takeover,
+a session ICM has handed over to native compaction can then be taken over by the other plugin, as a
+fresh start: ICM's management of the session ends at that boundary, and its records stay in the
+session's history without effect. If you later switch back, ICM takes such a session over as a fresh
+start too. Message IDs do not change, and new block numbers continue after the old ones.
+
 ## If ICM reports itself inactive
 
 When OpenCode does not provide the context API this ICM was built for, as on stock OpenCode or an

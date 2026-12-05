@@ -355,6 +355,11 @@ Setting `contextAwareness.enabled: false` turns off context-awareness tracking, 
 notices and capacity phases; overflow protection still runs, and the step hold then comes from the
 top-level `stepProtection` setting instead of `contextAwareness.stepProtection`.
 
+Setting the top-level `enabled: false` keeps ICM registered as the project's context-management plugin,
+declining every session, so no other context-management plugin can take a session over while it is set.
+To switch to another plugin, remove ICM's entry instead
+([Switching to another context-management plugin](acf-opencode.md#switching-to-another-context-management-plugin)).
+
 ## Selected defaults
 
 The most-used settings and their defaults; [`icm.schema.json`](../icm.schema.json) has every key.
@@ -365,6 +370,7 @@ The most-used settings and their defaults; [`icm.schema.json`](../icm.schema.jso
 ```jsonc
 {
     // Enable or disable the plugin; false registers a minimal owner that declines every session
+    // and still holds the project's one context-management plugin place
     "enabled": true,
     // Debug logs under <data>/opencode/log/icm/daily, one per session
     "debug": false,

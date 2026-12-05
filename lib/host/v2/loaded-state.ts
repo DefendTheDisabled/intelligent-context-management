@@ -26,13 +26,23 @@ export function pendingIcmV2Normalizations(view: View, state: IcmV2State, bounda
     }).sort((a, b) => a.revision - b.revision)
 }
 
-/** Metadata-only and deliberately UNSCOPED: historical block numbers cannot be reused. */
+/** CP-ctx-103: the census below is unscoped, so after an owner takeover it also reads another owner's
+ * records, whose meta is that owner's. ICM's own block numbers count up from 1 and stay far below this
+ * ceiling; a larger foreign `blockId` is ignored rather than pushing ICM's next block number out of range. */
+export const BLOCK_ID_CEILING = 2 ** 31 - 1
+/** The block number a record's meta contributes to the high-water, if any. */
+export function censusBlockId(meta: unknown): number | undefined {
+    if (!meta || typeof meta !== "object" || !("blockId" in meta)) return undefined
+    const id = (meta as { readonly blockId?: unknown }).blockId
+    return typeof id === "number" && Number.isSafeInteger(id) && id <= BLOCK_ID_CEILING ? id : undefined
+}
+
+/** Metadata-only and deliberately UNSCOPED: historical block numbers cannot be reused, including an
+ * earlier ICM tenure's after another owner's takeover and ICM's return (CP-ctx-103). */
 export function observeBlockHighWater(state: IcmV2State, view: Pick<View, "records">): void {
     for (const record of view.records) {
-        const meta = record.meta
-        if (meta && typeof meta === "object" && "blockId" in meta && typeof meta.blockId === "number" &&
-            Number.isSafeInteger(meta.blockId) && meta.blockId > state.blockLabelHighWater)
-            state.blockLabelHighWater = meta.blockId
+        const id = censusBlockId(record.meta)
+        if (id !== undefined && id > state.blockLabelHighWater) state.blockLabelHighWater = id
     }
 }
 

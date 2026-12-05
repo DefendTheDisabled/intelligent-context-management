@@ -318,6 +318,12 @@ uninstall: its sessions stay managed and the failure is reported. To leave ICM, 
 ([Switching to compaction, and back](https://github.com/DefendTheDisabled/intelligent-context-management/blob/main/docs/acf-opencode.md#switching-to-compaction-and-back)
 covers the edge cases).
 
+**Switching to another context-management plugin** needs ICM's entry removed: a disabled ICM still
+holds the project's one context-management plugin place. On an acf-opencode build with owner takeover,
+the other plugin then takes each handed-over session over as a fresh start, and ICM does the same if you
+switch back
+([Switching to another context-management plugin](https://github.com/DefendTheDisabled/intelligent-context-management/blob/main/docs/acf-opencode.md#switching-to-another-context-management-plugin)).
+
 After uninstalling, you can delete ICM's own files: its `icm.jsonc` files; an old packet folder, once
 no configuration or plugin discovery can load it and no running OpenCode service still uses it; and its
 log folder, `$XDG_DATA_HOME/opencode/log/icm` (by default `~/.local/share/opencode/log/icm`), after

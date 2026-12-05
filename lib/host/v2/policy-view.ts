@@ -10,8 +10,8 @@ import { applyManagement } from "../../messages/apply-management"
 import { buildManagementActiveView } from "../../messages/target-classification"
 import { growManageableIdMap } from "../../messages/inject"
 import { asyncRegionKey, classifyAsyncCallbacks } from "../../messages/async-task-return"
-import { loadIcmV2State, pendingIcmV2Normalizations, observeBlockHighWater } from "./loaded-state"
-import { handoverBoundaryOf, scopeToHandover, scopeHandoverBodies, rejectHandedOver, captureHandoverRefusal } from "./handover"
+import { loadIcmV2State, pendingIcmV2Normalizations, observeBlockHighWater, censusBlockId } from "./loaded-state"
+import { handoverBoundaryOf, scopeToHandover, scopeHandoverBodies, rejectHandedOver, captureHandoverRefusal, ICM_NOT_MANAGING } from "./handover"
 import { decodeIcmV2State } from "./state"
 import { buildToolIdList, generateStableId, stripIcmMessageIdTags } from "../../messages/utils"
 import { formatMessageRef } from "../../ref-grammar"
@@ -391,9 +391,8 @@ const MISSED = Symbol("icm-row-index-miss")
 /** observeBlockHighWater's own predicate: whether reading this view would raise the high-water. */
 const raisesHighWater = (state: { readonly blockLabelHighWater: number }, view: Pick<CoreView, "records">) =>
     view.records.some((record) => {
-        const meta = record.meta as { blockId?: unknown } | undefined
-        return !!meta && typeof meta === "object" && typeof meta.blockId === "number" &&
-            Number.isSafeInteger(meta.blockId) && meta.blockId > state.blockLabelHighWater
+        const id = censusBlockId(record.meta)
+        return id !== undefined && id > state.blockLabelHighWater
     })
 
 /** One fresh pair of raw reads per action. No cross-request cache of history or eligibility.
@@ -531,6 +530,9 @@ async function readOnce(
     const newestAssistant = bodies.findLast((row) => row.type === "assistant")
     const handover = handoverBoundaryOf(unscoped, bodies)
     rejectHandedOver(unscoped, handover, refuse)
+    // CP-ctx-103 M5: a session another owner took over is past its handover mark, and its state is that
+    // owner's. Refuse it as not managed before anything decodes it.
+    if (unscoped.owner !== "icm") { refuse?.(); throw new Error(ICM_NOT_MANAGING) }
     const view = scopeToHandover(unscoped, handover)
     if (!view.population) throw new Error("ICM Core view omitted its named population")
     // Keep inherited, memory-only normalization until the child's first write.

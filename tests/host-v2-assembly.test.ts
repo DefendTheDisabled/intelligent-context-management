@@ -42,7 +42,8 @@ async function harness(options: { restore?: () => Promise<void>; runtimeFailure?
     let subscription: any
     const activation = new Activation()
     let captures = 0
-    const reads = { view: 0, bodies: 0 }, faults: { view?: () => Promise<void> } = {}
+    // `transform` composes Core view facts the C0 fake cannot yet produce (CP-ctx-103: a takeover's owner and enrollment).
+    const reads = { view: 0, bodies: 0 }, faults: { view?: () => Promise<void>; transform?: (view: any) => any } = {}
     let synthetic = 0
     const storedWrites: Array<{ sessionID: Session.ID; id: string; seq: number; key: string; text: string }> = []
     const ctx: any = {
@@ -51,7 +52,7 @@ async function harness(options: { restore?: () => Promise<void>; runtimeFailure?
                 reads.view++
                 const view = await coreFor(args[0]).domain.view(...args)
                 await faults.view?.()
-                return view
+                return faults.transform ? faults.transform(view) : view
             },
             bodies: async (...args: Parameters<typeof core.domain.bodies>) => { reads.bodies++; return coreFor(args[0]).domain.bodies(...args) },
             commit: (...args: Parameters<typeof core.domain.commit>) => coreFor(args[0]).domain.commit(...args),
@@ -155,6 +156,43 @@ test("P2 admission: plain warm decline is quiet before cached system capture; on
         assert.deepEqual(h.reads, parkedIO, "a parked lifetime does not poll")
         assert.equal(h.captures(), captures)
     } finally { await runtime.dispose() }
+})
+
+test("CP-103 M5: an unpaired warm hook contributes nothing to a session another owner took over, and parks", async () => {
+    for (const arm of ["owned", "taken-over"] as const) {
+        const h = await harness(), runtime = (await h.setup())!
+        try {
+            await h.core.drive.enroll(facts())
+            await runtime.owner.registration.hooks.preRender(facts())
+            const managed = h.makeEvent("msg_m5_owned")
+            await h.context(managed)
+            assert.equal(managed.system.length, 2, "owned positive really contributes the ICM system part")
+            const old = runtime.owner.sessions.get(SESSION)!, captures = h.captures()
+            if (arm === "owned") {
+                // Control: an unpaired request in a session ICM still owns reaches the warm entry and contributes.
+                const unpaired = h.makeEvent("msg_m5_unpaired_owned")
+                await h.context(unpaired)
+                assert.equal(unpaired.system.length, 2, "control: the unpaired warm path contributes")
+                assert.equal(runtime.owner.sessions.get(SESSION), old)
+                continue
+            }
+            // ICM handed over (the mark), another owner took the session over: Core names that owner and an
+            // enrollment after the mark, so the handover check alone would pass (CP-ocp-097 §17.54).
+            assert.ok(await h.core.drive.handover({}, facts()), "Core handed the session over")
+            h.faults.transform = (view) => ({ ...view, owner: "fixture-z", enrolledSeq: view.revision + 1,
+                tenureStart: view.revision + 1, state: undefined })
+            const before = h.core.drive.snapshot(), io = { ...h.reads }
+            const foreign = h.makeEvent("msg_m5_taken_over"), original = JSON.stringify(foreign)
+            await h.context(foreign)
+            assert.equal(JSON.stringify(foreign), original, "no system, notice, tail, label or control contribution")
+            assert.equal(h.captures(), captures)
+            assert.equal(old.policy, null, "the earlier tenure's entry is parked")
+            assert.equal(runtime.owner.sessions.has(SESSION), false)
+            assert.deepEqual(h.core.drive.snapshot(), before, "parking is local, never a Core write")
+            assert.deepEqual({ view: h.reads.view - io.view, bodies: h.reads.bodies - io.bodies }, { view: 1, bodies: 0 },
+                "one metadata read; the owner answers before any mark read")
+        } finally { await runtime.dispose() }
+    }
 })
 
 test("P2 admission: paired owned retries cost no admission read and preserve the row clock", async () => {

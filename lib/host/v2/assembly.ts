@@ -263,6 +263,9 @@ export async function assembleIcmV2Driver(
                     // cached system text, policy capture or stored contribution.
                     const refuse = captureHandoverRefusal(context, event.sessionID)
                     const view = await context.view(event.sessionID, { presented: false, boundary: "latest" })
+                    // CP-ctx-103 M5: another owner took the session over. Its enrollment follows the
+                    // handover mark, so the check below would pass; this entry is an earlier tenure.
+                    if (view.owner !== "icm") { refuse?.(); return }
                     const boundary = await readHandoverBoundary(context, event.sessionID, view, true)
                     if (isHandedOver(view, boundary)) { refuse?.(); return }
                     if (activation.closed || getSlot(event.sessionID) !== entry || entry.policy !== policy) return

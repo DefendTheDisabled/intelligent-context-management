@@ -91,6 +91,9 @@ export interface CoreView {
     readonly revision: number
     readonly owner?: string
     readonly enrolledSeq?: number
+    /** CP-ocp-097 §17.54: the seq of the latest takeover by a different owner; absent until one (and on a Core
+     * without owner takeover). Records and commits before it are that earlier owner's history (CP-ctx-103). */
+    readonly tenureStart?: number
     readonly fork?: { readonly parent: Session.ID; readonly through: number }
     readonly population?: IcmV2Population
     readonly rows: readonly CoreViewRow[]

@@ -8,6 +8,31 @@ development session.
 
 ---
 
+## [3.3.0-trial.3] - trial build, not released
+
+3.3.0-trial.2 made ready for acf-opencode's owner takeover, by which another context-management plugin can take
+over a session ICM handed to native compaction, and ICM can take one over from another plugin (CP-ctx-103;
+acf-opencode's CP-ocp-097 §17.54). It runs on acf-opencode builds with and without owner takeover. ICM's system
+prompt, tool descriptions, model tool schemas and notices and the configuration schema are unchanged from
+trial.2.
+
+### Owner takeover (CP-ctx-103)
+
+- **A session another plugin took over.** Where ICM is loaded in another project, for example one the session
+  was moved out of, it could still hold its earlier state for such a session. ICM now checks the session's
+  current owner before using that state: it adds nothing to the session's requests, its management tools answer
+  that ICM is not managing the session, and a write OpenCode refuses because ICM no longer owns the session sets
+  that state aside. Before, only a handover to native compaction was recognized, and an owner that
+  had taken the session over after the handover was not.
+- **A session ICM took over.** ICM starts afresh from the takeover. The earlier owner's records and accounting
+  stay in the session's history and are left out of ICM's management and accounting, also after an undo that
+  removes the handover boundary. Message IDs are unchanged, and ICM's new block numbers continue after any
+  earlier ones, including ICM's own from before the other plugin.
+- **Block numbers.** A block number another plugin wrote above 2,147,483,647 no longer moves ICM's next block
+  number.
+- **Documentation.** Switching to another context-management plugin requires removing ICM's entry: a disabled ICM
+  still holds the project's context-management plugin place.
+
 ## [3.3.0-trial.2] - trial build, not released
 
 3.3.0-trial.1 with one change to how ICM prepares each request (CP-ctx-102). ICM's system prompt, tool

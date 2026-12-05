@@ -49,10 +49,26 @@ function withoutNoteTargets<R extends { readonly targets: readonly SessionMessag
         ? { ...record, targets: record.targets.filter((id) => !notes.has(id)) } : record)
 }
 
+/** CP-ctx-103 S4: the current tenure's first seq, when Core says another owner took the session over.
+ * A Core without owner takeover never sends it and cannot hold a foreign tenure, so nothing is fenced
+ * there. Never `enrolledSeq`: a same-owner return also advances it, and same-owner normalization
+ * recovery still reads the commits before it (CP-ocp-097 §17.54 D-S1). */
+export function tenureStartOf(view: { readonly tenureStart?: unknown }): number | null {
+    const start = view.tenureStart
+    return typeof start === "number" && Number.isSafeInteger(start) && start > 0 ? start : null
+}
+
 /** Call only AFTER the unscoped K-8/high-water census. No durable data is removed.
  * Notes leave with the cut and also without one, as rows and as record targets; pair bodies
- * through `scopeHandoverBodies`. */
-export function scopeToHandover<T extends Pick<CoreView, "rows" | "records" | "commits">>(view: T, boundary: number | null): T {
+ * through `scopeHandoverBodies`. Records and commits before the current tenure leave too, with or
+ * without a surviving mark (CP-ctx-103 S4): a rewind can remove the latest mark and leave an earlier
+ * one, so the mark cannot be the fence. Rows stay: the transcript is the session's, not an owner's. */
+export function scopeToHandover<T extends Pick<CoreView, "rows" | "records" | "commits" | "tenureStart">>(view: T, boundary: number | null): T {
+    const tenure = tenureStartOf(view)
+    if (tenure !== null && (view.records.some((record) => record.createdSeq < tenure) || view.commits.some((commit) => commit.revision < tenure)))
+        view = { ...view,
+            records: view.records.filter((record) => record.createdSeq >= tenure),
+            commits: view.commits.filter((commit) => commit.revision >= tenure) }
     const notes = new Set(view.rows.filter((row) => row.userOnly === true).map((row) => row.id as string))
     if (boundary === null)
         return notes.size
@@ -114,6 +130,12 @@ export function rejectHandedOver(view: Pick<CoreView, "enrolledSeq">, boundary: 
     throw new Error(ICM_NOT_MANAGING)
 }
 
+/** The commit refusals that mean the session is no longer ICM's: handed over, or (CP-ctx-103 M5) its
+ * row names another owner, which Core refuses as a session-level `not-owner` naming no record. A
+ * `not-owner` naming a record is that record's lane, not the session's ownership. */
+const notManagingRejection = (item: { readonly code: string; readonly record?: string }) =>
+    item.code === "handed-over" || (item.code === "not-owner" && item.record === undefined)
+
 /** One activation-bound observation covers tool, CLI, timer and repair writers.
  * Preserve Core's result unchanged; cancellation prevents stale local publication. */
 export function observeHandoverContext(core: ContextDomain, setAside: (id: Session.ID) => void,
@@ -121,7 +143,7 @@ export function observeHandoverContext(core: ContextDomain, setAside: (id: Sessi
     const context: ContextDomain = { ...core, commit: async (id, batch) => {
         const refuse = captureHandoverRefusal(context, id)
         const result = await core.commit(id, batch)
-        if (!result.ok && result.rejected.some((item) => item.code === "handed-over")) refuse?.()
+        if (!result.ok && result.rejected.some(notManagingRejection)) refuse?.()
         return result
     } }
     handoverObservers.set(context, { current, setAside })
