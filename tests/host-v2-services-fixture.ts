@@ -82,6 +82,9 @@ export interface ServicesFixture {
     dropped: number[]
     reconciles: () => number
     close: () => Promise<void>
+    /** CP-ctx-103: free the fake's single owner place (Core's handle only) while ICM's owner and services stay
+     * alive, as for an ICM loaded in another project. `close` disposes it again; the fake's dispose is idempotent. */
+    releaseOwnerPlace: () => Promise<void>
 }
 
 /** Extracted without changing the 19 driver-services assertions. Service-only composition:
@@ -148,7 +151,9 @@ export async function harness(change?: (config: ReturnType<typeof deepCloneConfi
     const details: { text: string; data: unknown }[] = []
     const logger: any = { debug: (text: string) => logs.push(text), info: (text: string) => logs.push(text),
         warn: (text: string) => logs.push(text), error: (text: string) => logs.push(text), forSession: () => logger }
+    let ownerPlace: { dispose(): Promise<void> } | undefined
     const context: ContextDomain = { ...core.domain,
+        register: async (...args) => { const handle = await core.domain.register(...args); ownerPlace = handle; return handle },
         view: (inputs.wrapView ?? ((view) => view))(async (...args) => { calls.view++; return core.domain.view(...args) }),
         bodies: (inputs.wrapBodies ?? ((bodies) => bodies))(async (...args) => { args[1] === undefined ? calls.allBodies++ : calls.targetedBodies++; return core.domain.bodies(...args) }),
         readings: async (...args) => { calls.readings++; return core.domain.readings(...args) },
@@ -280,6 +285,7 @@ export async function harness(change?: (config: ReturnType<typeof deepCloneConfi
     }
     return { config, core, context, services, indexIO, policyReads, historyReads, rowIndexOn: !!services.rowIndex, primeIndex, applied, drainAppliedJobs: async () => { await Promise.allSettled([...jobs]) },
         owner, driver, ordinaryCounters, reading, prepare, event, sources, calls, s14, clearCalls,
+        releaseOwnerPlace: async () => { await ownerPlace?.dispose() },
         commits, logs, details, logger, dropped, reconciles: () => reconciles,
         close: async () => { active = false; applied.dispose(); await Promise.allSettled(jobs); await registration.dispose();
             // S2 (review F1): a detached attempt that wrote live state fails its test, even if a caller swallowed the throw.

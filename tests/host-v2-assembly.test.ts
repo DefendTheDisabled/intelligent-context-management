@@ -42,8 +42,9 @@ async function harness(options: { restore?: () => Promise<void>; runtimeFailure?
     let subscription: any
     const activation = new Activation()
     let captures = 0
-    // `transform` composes Core view facts the C0 fake cannot yet produce (CP-ctx-103: a takeover's owner and enrollment).
-    const reads = { view: 0, bodies: 0 }, faults: { view?: () => Promise<void>; transform?: (view: any) => any } = {}
+    const reads = { view: 0, bodies: 0 }, faults: { view?: () => Promise<void> } = {}
+    // CP-ctx-103: Core's handle for ICM's owner place, so a test can free the place while ICM's activation lives.
+    let ownerPlace: { dispose(): Promise<void> } | undefined
     let synthetic = 0
     const storedWrites: Array<{ sessionID: Session.ID; id: string; seq: number; key: string; text: string }> = []
     const ctx: any = {
@@ -52,7 +53,7 @@ async function harness(options: { restore?: () => Promise<void>; runtimeFailure?
                 reads.view++
                 const view = await coreFor(args[0]).domain.view(...args)
                 await faults.view?.()
-                return faults.transform ? faults.transform(view) : view
+                return view
             },
             bodies: async (...args: Parameters<typeof core.domain.bodies>) => { reads.bodies++; return coreFor(args[0]).domain.bodies(...args) },
             commit: (...args: Parameters<typeof core.domain.commit>) => coreFor(args[0]).domain.commit(...args),
@@ -63,6 +64,7 @@ async function harness(options: { restore?: () => Promise<void>; runtimeFailure?
             for (const hook of ["preRender", "project", "floor", "prepared", "lifecycle"])
                 assert.equal(typeof input.hooks[hook], "function", `the ${hook} callback frame already exists`)
             const owner = await core.domain.register(input)
+            ownerPlace = owner
             ownerInput = input
             return { ...owner, dispose: async () => { trace.push("dispose-owner"); await owner.dispose() } }
         } },
@@ -112,6 +114,7 @@ async function harness(options: { restore?: () => Promise<void>; runtimeFailure?
     return { setup, core, trace, logs, warnings, activation, context: (event: IcmV2ContextEvent) => context(event), makeEvent,
         captures: () => captures, subscription: () => subscription, hasContext: () => typeof context === "function", revisions,
         reads, faults, synthetic: () => synthetic, storedWrites,
+        releaseOwnerPlace: async () => { await ownerPlace?.dispose() },
         async fork(sessionID: Session.ID, through: number) {
             assert.ok(ownerInput)
             const copied = core.drive.fork({ sessionID, through, eventID: `evt_${sessionID}` })
@@ -176,11 +179,18 @@ test("CP-103 M5: an unpaired warm hook contributes nothing to a session another 
                 assert.equal(runtime.owner.sessions.get(SESSION), old)
                 continue
             }
-            // ICM handed over (the mark), another owner took the session over: Core names that owner and an
-            // enrollment after the mark, so the handover check alone would pass (CP-ocp-097 §17.54).
+            // ICM hands over and leaves this project's owner place, as when it is removed where the session is
+            // served next; its activation here keeps the warm entry. Another owner takes the session over through
+            // the fake's own driver (CP-ocp-097 §17.54): its enrollment follows the mark, so the handover check passes.
             assert.ok(await h.core.drive.handover({}, facts()), "Core handed the session over")
-            h.faults.transform = (view) => ({ ...view, owner: "fixture-z", enrolledSeq: view.revision + 1,
-                tenureStart: view.revision + 1, state: undefined })
+            await h.releaseOwnerPlace()
+            const z = await h.core.asOwner("fixture-z").register({ owner: "fixture-z", api: 1, owns: () => true,
+                hooks: { preRender: async () => {}, project: async () => ({ figure: 0, overTrigger: false }),
+                    floor: async () => ({}), prepared: async () => {}, lifecycle: async () => {} } } as any)
+            assert.equal(await h.core.drive.enroll(facts()), true, "the other owner takes the session over")
+            const taken = await h.core.domain.view(SESSION, { presented: false })
+            assert.equal(taken.owner, "fixture-z")
+            assert.ok(typeof (taken as any).tenureStart === "number" && taken.enrolledSeq === (taken as any).tenureStart)
             const before = h.core.drive.snapshot(), io = { ...h.reads }
             const foreign = h.makeEvent("msg_m5_taken_over"), original = JSON.stringify(foreign)
             await h.context(foreign)
@@ -191,6 +201,7 @@ test("CP-103 M5: an unpaired warm hook contributes nothing to a session another 
             assert.deepEqual(h.core.drive.snapshot(), before, "parking is local, never a Core write")
             assert.deepEqual({ view: h.reads.view - io.view, bodies: h.reads.bodies - io.bodies }, { view: 1, bodies: 0 },
                 "one metadata read; the owner answers before any mark read")
+            await z.dispose()
         } finally { await runtime.dispose() }
     }
 })

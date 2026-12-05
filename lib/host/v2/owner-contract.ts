@@ -130,6 +130,9 @@ export interface View {
     readonly revision: Revision
     readonly owner?: string
     readonly enrolledSeq?: number
+    /** Present only on a Core with owner takeover, and only after a takeover by a different owner
+     * (CP-ocp-097 §17.54). ICM fences records and commits before it (CP-ctx-103, `scopeToHandover`). */
+    readonly tenureStart?: number
     readonly fork?: { readonly parent: Session.ID; readonly through: number }
     readonly population?: Population
     readonly rows: readonly {
