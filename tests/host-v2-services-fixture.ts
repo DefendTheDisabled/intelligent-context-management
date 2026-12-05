@@ -121,6 +121,8 @@ export async function harness(change?: (config: ReturnType<typeof deepCloneConfi
     /** Cost fix D2: the owner's cold admission (assembly wires the process queue; tests supply their own). */
     admitCold?: (sessionID: string) => Promise<() => void>
     sessionID?: typeof SESSION
+    /** CP-ctx-103 A2: observe what each preparation publishes as the session's request facts. */
+    wrapObserveFacts?: (observe: (facts: PreRenderFacts) => void) => (facts: PreRenderFacts) => void
 } = {}): Promise<ServicesFixture> {
     const sessionID = inputs.sessionID ?? SESSION
     const config = deepCloneConfig(defaultConfig)
@@ -223,7 +225,8 @@ export async function harness(change?: (config: ReturnType<typeof deepCloneConfi
             const restore = applied.prepareRestore(f, () => owner.sessions.get(f.sessionID), cold, owner.sessions.get(f.sessionID))
             return (async () => { await services.prepareRestoreSelection(f); await restore() })()
         },
-        observeFacts: driver.observeFacts, observe: observation.seed, enrollmentReady: () => true,
+        observeFacts: (inputs.wrapObserveFacts ?? ((observe) => observe))(driver.observeFacts), observe: observation.seed, enrollmentReady: () => true,
+        beginPreparation: (f) => services.beginPreparation?.(f), // mirrors assembly.ts (CP-ctx-103 A2)
         // Mirrors assembly.ts: owner.setAside (a Core handover the host reacted to, or a
         // refused handed-over write) drops the lifetime and then forgets its activation-local
         // work, so a returned entry never inherits the old lifetime's AP, driver or observation state.

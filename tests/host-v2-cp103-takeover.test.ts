@@ -676,18 +676,20 @@ test("CP-103 R5 (review r4 item 5): a read-only command answers only while its l
 // --- Review r5 (GPT-6.2 Astra, Dec 5), folded in Revision 6: an entry belongs to one enrollment. A view showing a newer
 // enrollment or another owner ends it where the view arrives (observeHandoverContext). ---
 
-test("CP-103 R6 (review r5 finding 1): a same-owner return ends the entry; it keeps ICM's records and block numbers and drops the phase, queue and grants", async () => {
+test("CP-103 R6 (review r5 finding 1; r6 finding 7): a same-owner return ends the entry; ICM's records stay in raw history, its block numbers continue, and the phase, queue and grants are dropped", async () => {
     for (const arm of ["control: same enrollment", "return, accounting projection first", "return, preparation first"] as const) {
         const h = await harness()
         try {
             await h.prepare()
-            // ICM's own block numbering so far: the next block is b5.
+            // A real ICM record before the return (a compress carrier, b4): the next block is b5.
             const saved = await raw(h.core)
-            assert.ok((await h.core.domain.commit(SESSION, { base: saved.revision, author: { kind: "operator" }, records: [],
-                state: encodeIcmV2State({ ...decodeIcmV2State(saved.state), blockLabelHighWater: 4 }) } as any)).ok)
+            assert.ok((await h.core.domain.commit(SESSION, { base: saved.revision, author: { kind: "operator" }, records: [{
+                id: "r6_block", kind: "carrier", anchor: id("goal"), text: "earlier synthesis", meta: { v: 2, kind: "legacy-compress", blockId: 4 },
+            }], state: encodeIcmV2State({ ...decodeIcmV2State(saved.state), blockLabelHighWater: 4 }) } as any)).ok)
             await h.prepare()
             const first = h.owner.sessions.get(SESSION)!
             const records = (await readPolicyView(h.context, SESSION, first, h.config, h.logger)).basis.view.records.map((r) => r.id)
+            assert.deepEqual(records, ["r6_block"], "the record is in the active segment before the return")
             assert.equal(first.policy!.outputAuthority.nextCompressBlockId, 5)
             first.policy!.contextAwareness.managementPhaseActive = true
             first.policy!.promotedCallIds.add("call_r6_grant")
@@ -714,9 +716,12 @@ test("CP-103 R6 (review r5 finding 1): a same-owner return ends the entry; it ke
             assert.equal(now.policy!.contextAwareness.managementPhaseActive, false, `${arm}: no phase carried`)
             assert.deepEqual(now.policy!.stagedOps, [], `${arm}: no queue carried`)
             assert.equal(now.policy!.promotedCallIds.size, 0, `${arm}: no grant carried`)
-            // Keeps: ICM's own durable records, and its block numbering (no reuse).
-            assert.deepEqual((await readPolicyView(h.context, SESSION, now, h.config, h.logger)).basis.view.records.map((r) => r.id), records,
-                `${arm}: the same records`)
+            // Keeps: ICM's own durable record in raw history (not retired), outside the active segment the handover mark
+            // starts; and its block numbering, with no reuse.
+            const kept = (await raw(h.core)).records.find((entry) => entry.id === "r6_block")
+            assert.ok(kept && !kept.retired, `${arm}: the record stays in raw history, not retired`)
+            assert.deepEqual((await readPolicyView(h.context, SESSION, now, h.config, h.logger)).basis.view.records.map((r) => r.id), [],
+                `${arm}: and is outside the active segment after the mark`)
             assert.equal(now.policy!.outputAuthority.nextCompressBlockId, 5, `${arm}: block numbers continue`)
         } finally { await h.close() }
     }

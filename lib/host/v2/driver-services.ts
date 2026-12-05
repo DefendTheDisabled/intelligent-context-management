@@ -26,7 +26,7 @@ import { enrollmentReading, loadIcmV2State, pendingIcmV2Normalizations } from ".
 import type { IcmV2OwnerSession } from "./owner"
 import type { ContextDomain, OwnerHooks, PreRenderFacts, Projection, View } from "./owner-contract"
 import type { IcmV2Boundary } from "./session-state"
-import { detachedAttempt, IcmV2LiveWriteViolation, readPolicyView, selectPolicyBoundary } from "./policy-view"
+import { detachedAttempt, IcmV2LiveWriteViolation, readPolicyView, selectPolicyBoundary, type RecordsSession } from "./policy-view"
 import { reconcileIcmV2Phases, refreshIcmV2CriticalOnOverflowFigure } from "./phases"
 import { policyRecords, readPolicyRecordGraph } from "./records/read"
 import { recordsToolBridge } from "./records/tool-bridge"
@@ -262,10 +262,16 @@ export function createIcmV2DriverServices(options: {
     floorReprojectionMs?: number
 }): IcmV2ComposedDriverServices {
     const { context, config, logger } = options
+    // CP-ctx-103 A2 (review r6 finding 2): one request's survival binding. A projection whose own read showed a same-owner
+    // return binds its old entry (a copy, with the policy it captured) as the session's slot while no live entry exists,
+    // so that request's floor and prepared still run; the next preparation, a set-aside and dispose clear it.
+    const survival = new Map<Session.ID, { readonly slot: RecordsSession; readonly revision: number }>()
     const getSlot = (id: string) => {
         const slot = options.getSlot(id as Session.ID)
-        if (!slot?.policy) throw new Error(`ICM is not managing this session now: ${id}`)
-        return slot
+        if (slot?.policy) return slot
+        const bound = survival.get(id as Session.ID)
+        if (bound) return bound.slot
+        throw new Error(`ICM is not managing this session now: ${id}`)
     }
     const getState = (id: string) => getSlot(id).policy!
     // Cost fix S2: one stored-row index per activation, only on a host with both S14 seams.
@@ -370,7 +376,11 @@ export function createIcmV2DriverServices(options: {
         }
         rows.seed(id, pending.raw ?? raw, unscoped, pending.ticket, { evict: false })
     }
-    const kernel = createIcmV2Accounting({ context, getSlot, config, logger, ordinaryCounters: options.ordinaryCounters, rows })
+    const kernel = createIcmV2Accounting({ context, getSlot, config, logger, ordinaryCounters: options.ordinaryCounters, rows,
+        survive: (id, slot, revision) => {
+            survival.set(id as Session.ID, { slot, revision })
+            logger.forSession(id).debug("ICM request survives on its ended lifetime; the next preparation restores the session", { revision })
+        } })
     const recoveryPrepared = new WeakSet<PreRenderFacts>()
     const withholding = createWithholdingRecovery({ ...options, rows, value: kernel.valueRecovery,
         changed(id, view, value, accounting) {
@@ -547,6 +557,8 @@ export function createIcmV2DriverServices(options: {
         // floor request's own re-preparation) has run. Identity-guarded, so it never drops a newer one.
         // Recheck R1: the identity witness is the reservation's release function, not the candidate, so the
         // read itself is not kept reachable across the await after another release point has dropped it.
+        // CP-ctx-103 A2: a new preparation ends any survival binding before a service reads the session's slot.
+        survival.delete(facts.sessionID)
         const stale = recoveryCandidates.get(facts.sessionID)?.release
         try { if (settlePlant) await settlePlant(facts.sessionID); await settleOnce(facts) } finally {
             if (stale && recoveryCandidates.get(facts.sessionID)?.release === stale) dropCandidate(facts.sessionID, "released-at-next-preparation")
@@ -643,7 +655,9 @@ export function createIcmV2DriverServices(options: {
         let ticket: { readonly slot: object; readonly policy: unknown; readonly claim: ReturnType<typeof cacheAnchors.begin> } | undefined
         if (anchorFeature()) try { const slot = anchorSlot(input.sessionID); if (slot) ticket = { slot, policy: slot.policy, claim: cacheAnchors.begin(slot) } } catch {}
         const result = await kernel.project(input)
-        const frame = kernel.getFrame(input.sessionID)
+        // CP-ctx-103 A2: a projection whose lifetime ended without a survival binding (another owner) has its figure and
+        // no slot; there is no frame to observe.
+        const frame = options.getSlot(input.sessionID)?.policy || survival.has(input.sessionID) ? kernel.getFrame(input.sessionID) : undefined
         if (frame?.request === input.request && frame.projection) {
             const projection = frame.projection
             const policy = getState(input.sessionID)
@@ -897,6 +911,7 @@ export function createIcmV2DriverServices(options: {
         resetCacheAnchors,
         beginContext,
         forget(id) {
+            survival.delete(id)
             advancedOwn.delete(id)
             dropCandidate(id, "forget")
             currentHook.delete(id)
@@ -907,13 +922,15 @@ export function createIcmV2DriverServices(options: {
             const policy = options.getSlot(id)?.policy
             if (policy) resetDelivery.forget(policy)
         },
+        /** CP-ctx-103 A2: the session's next preparation began; any survival binding ends before a service reads its slot. */
+        beginPreparation(facts: PreRenderFacts) { survival.delete(facts.sessionID) },
         dropColdRead(id: Session.ID) { releaseColdSeed(id); coldReads.delete(id); coldDecodes.delete(id) },
         /** Test-only views of D3 P2's retained read and the recovery qualification. */
         heldRecoveryCandidate: (id: string) => recoveryCandidates.has(id),
         heldRecoveryOrigin: (id: string) => recoveryCandidates.get(id)?.origin.assistantMessageID,
         currentContextHook: (id: string) => currentHook.get(id),
         recoveryQualification: (id: string) => withholding.qualification(id),
-        dispose() { coldReads.clear(); coldDecodes.clear(); coldSeeds.clear(); currentHook.clear(); for (const id of [...recoveryCandidates.keys()]) dropCandidate(id, "dispose"); restoreSelection.dispose(); withholding.dispose(); resetDelivery.dispose(); kernel.dispose(); rows?.dispose() },
+        dispose() { survival.clear(); coldReads.clear(); coldDecodes.clear(); coldSeeds.clear(); currentHook.clear(); for (const id of [...recoveryCandidates.keys()]) dropCandidate(id, "dispose"); restoreSelection.dispose(); withholding.dispose(); resetDelivery.dispose(); kernel.dispose(); rows?.dispose() },
         rowIndex: rows,
         reader: {
             async restore(id, entry) {

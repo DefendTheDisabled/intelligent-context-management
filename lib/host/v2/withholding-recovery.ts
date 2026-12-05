@@ -23,6 +23,7 @@ import { refreshAccountingFacts, type AccountingFacts } from "./accounting-facts
 import { restoreRetirementFacts } from "./restoration-facts"
 import { readHandoverBoundary, scopeToHandover, commitRefusalMessage } from "./handover"
 import { lateReadPoint, missedError, type RowSource } from "./row-index"
+import { LifetimeCells, sessionLifetimes, type LifetimeToken } from "./lifetimes"
 
 /** Existing ACF S14 wire subset. Revisions are opaque; reset replaces the baseline.
  * Encoded rows are inspected only for dependency metadata, never retained. */
@@ -206,8 +207,11 @@ export function createWithholdingRecovery(options: {
     /** Called only for a durable outcome, with no captured pre-write graph. */
     changed(id: Session.ID, view: View, value: RecordApplicationValued, accounting: AccountingFacts): void
 }) {
-    const qualified = new Map<string, Qualified>()
     const { context, config, logger } = options
+    // CP-ctx-103 A2 (review r6 finding 5): a qualification belongs to the lifetime that proved it. A job that outlives
+    // its lifetime writes or deletes nothing its successor reads.
+    const lifetimes = sessionLifetimes(context)
+    const qualified = new LifetimeCells<Qualified>(lifetimes)
     /** Invocation-local metadata proof using the SAME S14 cursor/dependencies.
      * A delta may predate the caller's raw basis; reject an obsolete decision, not
      * a stable decision whose already-observed change also appears in that delta.
@@ -254,16 +258,17 @@ export function createWithholdingRecovery(options: {
             // S2: a consumer that read an unloaded leaf of an indexed basis re-runs once on a full read,
             // before any commit was dispatched; a miss-caused error never leaves this coordinator.
             const first: Attempt = {}
-            try { return await runOnce(facts, supplied, admitted, valid, { full: false, baseline: false }, first) } catch (error) {
+            const token = lifetimes.token(facts.sessionID)
+            try { return await runOnce(facts, supplied, admitted, valid, { full: false, baseline: false }, first, token) } catch (error) {
                 if (error instanceof IcmV2LiveWriteViolation) throw error
                 // F5's physical-baseline fallback is the same single retry, on a FULL policy read: it has no
                 // index read of its own that could miss, so no miss can leave this coordinator (recheck B1).
-                if (error instanceof RecoveryNeedsBaseline) return runOnce(facts, supplied, admitted, valid, { full: true, baseline: true }, {})
+                if (error instanceof RecoveryNeedsBaseline) return runOnce(facts, supplied, admitted, valid, { full: true, baseline: true }, {}, token)
                 // F2: every exit with a miss (thrown, recorded, or this coordinator's own check) re-runs once on a
                 // full read; an error with no miss propagates unchanged.
                 if (!first.read?.indexed || !(error instanceof RecoveryLateMiss || missedError(error) || first.read.lateMiss())) throw error
                 options.rows?.disable(facts.sessionID, "withholding recovery consumer")
-                return runOnce(facts, supplied, admitted, valid, { full: true, baseline: false }, {})
+                return runOnce(facts, supplied, admitted, valid, { full: true, baseline: false }, {}, token)
             }
         },
         /** Cost fix D3 P2 (design section 12.3; recheck 74e59741 section 1): the floor's own accepted
@@ -324,7 +329,7 @@ export function createWithholdingRecovery(options: {
                 const plan = planWithholdingRecovery(after, { graph: basis.policyGraph.graph, regions: basis.policyGraph.regions }, slot.policy!, config, logger)
                 if (plan.retire.length || plan.records.length) return decline("recovery owed")
                 if (candidate.read.lateMiss()) return decline("indexed miss")
-                qualified.set(id, { ...deps, cursor: candidate.captured, metadata: retainedMetadata(deps, stamps, false),
+                qualified.set(id, lifetimes.token(id), { ...deps, cursor: candidate.captured, metadata: retainedMetadata(deps, stamps, false),
                     recordRevision: revision, model: modelKey(candidate) })
                 logger.forSession(id).debug("ICM withholding recovery qualified from the floor's own commit", { revision, rows: deps.rows.size })
                 return true
@@ -385,7 +390,7 @@ export function createWithholdingRecovery(options: {
                         name: part.tool, state: part.state } as Parameters<typeof asyncLaunchOf>[0]))) links.add(message.info.id)
                 const stamps = firstPullStamps(basis.mapped, new Set([...deps.rows, ...links]))
                 if (!stamps) return decline("held unmapped row")
-                qualified.set(id, { ...deps, cursor: capture.captured, metadata: retainedMetadata(deps, stamps, false),
+                qualified.set(id, lifetimes.token(id), { ...deps, cursor: capture.captured, metadata: retainedMetadata(deps, stamps, false),
                     recordRevision: transition.revision, model: JSON.stringify([served.providerID, served.modelID]) })
                 logger.forSession(id).debug("ICM withholding recovery qualified from execute's installation", { revision: transition.revision, rows: deps.rows.size })
                 return true
@@ -399,7 +404,7 @@ export function createWithholdingRecovery(options: {
          * so every row change since its capture is still redelivered. */
         advanceInput(id: Session.ID, base: number, revision: number): void {
             const known = qualified.get(id)
-            if (known && known.recordRevision === base) qualified.set(id, { ...known, recordRevision: revision })
+            if (known && known.recordRevision === base) qualified.set(id, lifetimes.token(id), { ...known, recordRevision: revision })
         },
         /** Test-only view of the qualification (D3 P2's oracle compares it with the ordinary path's). */
         qualification(id: string) {
@@ -407,15 +412,15 @@ export function createWithholdingRecovery(options: {
             return known && { rows: [...known.rows].sort(), children: [...known.children].sort(), recordRevision: known.recordRevision,
                 model: known.model, metadata: [...known.metadata].sort(([a], [b]) => a.localeCompare(b)), cursor: known.cursor }
         },
-        forget(id: string) { qualified.delete(id) },
+        forget(id: string) { qualified.forget(id) },
         dispose() { qualified.clear() },
     }
     async function runOnce(facts: PreRenderFacts, supplied: View | undefined, admitted: IcmV2Application | undefined, valid: (() => void) | undefined,
-        mode: { readonly full: boolean; readonly baseline: boolean }, attempt: Attempt): Promise<View | undefined> {
+        mode: { readonly full: boolean; readonly baseline: boolean }, attempt: Attempt, token: LifetimeToken): Promise<View | undefined> {
             const warm = options.getSlot(facts.sessionID)
             const scoped = supplied && scopeToHandover(supplied, await readHandoverBoundary(context, facts.sessionID, supplied))
             if (scoped ? !hasWithholding(scoped) : !warm?.accounting?.withholdingIDs?.size) {
-                qualified.delete(facts.sessionID); return supplied
+                qualified.delete(facts.sessionID, token); return supplied
             }
             const subject = warm ?? {}
             const operation = admitted ?? beginIcmApplication(context, facts.sessionID, subject)
@@ -438,7 +443,7 @@ export function createWithholdingRecovery(options: {
                 current()
                 if (previous && previous.recordRevision === recordRevision &&
                     previous.model === modelKey(facts) && !withholdingChangesAffect(change, previous)) {
-                    qualified.set(facts.sessionID, { ...previous, cursor: change.revision })
+                    qualified.set(facts.sessionID, token, { ...previous, cursor: change.revision })
                     return supplied
                 }
                 // Capture the S14-time proof before a later raw read can change
@@ -487,7 +492,7 @@ export function createWithholdingRecovery(options: {
                 if (read.indexed) lateReadPoint("withholding", basis.mapped.messages)
                 if (!plan.retire.length) {
                     unmissed()
-                    qualified.set(facts.sessionID, { ...deps, cursor: change.revision,
+                    qualified.set(facts.sessionID, token, { ...deps, cursor: change.revision,
                         metadata: retainedMetadata(deps, observed, change.reset),
                         recordRevision: basis.revision === warm?.accounting?.expectedRevision ? warm.accounting.recordRevision ?? basis.revision : basis.revision,
                         model: modelKey(facts) })
@@ -532,7 +537,7 @@ export function createWithholdingRecovery(options: {
                 if (view.revision !== result.result.revision) throw new Error("ICM withholding recovery was overtaken before publication")
                 const currentView = scopeToHandover(view, await readHandoverBoundary(context, facts.sessionID, view))
                 const nextDependencies = dependencies({ mapped: basis.mapped, view: currentView }, facts.sessionID)
-                qualified.set(facts.sessionID, { ...nextDependencies,
+                qualified.set(facts.sessionID, token, { ...nextDependencies,
                     metadata: retainedMetadata(nextDependencies, observedMetadata(fence, proof), fence.reset),
                     cursor: fence.revision, recordRevision: view.revision, model: modelKey(facts) })
                 if (warm) {
@@ -550,7 +555,7 @@ export function createWithholdingRecovery(options: {
                 logger.forSession(facts.sessionID).debug("ICM withholding recovery committed", { retired: plan.retire, rebound: plan.records.map((r) => r.id), revision: view.revision })
                 return view
             } catch (error) {
-                qualified.delete(facts.sessionID)
+                qualified.delete(facts.sessionID, token)
                 if (!admitted && operation.dispatched && warm && options.getSlot(facts.sessionID) === warm) operation.suspend()
                 throw error
             } finally {

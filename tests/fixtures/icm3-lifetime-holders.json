@@ -1,0 +1,917 @@
+{
+ "note": "CP-ctx-103 A2: every long-lived mutable holder in lib/host/v2 (module scope, or directly in a factory or class), with its disposition. tests/host-v2-cp103-holders.test.ts fails on an unlisted or stale holder. Regenerate with the builder's holders-allowlist.py after classifying a new holder in CP-ctx-103's inventory.",
+ "holders": [
+  {
+   "file": "accounting.ts",
+   "name": "preparations",
+   "kind": "WeakMap",
+   "scope": "createIcmV2Accounting",
+   "disposition": "entry-keyed",
+   "reason": "WeakMap<RecordsSession, Preparation>; the A2 survivor is a copy registered for its one request"
+  },
+  {
+   "file": "accounting.ts",
+   "name": "strictQuotes",
+   "kind": "WeakSet",
+   "scope": "createIcmV2Accounting",
+   "disposition": "object-keyed",
+   "reason": "WeakSet of counters"
+  },
+  {
+   "file": "accounting.ts",
+   "name": "wholeRequests",
+   "kind": "WeakMap",
+   "scope": "createIcmV2Accounting",
+   "disposition": "object-keyed",
+   "reason": "WeakMap keyed by a request's own counter"
+  },
+  {
+   "file": "activation-services.ts",
+   "name": "bindingUsers",
+   "kind": "let",
+   "scope": "module",
+   "disposition": "activation",
+   "reason": "process-wide count of host tool-binding users"
+  },
+  {
+   "file": "activation-services.ts",
+   "name": "restoreBinding",
+   "kind": "let",
+   "scope": "module",
+   "disposition": "activation",
+   "reason": "process-wide host tool-binding restore"
+  },
+  {
+   "file": "activation.ts",
+   "name": "timers",
+   "kind": "Set",
+   "scope": "class Activation",
+   "disposition": "activation",
+   "reason": "activation drain tracking"
+  },
+  {
+   "file": "activation.ts",
+   "name": "locks",
+   "kind": "Set",
+   "scope": "class Activation",
+   "disposition": "activation",
+   "reason": "activation drain tracking"
+  },
+  {
+   "file": "activation.ts",
+   "name": "pending",
+   "kind": "Set",
+   "scope": "class Activation",
+   "disposition": "activation",
+   "reason": "activation drain tracking"
+  },
+  {
+   "file": "applied-call-display.ts",
+   "name": "DELIBERATE",
+   "kind": "Set",
+   "scope": "module",
+   "disposition": "constant",
+   "reason": "author kinds"
+  },
+  {
+   "file": "applied-call-display.ts",
+   "name": "NOT_MANAGEMENT",
+   "kind": "Set",
+   "scope": "module",
+   "disposition": "constant",
+   "reason": "record kinds"
+  },
+  {
+   "file": "applied-call-display.ts",
+   "name": "BOTH",
+   "kind": "Set",
+   "scope": "module",
+   "disposition": "constant",
+   "reason": "fields"
+  },
+  {
+   "file": "applied-calls.ts",
+   "name": "work",
+   "kind": "LifetimeCells",
+   "scope": "createAppliedCallReconciler",
+   "disposition": "lifetime",
+   "reason": "A2 (r6 finding 4): a session's applied-call work; local notifications after an accepted write go only to work that is still current"
+  },
+  {
+   "file": "assembly.ts",
+   "name": "owner",
+   "kind": "let",
+   "scope": "assembleIcmV2Driver",
+   "disposition": "activation",
+   "reason": "the activation's owner, assigned once at assembly"
+  },
+  {
+   "file": "assembly.ts",
+   "name": "preparations",
+   "kind": "Map",
+   "scope": "assembleIcmV2Driver",
+   "disposition": "dedup-own-delete",
+   "reason": "CP-077 preparation chain; deleted only by its own job"
+  },
+  {
+   "file": "assembly.ts",
+   "name": "installed",
+   "kind": "let",
+   "scope": "assembleIcmV2Driver",
+   "disposition": "activation",
+   "reason": "activation flag"
+  },
+  {
+   "file": "assembly.ts",
+   "name": "ownerRegistration",
+   "kind": "let",
+   "scope": "assembleIcmV2Driver",
+   "disposition": "activation",
+   "reason": "activation's Core registration"
+  },
+  {
+   "file": "assembly.ts",
+   "name": "cleanup",
+   "kind": "let",
+   "scope": "assembleIcmV2Driver",
+   "disposition": "activation",
+   "reason": "activation dispose promise"
+  },
+  {
+   "file": "assembly.ts",
+   "name": "contexts",
+   "kind": "Map",
+   "scope": "assembleIcmV2Driver",
+   "disposition": "dedup-own-delete",
+   "reason": "context-hook chain; deleted only by its own job; contributions checked at emission"
+  },
+  {
+   "file": "cache-anchor.ts",
+   "name": "tables",
+   "kind": "WeakMap",
+   "scope": "module",
+   "disposition": "object-keyed",
+   "reason": "WeakMap keyed by a view object"
+  },
+  {
+   "file": "cache-anchor.ts",
+   "name": "entries",
+   "kind": "WeakMap",
+   "scope": "createCacheAnchors",
+   "disposition": "entry-keyed",
+   "reason": "WeakMap<Slot>"
+  },
+  {
+   "file": "cold-decode.ts",
+   "name": "shareOff",
+   "kind": "let",
+   "scope": "module",
+   "disposition": "test-seam",
+   "reason": "test switch"
+  },
+  {
+   "file": "cold-decode.ts",
+   "name": "offerPlant",
+   "kind": "let",
+   "scope": "module",
+   "disposition": "test-seam",
+   "reason": "test plant"
+  },
+  {
+   "file": "cold-selection.ts",
+   "name": "ownApplicationAdvanceOff",
+   "kind": "let",
+   "scope": "module",
+   "disposition": "test-seam",
+   "reason": "test switch"
+  },
+  {
+   "file": "cold-selection.ts",
+   "name": "quietExactProofOff",
+   "kind": "let",
+   "scope": "module",
+   "disposition": "test-seam",
+   "reason": "test switch"
+  },
+  {
+   "file": "cold-selection.ts",
+   "name": "testObserver",
+   "kind": "let",
+   "scope": "module",
+   "disposition": "test-seam",
+   "reason": "test observer"
+  },
+  {
+   "file": "cold-selection.ts",
+   "name": "pending",
+   "kind": "Map",
+   "scope": "createIcmV2RestoreSelection",
+   "disposition": "request-keyed",
+   "reason": "one preparation's selection: select() requires the exact PreRenderFacts; its job checks pending identity and the slot after each await"
+  },
+  {
+   "file": "cold-selection.ts",
+   "name": "warm",
+   "kind": "WeakMap",
+   "scope": "createIcmV2RestoreSelection",
+   "disposition": "entry-keyed",
+   "reason": "WeakMap<entry>"
+  },
+  {
+   "file": "cold-selection.ts",
+   "name": "forkSettled",
+   "kind": "WeakSet",
+   "scope": "createIcmV2RestoreSelection",
+   "disposition": "entry-keyed",
+   "reason": "WeakSet<entry>"
+  },
+  {
+   "file": "cold-selection.ts",
+   "name": "held",
+   "kind": "WeakMap",
+   "scope": "createIcmV2RestoreSelection",
+   "disposition": "entry-keyed",
+   "reason": "WeakMap<entry>"
+  },
+  {
+   "file": "cold-selection.ts",
+   "name": "closed",
+   "kind": "let",
+   "scope": "createIcmV2RestoreSelection",
+   "disposition": "activation",
+   "reason": "activation flag"
+  },
+  {
+   "file": "driver-services.ts",
+   "name": "settlePlant",
+   "kind": "let",
+   "scope": "module",
+   "disposition": "test-seam",
+   "reason": "test plant"
+  },
+  {
+   "file": "driver-services.ts",
+   "name": "coldSeedOff",
+   "kind": "let",
+   "scope": "module",
+   "disposition": "test-seam",
+   "reason": "test switch"
+  },
+  {
+   "file": "driver-services.ts",
+   "name": "survival",
+   "kind": "Map",
+   "scope": "createIcmV2DriverServices",
+   "disposition": "request-keyed",
+   "reason": "A2 (r6 finding 2): one request's survival binding, written only by the projection that discovered a same-owner return; cleared at the next preparation, a set-aside and dispose"
+  },
+  {
+   "file": "driver-services.ts",
+   "name": "coldReads",
+   "kind": "Map",
+   "scope": "createIcmV2DriverServices",
+   "disposition": "core-evidence",
+   "reason": "a raw read with the capture cursor taken before it; the consumer redelivers changes after the cursor and scopes by its own view"
+  },
+  {
+   "file": "driver-services.ts",
+   "name": "coldDecodes",
+   "kind": "Map",
+   "scope": "createIcmV2DriverServices",
+   "disposition": "core-evidence",
+   "reason": "a decode offered for exactly one raw read (identity), matched by key on use"
+  },
+  {
+   "file": "driver-services.ts",
+   "name": "coldSeeds",
+   "kind": "Map",
+   "scope": "createIcmV2DriverServices",
+   "disposition": "core-evidence",
+   "reason": "a row-index seed ticket, released by identity"
+  },
+  {
+   "file": "driver-services.ts",
+   "name": "recoveryPrepared",
+   "kind": "WeakSet",
+   "scope": "createIcmV2DriverServices",
+   "disposition": "request-keyed",
+   "reason": "WeakSet<PreRenderFacts>"
+  },
+  {
+   "file": "driver-services.ts",
+   "name": "advancedOwn",
+   "kind": "Map",
+   "scope": "createIcmV2DriverServices",
+   "disposition": "revision-matched",
+   "reason": "the floor's own withholding revision; `applied` keeps a proof only for that exact revision"
+  },
+  {
+   "file": "driver-services.ts",
+   "name": "recoveryCandidates",
+   "kind": "Map",
+   "scope": "createIcmV2DriverServices",
+   "disposition": "entry-matched",
+   "reason": "each candidate names its entry (slot); qualifyOwn compares it to the current entry; released by identity"
+  },
+  {
+   "file": "driver-services.ts",
+   "name": "hookTokens",
+   "kind": "WeakMap",
+   "scope": "createIcmV2DriverServices",
+   "disposition": "request-keyed",
+   "reason": "WeakMap<context event>"
+  },
+  {
+   "file": "driver-services.ts",
+   "name": "currentHook",
+   "kind": "Map",
+   "scope": "createIcmV2DriverServices",
+   "disposition": "request-keyed",
+   "reason": "the current context hook's token, set synchronously at hook entry; a render publishes only while its token is current"
+  },
+  {
+   "file": "driver-services.ts",
+   "name": "hookCounter",
+   "kind": "let",
+   "scope": "createIcmV2DriverServices",
+   "disposition": "activation",
+   "reason": "monotonic token source"
+  },
+  {
+   "file": "floor.ts",
+   "name": "floorLocalPricingOn",
+   "kind": "let",
+   "scope": "module",
+   "disposition": "test-seam",
+   "reason": "test switch"
+  },
+  {
+   "file": "floor.ts",
+   "name": "floorCountPlant",
+   "kind": "let",
+   "scope": "module",
+   "disposition": "test-seam",
+   "reason": "test plant"
+  },
+  {
+   "file": "handover.ts",
+   "name": "handoverObservers",
+   "kind": "WeakMap",
+   "scope": "module",
+   "disposition": "activation",
+   "reason": "activation wiring keyed by the observed context"
+  },
+  {
+   "file": "lifecycle.ts",
+   "name": "owed",
+   "kind": "Map",
+   "scope": "createIcmV2Lifecycle",
+   "disposition": "entry-matched",
+   "reason": "each duty names its entry and enrollment; every use compares them"
+  },
+  {
+   "file": "lifecycle.ts",
+   "name": "pending",
+   "kind": "Map",
+   "scope": "createIcmV2Lifecycle",
+   "disposition": "dedup-own-delete",
+   "reason": "per-session reaction lane; deleted only by its own job"
+  },
+  {
+   "file": "lifetimes.ts",
+   "name": "sessions",
+   "kind": "Map",
+   "scope": "createSessionLifetimes",
+   "disposition": "registry",
+   "reason": "the session lifetime registry"
+  },
+  {
+   "file": "lifetimes.ts",
+   "name": "registries",
+   "kind": "WeakMap",
+   "scope": "module",
+   "disposition": "activation",
+   "reason": "activation wiring: the registry of an observed context"
+  },
+  {
+   "file": "lifetimes.ts",
+   "name": "cells",
+   "kind": "Map",
+   "scope": "class LifetimeCells",
+   "disposition": "lifetime",
+   "reason": "LifetimeCells' own storage, token-stamped"
+  },
+  {
+   "file": "loaded-state.ts",
+   "name": "normalizationReaders",
+   "kind": "WeakMap",
+   "scope": "module",
+   "disposition": "activation",
+   "reason": "activation wiring keyed by context"
+  },
+  {
+   "file": "maintenance.ts",
+   "name": "lastError",
+   "kind": "let",
+   "scope": "createDailyLogMaintenanceReporter",
+   "disposition": "activation",
+   "reason": "log maintenance reporter"
+  },
+  {
+   "file": "observation.ts",
+   "name": "management",
+   "kind": "Set",
+   "scope": "module",
+   "disposition": "constant",
+   "reason": "tool names"
+  },
+  {
+   "file": "observation.ts",
+   "name": "observations",
+   "kind": "WeakMap",
+   "scope": "createIcmV2Observation",
+   "disposition": "entry-keyed",
+   "reason": "WeakMap<entry>"
+  },
+  {
+   "file": "operator.ts",
+   "name": "handled",
+   "kind": "Set",
+   "scope": "module",
+   "disposition": "constant",
+   "reason": "command names"
+  },
+  {
+   "file": "owner.ts",
+   "name": "receiptTrustMs",
+   "kind": "let",
+   "scope": "module",
+   "disposition": "test-seam",
+   "reason": "test seam for the receipt trust window"
+  },
+  {
+   "file": "owner.ts",
+   "name": "sessions",
+   "kind": "Map",
+   "scope": "createIcmV2Owner",
+   "disposition": "registry",
+   "reason": "the entry registry: each entry is one lifetime"
+  },
+  {
+   "file": "owner.ts",
+   "name": "checkedTemplates",
+   "kind": "WeakSet",
+   "scope": "createIcmV2Owner",
+   "disposition": "entry-keyed",
+   "reason": "WeakSet<entry>"
+  },
+  {
+   "file": "owner.ts",
+   "name": "initializedPolicies",
+   "kind": "WeakSet",
+   "scope": "createIcmV2Owner",
+   "disposition": "entry-keyed",
+   "reason": "WeakSet<entry>"
+  },
+  {
+   "file": "owner.ts",
+   "name": "subagents",
+   "kind": "Map",
+   "scope": "createIcmV2Owner",
+   "disposition": "immutable-fact",
+   "reason": "Core's immutable parentage"
+  },
+  {
+   "file": "owner.ts",
+   "name": "runtimeReady",
+   "kind": "let",
+   "scope": "createIcmV2Owner",
+   "disposition": "activation",
+   "reason": "activation flag"
+  },
+  {
+   "file": "owner.ts",
+   "name": "closing",
+   "kind": "let",
+   "scope": "createIcmV2Owner",
+   "disposition": "activation",
+   "reason": "activation flag"
+  },
+  {
+   "file": "owner.ts",
+   "name": "activeHooks",
+   "kind": "Set",
+   "scope": "createIcmV2Owner",
+   "disposition": "activation",
+   "reason": "hook drain tracking"
+  },
+  {
+   "file": "owner.ts",
+   "name": "currentFacts",
+   "kind": "Map",
+   "scope": "createIcmV2Owner",
+   "disposition": "request-keyed",
+   "reason": "the current preparation's facts, set synchronously at hook entry; A2 (r6 finding 1): facts are published only while this is the preparation's own"
+  },
+  {
+   "file": "owner.ts",
+   "name": "contextPreparations",
+   "kind": "WeakMap",
+   "scope": "createIcmV2Owner",
+   "disposition": "request-keyed",
+   "reason": "WeakMap<PreRenderFacts>"
+  },
+  {
+   "file": "owner.ts",
+   "name": "skippedPreparations",
+   "kind": "Map",
+   "scope": "createIcmV2Owner",
+   "disposition": "request-keyed",
+   "reason": "written only while currentFacts is the preparation's own; consumed with the same compare"
+  },
+  {
+   "file": "owner.ts",
+   "name": "coldPreparations",
+   "kind": "Map",
+   "scope": "createIcmV2Owner",
+   "disposition": "dedup-own-delete",
+   "reason": "deleted only by its own call"
+  },
+  {
+   "file": "owner.ts",
+   "name": "registered",
+   "kind": "let",
+   "scope": "createIcmV2Owner",
+   "disposition": "activation",
+   "reason": "registration flag"
+  },
+  {
+   "file": "policy-event.ts",
+   "name": "bases",
+   "kind": "WeakMap",
+   "scope": "createPolicyEventWriter",
+   "disposition": "entry-keyed",
+   "reason": "WeakMap<entry>"
+  },
+  {
+   "file": "policy-view.ts",
+   "name": "reportedReadRefusals",
+   "kind": "Set",
+   "scope": "module",
+   "disposition": "log-dedupe",
+   "reason": "a refusal is logged once"
+  },
+  {
+   "file": "policy-view.ts",
+   "name": "NOT_COPIED",
+   "kind": "Set",
+   "scope": "module",
+   "disposition": "constant",
+   "reason": "property names"
+  },
+  {
+   "file": "policy-view.ts",
+   "name": "stageBPlant",
+   "kind": "let",
+   "scope": "module",
+   "disposition": "test-seam",
+   "reason": "test plant"
+  },
+  {
+   "file": "recovery-retention.ts",
+   "name": "perReadCap",
+   "kind": "let",
+   "scope": "module",
+   "disposition": "test-seam",
+   "reason": "test-adjustable cap"
+  },
+  {
+   "file": "request-driver.ts",
+   "name": "absentToastShown",
+   "kind": "let",
+   "scope": "module",
+   "disposition": "log-dedupe",
+   "reason": "process-wide toast once"
+  },
+  {
+   "file": "request-driver.ts",
+   "name": "factsBySession",
+   "kind": "Map",
+   "scope": "createIcmV2RequestDriver",
+   "disposition": "request-keyed",
+   "reason": "written only by the session's current preparation (owner checks currentFacts first); readers compare facts identity"
+  },
+  {
+   "file": "request-driver.ts",
+   "name": "drafts",
+   "kind": "WeakMap",
+   "scope": "createIcmV2RequestDriver",
+   "disposition": "entry-keyed",
+   "reason": "WeakMap<entry>"
+  },
+  {
+   "file": "request-driver.ts",
+   "name": "consumedFloor",
+   "kind": "WeakMap",
+   "scope": "createIcmV2RequestDriver",
+   "disposition": "entry-keyed",
+   "reason": "WeakMap<entry>"
+  },
+  {
+   "file": "request-driver.ts",
+   "name": "pendingAnchor",
+   "kind": "WeakMap",
+   "scope": "createIcmV2RequestDriver",
+   "disposition": "entry-keyed",
+   "reason": "WeakMap<entry>"
+  },
+  {
+   "file": "request-driver.ts",
+   "name": "zeroings",
+   "kind": "WeakMap",
+   "scope": "createIcmV2RequestDriver",
+   "disposition": "entry-keyed",
+   "reason": "WeakMap<entry>"
+  },
+  {
+   "file": "request-driver.ts",
+   "name": "noticeRows",
+   "kind": "WeakMap",
+   "scope": "createIcmV2RequestDriver",
+   "disposition": "entry-keyed",
+   "reason": "WeakMap<entry>"
+  },
+  {
+   "file": "request-driver.ts",
+   "name": "rowNotices",
+   "kind": "WeakMap",
+   "scope": "createIcmV2RequestDriver",
+   "disposition": "entry-keyed",
+   "reason": "WeakMap<entry>"
+  },
+  {
+   "file": "request-driver.ts",
+   "name": "appliedRow",
+   "kind": "WeakMap",
+   "scope": "createIcmV2RequestDriver",
+   "disposition": "entry-keyed",
+   "reason": "WeakMap<entry>"
+  },
+  {
+   "file": "request-driver.ts",
+   "name": "composedAt",
+   "kind": "WeakMap",
+   "scope": "createIcmV2RequestDriver",
+   "disposition": "object-keyed",
+   "reason": "WeakMap<notice>"
+  },
+  {
+   "file": "request-driver.ts",
+   "name": "probes",
+   "kind": "WeakMap",
+   "scope": "createIcmV2RequestDriver",
+   "disposition": "request-keyed",
+   "reason": "WeakMap<request messages>"
+  },
+  {
+   "file": "request-driver.ts",
+   "name": "captures",
+   "kind": "WeakMap",
+   "scope": "createIcmV2RequestDriver",
+   "disposition": "request-keyed",
+   "reason": "WeakMap<request messages>"
+  },
+  {
+   "file": "request-driver.ts",
+   "name": "absentLogged",
+   "kind": "Set",
+   "scope": "createIcmV2RequestDriver",
+   "disposition": "log-dedupe",
+   "reason": "logged once per session"
+  },
+  {
+   "file": "request-driver.ts",
+   "name": "floorReturns",
+   "kind": "Map",
+   "scope": "createIcmV2RequestDriver",
+   "disposition": "request-keyed",
+   "reason": "one load's floor returns, appended by Core's floor call and consumed by the same load's prepared (Core calls them in order)"
+  },
+  {
+   "file": "request-driver.ts",
+   "name": "preparedSnapshots",
+   "kind": "WeakMap",
+   "scope": "createIcmV2RequestDriver",
+   "disposition": "request-keyed",
+   "reason": "WeakMap<prepared input>"
+  },
+  {
+   "file": "reset-delivery.ts",
+   "name": "firstRows",
+   "kind": "WeakMap",
+   "scope": "createIcmV2ResetDelivery",
+   "disposition": "entry-keyed",
+   "reason": "WeakMap<policy>"
+  },
+  {
+   "file": "restoration-observation.ts",
+   "name": "sessions",
+   "kind": "Map",
+   "scope": "createRestorationObservation",
+   "disposition": "measurement",
+   "reason": "restoration measurement; writes compare the run's own observation object"
+  },
+  {
+   "file": "row-index.ts",
+   "name": "ICM_TOOLS",
+   "kind": "Set",
+   "scope": "module",
+   "disposition": "constant",
+   "reason": "tool names"
+  },
+  {
+   "file": "row-index.ts",
+   "name": "leafGetters",
+   "kind": "Map",
+   "scope": "module",
+   "disposition": "activation",
+   "reason": "field-name keyed cache, no session state"
+  },
+  {
+   "file": "row-index.ts",
+   "name": "leafSets",
+   "kind": "Map",
+   "scope": "module",
+   "disposition": "activation",
+   "reason": "field-name keyed cache, no session state"
+  },
+  {
+   "file": "row-index.ts",
+   "name": "latePlant",
+   "kind": "let",
+   "scope": "module",
+   "disposition": "test-seam",
+   "reason": "test plant"
+  },
+  {
+   "file": "row-index.ts",
+   "name": "demandPlant",
+   "kind": "let",
+   "scope": "module",
+   "disposition": "test-seam",
+   "reason": "test plant"
+  },
+  {
+   "file": "row-index.ts",
+   "name": "seedPlant",
+   "kind": "let",
+   "scope": "module",
+   "disposition": "test-seam",
+   "reason": "test plant"
+  },
+  {
+   "file": "row-index.ts",
+   "name": "sessions",
+   "kind": "Map",
+   "scope": "createRowIndex",
+   "disposition": "core-evidence",
+   "reason": "the stored-row index: Core rows with a generation and capture ticket; its header's owner and enrollment are checked on use"
+  },
+  {
+   "file": "row-index.ts",
+   "name": "closed",
+   "kind": "let",
+   "scope": "createRowIndex",
+   "disposition": "activation",
+   "reason": "activation flag"
+  },
+  {
+   "file": "snapshot-record.ts",
+   "name": "KEPT",
+   "kind": "Set",
+   "scope": "module",
+   "disposition": "constant",
+   "reason": "fields"
+  },
+  {
+   "file": "snapshot-record.ts",
+   "name": "NUMBER_KNOBS",
+   "kind": "Set",
+   "scope": "module",
+   "disposition": "constant",
+   "reason": "fields"
+  },
+  {
+   "file": "snapshot-record.ts",
+   "name": "HTTP_NAMED",
+   "kind": "Set",
+   "scope": "module",
+   "disposition": "constant",
+   "reason": "fields"
+  },
+  {
+   "file": "stale-status.ts",
+   "name": "OUTCOMES",
+   "kind": "Set",
+   "scope": "module",
+   "disposition": "constant",
+   "reason": "outcome names"
+  },
+  {
+   "file": "state-commit.ts",
+   "name": "applications",
+   "kind": "WeakMap",
+   "scope": "module",
+   "disposition": "entry-matched",
+   "reason": "the application registry (context, then session): a set-aside revokes its entry's application; a late begin is refused at its next check and finishes in its finally (a bounded wait for a successor, timing only)"
+  },
+  {
+   "file": "state-commit.ts",
+   "name": "applyingEntries",
+   "kind": "WeakMap",
+   "scope": "module",
+   "disposition": "entry-keyed",
+   "reason": "WeakMap<entry>"
+  },
+  {
+   "file": "state-commit.ts",
+   "name": "receiptDecisions",
+   "kind": "WeakMap",
+   "scope": "module",
+   "disposition": "entry-keyed",
+   "reason": "WeakMap<entry>"
+  },
+  {
+   "file": "state-commit.ts",
+   "name": "hookStarts",
+   "kind": "WeakMap",
+   "scope": "module",
+   "disposition": "object-keyed",
+   "reason": "WeakMap<hook input>"
+  },
+  {
+   "file": "state-commit.ts",
+   "name": "begun",
+   "kind": "WeakMap",
+   "scope": "module",
+   "disposition": "object-keyed",
+   "reason": "WeakMap<hook input>"
+  },
+  {
+   "file": "tools.ts",
+   "name": "defaults",
+   "kind": "let",
+   "scope": "registerManagementTools",
+   "disposition": "activation",
+   "reason": "tool registration"
+  },
+  {
+   "file": "tools.ts",
+   "name": "registration",
+   "kind": "let",
+   "scope": "registerManagementTools",
+   "disposition": "activation",
+   "reason": "tool registration"
+  },
+  {
+   "file": "tools.ts",
+   "name": "closing",
+   "kind": "let",
+   "scope": "registerManagementTools",
+   "disposition": "activation",
+   "reason": "tool registration"
+  },
+  {
+   "file": "withholding-recovery.ts",
+   "name": "fencePlant",
+   "kind": "let",
+   "scope": "module",
+   "disposition": "test-seam",
+   "reason": "test plant"
+  },
+  {
+   "file": "withholding-recovery.ts",
+   "name": "executeQualificationOff",
+   "kind": "let",
+   "scope": "module",
+   "disposition": "test-seam",
+   "reason": "test switch"
+  },
+  {
+   "file": "withholding-recovery.ts",
+   "name": "ownQualificationOff",
+   "kind": "let",
+   "scope": "module",
+   "disposition": "test-seam",
+   "reason": "test switch"
+  },
+  {
+   "file": "withholding-recovery.ts",
+   "name": "qualified",
+   "kind": "LifetimeCells",
+   "scope": "createWithholdingRecovery",
+   "disposition": "lifetime",
+   "reason": "A2 (r6 finding 5): a recovery qualification belongs to the lifetime that proved it; a job writes and deletes under the token it began with"
+  }
+ ]
+}

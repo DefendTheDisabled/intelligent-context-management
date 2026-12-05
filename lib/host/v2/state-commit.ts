@@ -7,6 +7,7 @@ import { encodeIcmV2State, decodeIcmV2State, type EncodedIcmV2State, type IcmV2S
 import { stableCanonicalJson } from "../../state/fingerprints"
 import type { RecordCore, CoreResult as CommitResult } from "./records/types"
 import { accountingDelta, admittedAccountingCorrection } from "./accounting-facts"
+import { IcmV2Superseded } from "./superseded"
 
 export interface IcmV2Application {
     dispatched: boolean
@@ -400,7 +401,13 @@ export async function settleIcmV2Normalization<Value extends IcmV2RevaluedState>
             !view.records.some((record) => record.createdSeq === commit.revision) &&
             stableCanonicalJson(JSON.parse(JSON.stringify(d.value))) === stableCanonicalJson(JSON.parse(JSON.stringify(value.delta)))
     })
+    // CP-ctx-103 A2 (review r6 finding 3): the one recovery decision, for a stale base and a lost acknowledgment alike.
+    // A correction is recovered or rebased only in the owner, enrollment and tenure of the view that composed it;
+    // otherwise the batch stops, and the lifetime now current works out for itself what is still owed.
+    const sameLifetime = (view: View) => view.owner === input.view.owner && view.enrolledSeq === input.view.enrolledSeq &&
+        !tenureChanged(view, tenureStartOf(input.view))
     const recovered = (view: View) => {
+        if (!sameLifetime(view)) return undefined
         const found = proof(view)
         if (!found || !view.state) return
         const state = decodeIcmV2State(view.state)
@@ -416,6 +423,7 @@ export async function settleIcmV2Normalization<Value extends IcmV2RevaluedState>
             base, tenure: tenureStartOf(input.view), author, state: value.state, delta: delta(), operation, check: operation.check, ownsReset: input.ownsReset,
             rebase: async (fresh) => {
                 operation.check()
+                if (!sameLifetime(fresh.view)) throw new IcmV2Superseded("ICM normalization was composed in an ended enrollment")
                 observed = recovered(fresh.view)
                 if (observed) return null
                 value = await revalue(fresh.view)
@@ -436,9 +444,8 @@ export async function settleIcmV2Normalization<Value extends IcmV2RevaluedState>
         const current = await context.view(sessionID, { presented: false, boundary: "latest" })
         operation.check()
         // CP-ctx-103 R6 (review r5 finding 6): a lost receipt is recovered only in the enrollment and tenure the write was
-        // composed in; a correction and a head state from another lifetime are never paired.
-        if (current.owner !== "icm" || current.enrolledSeq !== input.view.enrolledSeq || tenureChanged(current, tenureStartOf(input.view)))
-            throw error
+        // composed in; a correction and a head state from another lifetime are never paired (`recovered` decides).
+        if (current.owner !== "icm") throw error
         const observed = recovered(current)
         if (observed) return observed
         throw error

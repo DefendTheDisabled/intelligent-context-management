@@ -36,8 +36,17 @@ configuration schema are unchanged from trial.3.
   ICM continues that new enrollment from what it saved: its records and block numbering continue, while an open
   management phase, its staged queue and promotions do not carry over, as when a phase closes. This now holds
   however the return is first noticed, including when another ICM process handled it first.
+- **Work under way when ICM's hold on a session ends.** A return or takeover can arrive while ICM is still working
+  on the session: a preparation, a state write, an accounting or recovery step. Such work now changes nothing
+  that belongs to what follows: it publishes no request facts over a newer request's (which could choose the wrong
+  mode for that request), sends no notifications about its write to ICM's next state for the session, removes no
+  recovery check made after it, and pairs no saved correction with a later enrollment's state. A request whose
+  own figure first shows that OpenCode handed the session back to ICM still gets its figure and its overflow
+  floor, from the state it began with, without applying that state's staged queue; the next preparation starts
+  afresh. ICM keeps a list of the places it holds state per session, and its tests fail on any it has not
+  classified.
 - **After a failed preparation.** ICM adds its fallback system text only while OpenCode shows ICM managing the
-  session; for a session handed over or taken over, it adds nothing.
+  session and the plugin is still running; for a session handed over or taken over, it adds nothing.
 - **Block numbers.** ICM's new block numbers continue after the highest number on any record the session keeps,
   another plugin's included, so a number is not reused while its record survives.
 - **Documentation.** Switching to another context-management plugin requires removing ICM's entry: a disabled ICM

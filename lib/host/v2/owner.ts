@@ -71,6 +71,8 @@ export function createIcmV2Owner(
         /** Request-driver assembly supplies its synchronous observer here, so a
          * cold restore/label timeout cannot leave context with stale facts. */
         observeFacts?: (facts: PreRenderFacts) => void
+        /** CP-ctx-103 A2: a preparation of the session began (synchronously, before its first await). */
+        beginPreparation?: (facts: PreRenderFacts) => void
         /** R-77: before cold publication, product readers and labels.
          * Restoring record commits need no policy entry or K-8 write. */
         restoreAppliedCalls?: (facts: PreRenderFacts, cold: boolean) => Promise<void>
@@ -173,6 +175,9 @@ export function createIcmV2Owner(
                         cold = true
                     }
                 }
+                // CP-ctx-103 A2 (review r6 finding 1): the request facts are published only by the session's current
+                // preparation. One the refresh above outlived stops here: its facts would replace a newer request's.
+                if (closing || currentFacts.get(facts.sessionID) !== facts) return
                 options.observeFacts?.(facts)
                 // A returned lifecycle callback may still owe publication/queue cleanup.
                 // Retry in its existing lane before any reader or warm writer can use it,
@@ -282,6 +287,7 @@ export function createIcmV2Owner(
                 ready()
                 currentFacts.set(facts.sessionID, facts)
                 contextPreparations.set(facts, started)
+                options.beginPreparation?.(facts)
                 // This preparation can fail at the early revision gate, before
                 // the accounting kernel's own invalidation. Never retain old N.
                 if (existing?.policy) existing.policy.nextRequestEstimate = null

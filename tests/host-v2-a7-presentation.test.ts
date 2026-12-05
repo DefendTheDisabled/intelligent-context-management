@@ -1417,3 +1417,47 @@ test("F-1 (review F1-R1): a cold withholding-recovery valuation resolves its pol
         assert.deepEqual(h.logs.slice(before).filter((message) => /Reconstructed missing enrolled/.test(message)), [])
     } finally { await h.close(); binding() }
 })
+/** A bounded wait: a gate that is never reached fails the test instead of hanging it. */
+const within = <T>(promise: Promise<T>, what: string, ms = 10_000) => Promise.race([promise,
+    new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`timed out: ${what}`)), ms).unref())])
+
+test("CP-103 A2 (review r6 finding 5): a recovery job its lifetime outlived never deletes its successor's recovery check", async () => {
+    for (const arm of ["control: the same lifetime", "the lifetime ended while the job waited"] as const) {
+        const binding = setHostToolBinding(V2_HOST_BINDING), { t } = await regionWithholding()
+        let hold: Promise<void> | undefined, reached!: () => void
+        const h = await harness(undefined, { snapshot: t.fake.drive.snapshot(), reading: t.reading })
+        const s14 = createS14Fixture(() => h.core.drive.snapshot().rows, () => {})
+        const recovery = createWithholdingRecovery({ context: h.context, config: h.config, logger: h.logger,
+            getSlot: (sessionID) => h.owner.sessions.get(sessionID),
+            changes: async (input) => {
+                if (hold) { const gate = hold; hold = undefined; reached(); await gate }
+                return s14(input)
+            },
+            value: (...args) => h.services.accounting.valueRecovery(...args), changed: () => {} })
+        try {
+            const f = await h.prepare(t.reading)
+            await within(recovery.run(f), "the lifetime's recovery check")
+            assert.ok(recovery.qualification(SESSION), "a recovery check exists")
+            let release!: () => void
+            hold = new Promise<void>((resolve) => { release = resolve })
+            const arrived = new Promise<void>((resolve) => { reached = resolve })
+            const late = recovery.run(f).then(() => undefined, (error: unknown) => error) // waits on its change read
+            await within(arrived, "the job's change read")
+            if (arm === "control: the same lifetime") {
+                release(); await within(late, "the job")
+                assert.ok(recovery.qualification(SESSION), "control: the job keeps its own check")
+                continue
+            }
+            // The activation's set-aside ends the lifetime and revokes the job's application; a successor follows.
+            h.owner.setAside(SESSION)
+            const g = await within(h.prepare(t.reading), "the successor's preparation")
+            assert.ok(h.owner.sessions.get(SESSION)?.policy, "a fresh entry")
+            await within(recovery.run(g), "the successor's recovery check")
+            const successor = recovery.qualification(SESSION)
+            assert.ok(successor, "the successor qualified its recovery")
+            release()
+            assert.ok(await within(late, "the old job"), "the old job was refused")
+            assert.deepEqual(recovery.qualification(SESSION), successor, "the old job deleted nothing of the successor's")
+        } finally { recovery.dispose(); await h.close(); binding() }
+    }
+})

@@ -2,6 +2,7 @@ import type { Session } from "@opencode/schema/session"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import type { ContextDomain } from "./owner-contract"
 import type { CoreView, RecordCore } from "./records/types"
+import { bindSessionLifetimes, createSessionLifetimes } from "./lifetimes"
 
 export const ICM_NOT_MANAGING = "ICM is not managing this session now; it has been handed over to native compaction."
 type Body = { readonly id: string; readonly type: string; readonly status?: unknown; readonly metadata?: unknown }
@@ -177,13 +178,19 @@ export function lifetimeEnded(view: { readonly owner?: unknown; readonly enrolle
  * CP-ctx-103 R6: every Core view ICM reads arrives here, and in the same synchronous step, before any caller sees it,
  * a view that ends the current entry's lifetime (`lifetimeEnded` against `enrollment(id)`) sets that entry aside.
  * Code still holding the old entry then fails its own currency check (identity, or its application, which the
- * set-aside revokes) before it publishes. */
+ * set-aside revokes) before it publishes.
+ * CP-ctx-103 A2: the same step advances the session's lifetime registry (lifetimes.ts), entry or not, so a
+ * `LifetimeCells` holder drops what an ended lifetime's work writes later, cold work included. */
 export function observeHandoverContext(core: ContextDomain, setAside: (id: Session.ID, ended?: LifetimeEnd) => void,
     current: (id: Session.ID) => object | undefined, enrollment?: (id: Session.ID) => number | undefined): ContextDomain {
+    const lifetimes = createSessionLifetimes()
     const context: ContextDomain = { ...core,
         view: (async (...args: Parameters<ContextDomain["view"]>) => {
             const view = await core.view(...args)
             const id = args[0] as Session.ID
+            lifetimes.observe(id, view)
+            // The entry is ended by its own enrollment (R6), not by the registry's: the registry knows only the views
+            // this wrapper has seen, and an entry is the lifetime of the view that composed it.
             if (enrollment && current(id) !== undefined) {
                 const ended = lifetimeEnded(view, enrollment(id))
                 if (ended) setAside(id, ended)
@@ -197,6 +204,7 @@ export function observeHandoverContext(core: ContextDomain, setAside: (id: Sessi
             return result
         } }
     handoverObservers.set(context, { current, setAside })
+    bindSessionLifetimes(context, lifetimes)
     return context
 }
 

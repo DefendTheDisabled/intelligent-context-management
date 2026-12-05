@@ -1,0 +1,253 @@
+/**
+ * CP-ctx-103 A2 (review r6, GPT-6.2 Astra, Dec 5): work that outlives its lifetime cannot reach its successor.
+ * The lifetime registry and lifetime-scoped holders (lib/host/v2/lifetimes.ts), and the review's findings 1, 2 and 4
+ * on the services fixture and the C0 fake (pin 21e32117e2). Findings 3 and 5 are in host-v2-floor.test.ts and
+ * host-v2-a7-presentation.test.ts, beside their fixtures.
+ */
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import { createFake } from "../.c0/packages/core/test/acf/context/fake"
+import { facts, SESSION, decodeRow } from "../.c0/packages/core/test/acf/context/suite"
+import { FOUNDATION_OWNER } from "../lib/host/v2/capability"
+import type { PreRenderFacts, View } from "../lib/host/v2/owner-contract"
+import { LifetimeCells, createSessionLifetimes, sessionLifetimes } from "../lib/host/v2/lifetimes"
+import { createAppliedCallReconciler } from "../lib/host/v2/applied-calls"
+import { createIcmV2SessionState } from "../lib/host/v2/session-state"
+import { createSessionState } from "../lib/state/state"
+import type { PolicyBasis } from "../lib/host/v2/policy-view"
+import type { ShellResultSpan } from "../lib/host/v2/shell-rows"
+import { harness, id, request } from "./host-v2-services-fixture"
+import { loadA3HostConversion } from "./host-v2-a3-phaseb-host"
+
+const raw = (core: ReturnType<typeof createFake>) => core.domain.view(SESSION, { presented: false })
+
+/** Core hands the session back to native compaction and returns it to ICM, still registered here. */
+async function returnToIcm(h: Awaited<ReturnType<typeof harness>>) {
+    const before = await raw(h.core)
+    assert.ok(await h.core.drive.handover(), "ICM handed the session over")
+    assert.equal(await h.core.drive.enroll(facts()), true, "and Core returned it to ICM")
+    const after = await raw(h.core)
+    assert.ok(after.enrolledSeq! > before.enrolledSeq!, "a new enrollment, the same owner")
+}
+
+/** ICM hands over and leaves this place; another owner takes the session over. */
+async function takeOver(h: Awaited<ReturnType<typeof harness>>) {
+    assert.ok(await h.core.drive.handover())
+    await h.releaseOwnerPlace()
+    const z = await h.core.asOwner("fixture-z").register({ ...FOUNDATION_OWNER, owner: "fixture-z", owns: () => true } as any)
+    assert.equal(await h.core.drive.enroll(facts()), true)
+    assert.equal((await raw(h.core)).owner, "fixture-z")
+    return z
+}
+
+test("CP-103 A2: a session's lifetime ends at a set-aside, another owner, or a newer enrollment; a stale view ends nothing", () => {
+    const lifetimes = createSessionLifetimes(), id = "ses_lifetimes"
+    const first = lifetimes.token(id)
+    assert.equal(lifetimes.observe(id, { owner: "icm", enrolledSeq: 4 }), undefined, "the first view only records its enrollment")
+    assert.equal(lifetimes.current(id, first), true)
+    assert.equal(lifetimes.observe(id, { owner: "icm", enrolledSeq: 4 }), undefined, "the same enrollment: the same lifetime")
+    assert.equal(lifetimes.observe(id, { owner: "icm", enrolledSeq: 9 }), "returned", "a newer enrollment ends it")
+    assert.equal(lifetimes.current(id, first), false)
+    const second = lifetimes.token(id)
+    assert.equal(lifetimes.observe(id, { owner: "icm", enrolledSeq: 4 }), undefined, "a stale view ends nothing")
+    assert.equal(lifetimes.current(id, second), true)
+    assert.equal(lifetimes.observe(id, { owner: "fixture-z", enrolledSeq: 12 }), "not-managing", "another owner ends it")
+    const third = lifetimes.token(id)
+    assert.notEqual(third, second)
+    assert.equal(lifetimes.observe(id, { owner: "fixture-z", enrolledSeq: 12 }), "not-managing")
+    assert.equal(lifetimes.current(id, third), true, "the same other owner again ends nothing more")
+    assert.equal(lifetimes.observe(id, { owner: "icm", enrolledSeq: 15 }), "returned", "ICM's retake begins a new lifetime")
+    const fourth = lifetimes.token(id)
+    lifetimes.end(id)
+    assert.equal(lifetimes.current(id, fourth), false, "a set-aside ends it")
+    assert.equal(lifetimes.current("ses_other", lifetimes.token("ses_other")), true, "sessions are independent")
+})
+
+test("CP-103 A2: a lifetime-scoped holder drops what an ended lifetime's work writes or deletes", () => {
+    const lifetimes = createSessionLifetimes(), cells = new LifetimeCells<string>(lifetimes), id = "ses_cells"
+    const old = lifetimes.token(id)
+    assert.equal(cells.set(id, old, "old"), true)
+    lifetimes.end(id)
+    assert.equal(cells.get(id), undefined, "the ended lifetime's value is invisible")
+    const current = lifetimes.token(id)
+    assert.equal(cells.set(id, old, "late"), false, "a late write under the old token does nothing")
+    assert.equal(cells.get(id), undefined)
+    assert.equal(cells.set(id, current, "successor"), true)
+    cells.delete(id, old)
+    assert.equal(cells.get(id), "successor", "a late delete under the old token leaves the successor's value")
+    cells.delete(id, current)
+    assert.equal(cells.get(id), undefined, "the owner of a value deletes it")
+    assert.equal(cells.set(id, current, "again"), true)
+    cells.forget(id)
+    assert.equal(cells.get(id), undefined, "the lifecycle's own discard removes whatever is there")
+})
+
+test("CP-103 A2 (review r6 finding 1): a preparation the session has moved past publishes no request facts", async () => {
+    for (const arm of ["control: no newer preparation", "a newer preparation after a return"] as const) {
+        let hold: Promise<void> | undefined, reached!: () => void
+        const observed: PreRenderFacts[] = []
+        const h = await harness(undefined, {
+            // The refresh read of the first preparation samples the session now and answers late.
+            wrapView: (view) => async (...args) => {
+                const result = await view(...args)
+                const options = args[1] as { bodies?: boolean; boundary?: unknown } | undefined
+                if (hold && options?.bodies === true && typeof options.boundary === "object") {
+                    const gate = hold
+                    hold = undefined
+                    reached()
+                    await gate
+                }
+                return result
+            },
+            wrapObserveFacts: (observe) => (facts) => { observed.push(facts); observe(facts) },
+        })
+        try {
+            await h.prepare()
+            const head = await raw(h.core)
+            assert.ok((await h.core.domain.commit(SESSION, { base: head.revision, author: { kind: "operator" }, records: [] })).ok,
+                "a later revision makes the next preparation refresh its accounting")
+            let release!: () => void
+            hold = new Promise<void>((resolve) => { release = resolve })
+            const arrived = new Promise<void>((resolve) => { reached = resolve })
+            const first = h.prepare(undefined, { context: 120_000, input: 120_000, output: 200, auto: false, ceiling: 120_000 })
+            await arrived
+            let second: PreRenderFacts | undefined
+            if (arm === "a newer preparation after a return") {
+                await returnToIcm(h)
+                second = await h.prepare(undefined, { context: 900_000, input: 900_000, output: 200, auto: false, ceiling: 900_000 })
+                assert.equal(observed.at(-1), second, "the newer preparation published its facts")
+            }
+            release()
+            const late = await first
+            if (arm === "control: no newer preparation") {
+                assert.equal(observed.at(-1), late, "control: the session's current preparation publishes its facts")
+                continue
+            }
+            assert.equal(observed.at(-1), second, "the obsolete preparation published nothing over the newer request's facts")
+            assert.equal(observed.indexOf(late), -1, "and nothing at all")
+        } finally { await h.close() }
+    }
+})
+
+/** The request Core renders now, from the session's own presentation (withholding included). */
+function rendered(h: Awaited<ReturnType<typeof harness>>, f: PreRenderFacts, name: string) {
+    const presented = h.core.drive.present({}, f.model), host = loadA3HostConversion()
+    const converted = host.convert(presented.rows.map((row) => row.message), h.core.drive.snapshot().rows.map((row) => row.message), presented.labels, f.model)
+    const final = host.finish(converted.messages, presented.labels, converted.sources)
+    return { assistantMessageID: id(name), attempt: 0, request: request(final.messages), sources: final.sources }
+}
+const small = { context: 12_000, input: 12_000, output: 200, auto: false, ceiling: 12_000 }
+const liveWithholding = (view: View) => view.records.filter((entry) => !entry.retired && (entry.meta as { kind?: string } | undefined)?.kind === "withholding")
+
+test("CP-103 A2 (review r6 finding 2; director's conditions): a projection that discovers a same-owner return keeps its figure and floor on the old entry; a takeover gets no binding and no floor batch", async () => {
+    for (const arm of ["control: same enrollment", "same-owner return", "takeover"] as const) {
+        const h = await harness()
+        let other: { dispose(): Promise<void> } | undefined
+        try {
+            const f = await h.prepare(undefined, small)
+            const first = h.owner.sessions.get(SESSION)!
+            first.policy!.contextAwareness.managementPhaseActive = true
+            first.policy!.promotedCallIds.add("call_a2_grant")
+            if (arm === "same-owner return") await returnToIcm(h)
+            else if (arm === "takeover") other = await takeOver(h)
+            else assert.ok((await h.core.domain.commit(SESSION, { base: (await raw(h.core)).revision, author: { kind: "operator" }, records: [] })).ok)
+            const head = await raw(h.core)
+            const input = { ...f, revision: head.revision, ...rendered(h, f, `a2_${arm.length}`) }
+            // The real owner hook, Core's next call after the context hook. Its refresh read is the first view of the change.
+            const projection = await h.owner.registration.hooks.project(input as any)
+            assert.ok(projection.figure > 0, `${arm}: the request has its figure`)
+            if (arm === "control: same enrollment") {
+                assert.equal(h.owner.sessions.get(SESSION), first, "control: the entry stays")
+                assert.equal(projection.overTrigger, true)
+                continue
+            }
+            assert.equal(first.policy, null, `${arm}: the old entry was set aside where the view arrived`)
+            assert.equal(h.owner.sessions.has(SESSION), false, `${arm}: nothing is published for a successor`)
+            if (arm === "takeover") {
+                // Condition 1: no survival binding, so ICM proposes no floor on the old entry.
+                assert.equal(h.logs.some((text) => /survives on its ended lifetime/.test(text)), false, "no binding")
+                assert.throws(() => h.services.accounting.getFrame(SESSION), /not managing this session now/, "no slot to floor on")
+                const floor = await Promise.resolve(h.owner.registration.hooks.floor({ sessionID: SESSION, revision: head.revision, projected: projection.figure,
+                    tailSeq: head.rows.at(-1)!.seq, mode: "prepare" } as any)).catch(() => ({}))
+                assert.equal((floor as any).commit ?? (floor as any).fallback, undefined, "no floor batch from ICM")
+                continue
+            }
+            assert.equal(projection.overTrigger, true, "the near-limit request is over the trigger")
+            assert.ok(h.logs.some((text) => /survives on its ended lifetime/.test(text)), "the request is bound to its ended lifetime")
+            const frame = h.services.accounting.getFrame(SESSION)!
+            assert.equal(frame.queueQualified, false, "its frame applies no staged queue")
+            // Condition 2: the floor's withholding tiers still run on the binding, through Core's own floor round.
+            const before = liveWithholding(await h.core.domain.view(SESSION, { presented: false, bodies: true })).length
+            const floored = await h.core.drive.floor({ sessionID: SESSION, revision: head.revision, projected: projection.figure,
+                tailSeq: head.rows.filter((row) => row.type === "assistant").at(-1)!.seq, mode: "prepare" })
+            assert.equal(floored.floor.accepted, "commit", "the floor's batch is accepted")
+            assert.ok(liveWithholding(await h.core.domain.view(SESSION, { presented: false, bodies: true })).length > before, "and it withholds")
+            assert.equal(h.owner.sessions.has(SESSION), false, "still nothing published for a successor")
+            // The re-render: Core's next preparation ends the binding and restores a fresh entry; the request now fits.
+            const g = await h.prepare(undefined, small)
+            const successor = h.owner.sessions.get(SESSION)!
+            assert.notEqual(successor, first, "a fresh entry")
+            assert.equal(successor.policy!.contextAwareness.managementPhaseActive, false, "no phase carried")
+            assert.equal(successor.policy!.promotedCallIds.size, 0, "no grant carried")
+            assert.deepEqual(successor.policy!.stagedOps, [], "no queue carried")
+            const after = await raw(h.core)
+            const again = await h.owner.registration.hooks.project({ ...g, revision: after.revision, ...rendered(h, g, "a2_rerender") } as any)
+            assert.equal(again.overTrigger, false, `the request is sendable after the floor (figure ${again.figure})`)
+        } finally { await other?.dispose(); await h.close() }
+    }
+})
+
+test("CP-103 A2 (review r6 finding 4): an accepted applied-call write notifies only the work that is still current", async () => {
+    const call = (callID: string, name: string, input: object) => ({ type: "tool", id: callID, name,
+        state: { status: "completed", input, content: [{ type: "text", text: "body" }] }, time: { created: 1, completed: 2 } })
+    const fullInput = { targets: [{ id: "msg0001-abcdef", distillation: "retained findings and their warrant ".repeat(100) }] }
+    for (const arm of ["control: the same lifetime", "the lifetime ended during the write"] as const) {
+        const rows = [
+            { seq: 1, message: decodeRow({ id: id("a2_user"), type: "user", text: "goal", time: { created: 1 } }) },
+            { seq: 2, message: decodeRow({ id: id("a2_stage"), type: "assistant", agent: "build", model: facts().model,
+                content: [call("call_A2STAGE", "extract-distill", fullInput)], time: { created: 2, completed: 3 } }) },
+        ]
+        const core = createFake(rows, { sessionID: SESSION })
+        const entry = createIcmV2SessionState<PolicyBasis, ShellResultSpan>(); entry.policy = createSessionState(); entry.policy.sessionId = SESSION
+        let gate: Promise<void> | undefined, landed!: () => void
+        const accepted = new Promise<void>((resolve) => { landed = resolve })
+        const context = { ...core.domain, commit: async (sessionID: typeof SESSION, batch: any) => {
+            const result = await core.domain.commit(sessionID, batch)
+            if (gate && result.ok) { const wait = gate; gate = undefined; landed(); await wait }
+            return result
+        } }
+        const notified: string[] = []
+        const cfg = (await import("../lib/config")).deepCloneConfig((await import("../lib/config")).defaultConfig)
+        cfg.tools.settings.appliedCallPlaceholders = false // restore the existing placeholder below
+        const reconciler = createAppliedCallReconciler({ core: context as any, config: cfg,
+            select: () => ({ counter: { kind: "test", count: (text) => text.length, countBatch: (texts) => texts.join(" ").length }, suppressed: new Set() }),
+            track() {}, restored: () => { notified.push("restored") }, committed: () => { notified.push("committed") },
+            log() {}, warn() {} })
+        const handle = await core.domain.register({ ...FOUNDATION_OWNER, owns: async () => true } as any)
+        try {
+            await core.drive.enroll(facts())
+            const start = await raw(core)
+            assert.ok((await core.domain.commit(SESSION, { base: start.revision, author: { kind: "operator" }, records: [{
+                id: "a2_input", kind: "replace", field: "tool.input", target: { messageID: id("a2_stage"), callID: "call_A2STAGE" },
+                value: { targets: [{ id: "msg0001-abcdef", distillation: "applied product placeholder" }] },
+                meta: { v: 2, kind: "applied-call", counter: "old", basis: "character" },
+            }] })).ok)
+            let release!: () => void
+            gate = new Promise<void>((resolve) => { release = resolve })
+            const run = reconciler.preRender({ ...facts((await raw(core)).revision) } as any, entry as any)
+            await accepted
+            if (arm === "the lifetime ended during the write") {
+                // The activation's set-aside: the lifetime ends and its work is forgotten; a successor's work begins.
+                sessionLifetimes(context).end(SESSION)
+                reconciler.forget(SESSION)
+                reconciler.status(SESSION)
+            }
+            release()
+            await run
+            const restored = (await core.domain.view(SESSION, { presented: false, bodies: true })).records.find((record) => record.id === "a2_input")
+            assert.equal(restored?.retired?.reason, "owner", `${arm}: Core accepted the restoration either way`)
+            if (arm === "control: the same lifetime") assert.deepEqual(notified, ["committed", "restored"], "control: its work is notified")
+            else assert.deepEqual(notified, [], "the ended lifetime's work notifies nothing its successor reads")
+        } finally { reconciler.dispose(); await handle.dispose() }
+    }
+})

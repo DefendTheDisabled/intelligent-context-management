@@ -57,6 +57,7 @@ import {
     type Holdings,
 } from "./applied-call-display"
 import { compileRecordChange } from "./records/compile"
+import { LifetimeCells, sessionLifetimes } from "./lifetimes"
 export type { AppliedCallRestore, AppliedCallRestoredInput } from "./applied-call-restorations"
 export { readAppliedCallAccounting } from "./applied-call-restorations"
 export type {
@@ -549,7 +550,8 @@ export function createAppliedCallReconciler(options: {
     now?: () => number
     active?: () => boolean
 }) {
-    const work = new Map<Session.ID, Work>(),
+    // CP-ctx-103 A2: a session's work belongs to its lifetime; a job that outlives it finds no work of its own.
+    const work = new LifetimeCells<Work>(sessionLifetimes(options.core)),
         now = options.now ?? (() => performance.now())
     const observation = createRestorationObservation({ now, log: options.log })
     const get = (id: Session.ID) => {
@@ -564,7 +566,7 @@ export function createAppliedCallReconciler(options: {
                 seeded: false,
                 fallback: new Set(),
             }
-            work.set(id, current)
+            work.set(id, sessionLifetimes(options.core).token(id), current)
         }
         return current
     }
@@ -672,6 +674,9 @@ export function createAppliedCallReconciler(options: {
         } else {
             const fact = acceptedAppliedCallRestore(result.revision, inputs, batch)
             observation.accepted(run, result.revision, inputs, heads)
+            // CP-ctx-103 A2 (review r6 finding 4): Core's acceptance stands, but its local notifications belong to the
+            // work that wrote it. Once that work's lifetime has ended, its successor rebuilds from Core instead.
+            if (work.get(id) !== state || options.active?.() === false) return { ...result, batch }
             try {
                 options.committed?.(id, batch.base, result.revision, batch, view)
             } catch (error) {
@@ -789,7 +794,7 @@ export function createAppliedCallReconciler(options: {
             state.deferred = undefined
         },
         forget(sessionID: Session.ID) {
-            work.delete(sessionID)
+            work.forget(sessionID)
             observation.forget(sessionID)
         },
         dispose() {

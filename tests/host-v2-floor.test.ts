@@ -2446,6 +2446,42 @@ test("CP-103 R6 (review r5 finding 6): a lost receipt is recovered only in the e
     }
 })
 
+test("CP-103 A2 (review r6 finding 3): a stale-base recovery pairs a correction only with a head of the enrollment it was composed in", async () => {
+    for (const arm of ["control: same enrollment", "a same-owner return after the peer's correction"] as const) {
+        const { t, accepted, storedView } = await normalizedAcceptedFixture(), operation = beginIcmApplication(t.core.domain, SESSION, t.slot)
+        let peer: { revision: number } | undefined
+        const context: ContextDomain = { ...t.core.domain, commit: async (sid, batch) => {
+            if (!peer) {
+                // A peer ICM controller writes the same correction first; this writer's base is then stale.
+                const result = await t.core.domain.commit(sid, batch)
+                assert.ok(result.ok, "the peer's correction lands")
+                peer = result
+                if (arm !== "control: same enrollment") {
+                    const mark = await t.core.drive.handover()
+                    assert.ok(mark, "Core handed the session over")
+                    assert.equal(await t.core.drive.enroll(t.f()), true, "and returned it to ICM")
+                    // Another controller of the new enrollment stored the reset, so no reset is owed at the rebase.
+                    const returned = await t.core.domain.view(sid, { presented: false })
+                    assert.ok((await t.core.domain.commit(sid, { base: returned.revision, author: { kind: "preparation" }, records: [],
+                        state: encodeIcmV2State({ ...decodeIcmV2State(returned.state), compactionProcessedSeq: mark!.boundary.seq }) } as any)).ok)
+                }
+                return { ok: false, rejected: [{ code: "stale-base" }] } as any
+            }
+            return t.core.domain.commit(sid, batch)
+        } }
+        try {
+            const settle = settleIcmV2Normalization(context, SESSION, { view: storedView, revision: accepted.revision,
+                author: { kind: "preparation" }, operation, revalue: (view, revision) => t.accounting.revalue(SESSION, view, revision) })
+            if (arm === "control: same enrollment") {
+                const settled = await settle
+                assert.equal(settled.revision, peer!.revision, "control: the peer's correction is recovered on the stale base")
+                continue
+            }
+            await assert.rejects(settle, /ended enrollment/, "the batch stops: no receipt from one enrollment with a base from another")
+        } finally { operation.finish() }
+    }
+})
+
 test("R81 lifecycle before preparation keeps effective-E work coherent through context, growth and second restart", async () => {
     const { t, accepted } = await normalizedAcceptedFixture()
     let h = await servicesHarness((config) => Object.assign(config, t.c), { snapshot: t.core.drive.snapshot(), reading: t.f().reading })

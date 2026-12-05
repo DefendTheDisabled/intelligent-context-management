@@ -1,6 +1,7 @@
 import type { Session } from "@opencode/schema/session"
 import { commitRefusalMessage, lifetimeEnded, tenureStartOf } from "./handover"
 import { IcmV2Superseded } from "./superseded"
+import { sessionLifetimes, type LifetimeToken } from "./lifetimes"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import type { SessionState, StagedOperation } from "../../state/types"
 import { resolveEnrolledContextAwarenessPolicy, type ContextAwarenessConfig } from "../../config"
@@ -196,6 +197,7 @@ export function createIcmV2Lifecycle<
 }) {
     type Entry = IcmV2SessionState<Basis, Span>
     const { context, sessions, reader } = options
+    const lifetimes = sessionLifetimes(context)
     // A successful CAS can consume the invoker before its reaction loses the final
     // publication race. A fresh read cannot reconstruct that owed close. Retain only
     // its existing phase scope and captured completion callbacks in THIS coordinator.
@@ -232,6 +234,12 @@ export function createIcmV2Lifecycle<
         owed.delete(sessionID)
         if (entry) entry.policy = null
         sessions.delete(sessionID)
+        // CP-ctx-103 A2: a set-aside ends the session's lifetime: what its work writes later reaches no successor.
+        lifetimes.end(sessionID)
+    }
+    /** CP-ctx-103 A2: an entry is published only in the lifetime whose view composed it. */
+    const assertLifetime = (sessionID: Session.ID, token: LifetimeToken) => {
+        if (!lifetimes.current(sessionID, token)) throw new IcmV2Superseded("ICM lifecycle publication belongs to an ended lifetime")
     }
     const assertOwned = (sessionID: Session.ID, previous: Entry | undefined) => {
         assertIcmReady(context, sessionID, previous)
@@ -434,6 +442,8 @@ export function createIcmV2Lifecycle<
         return entry
     }
     const restore = async (sessionID: Session.ID, view: View): Promise<Entry | null> => {
+        // CP-ctx-103 A2: `view` already arrived through the observer, so this is the lifetime it composes.
+        const token = lifetimes.token(sessionID)
         const previous = sessions.get(sessionID)
         let duty = owed.get(sessionID)
         if (duty && (duty.entry !== previous || view.owner !== "icm" || duty.enrolledSeq === undefined ||
@@ -466,6 +476,7 @@ export function createIcmV2Lifecycle<
         const publishObservation = await options.observe?.(sessionID, entry, current)
         const head = await context.view(sessionID, { presented: false, boundary: "latest" })
         assertPublication(sessionID, previous, entry, revision, head)
+        assertLifetime(sessionID, token)
         publishObservation?.()
         sessions.set(sessionID, entry)
         try { completeDuty(sessionID, entry, head, duty) }
@@ -510,6 +521,9 @@ export function createIcmV2Lifecycle<
         try {
             assertIcmReady(context, sessionID, entry)
             let view = await context.view(sessionID, { presented: false, boundary: "latest" })
+            // CP-ctx-103 A2: this view composes what the reaction publishes; its arrival has already ended any lifetime
+            // it shows to be over, so the token is the one it belongs to.
+            const token = lifetimes.token(sessionID)
             // Only a return re-admits: an entry set aside for any other reason (a handover, another owner) keeps the old
             // authority, which then refuses publication as before.
             if (previous && sessions.get(sessionID) !== previous && lifetimeEnded(view, previous.enrollment) === "returned") {
@@ -579,6 +593,7 @@ export function createIcmV2Lifecycle<
                 return
             }
             assertPublication(sessionID, authority, target, revision, head)
+            assertLifetime(sessionID, token)
             if (dead && !dead.current()) { target.reconcilePending = true; return }
             const held = cold ? undefined : target.ownerState
             if (!cold && !installed && resetOwed && target.policy) resetCompactedPolicy(target.policy)
