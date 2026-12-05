@@ -98,7 +98,7 @@ async function next(h: Fixture, result: string, id = "msg_after") {
 }
 
 describe("CP-ctx-094 C-2 — the bare status an applying execute made stale is withdrawn before Core shows it", () => {
-    it("POSITIVE: withdrawn by its exact receipt and key while waiting; never stored; the next request carries the current figure", async () => {
+    it("POSITIVE: withdrawn by its exact receipt and key while waiting; never stored; k+1 carries no pre-application figure and k+2 the current one", async () => {
         const { h, calls, result } = await applyScene()
         try {
             assert.match(result, /^Executed: 1 op, /)
@@ -111,11 +111,20 @@ describe("CP-ctx-094 C-2 — the bare status an applying execute made stale is w
             assert.deepEqual(call.waiting.filter((item) => item.id === call.input.noticeID).map((item) => item.key), ["prep:msg_execute"],
                 "the call names the waiting receipt Core minted for that key")
             assert.equal(waiting(h).some((item) => item.key === "prep:msg_execute"), false, "withdrawn: no longer waiting")
-            await next(h, result)
+            // Request k is msg_execute's; k+1 is msg_after's; k+2 is msg_next's. Stored notices are first shown at the
+            // next model call: the withdrawn one would have reached k+1, and the one k+1 composes reaches k+2.
+            const k1 = await next(h, result)
             assert.equal(rowFor(h, "prep:msg_execute"), undefined, "Core's next step boundary stores nothing for it")
+            assert.equal(JSON.stringify(k1.request.messages).includes(JSON.stringify(draft.text).slice(1, -1)), false,
+                "k+1 carries no pre-application figure")
             const fresh = waiting(h).find((item) => item.key === "prep:msg_after")
             assert.ok(fresh, "the next preparation composes and stores its own notice (here the phase close, with its figure)")
             assert.ok(figure(fresh.text) < figure(draft.text), `current ${fresh.text} below the withdrawn pre-application ${draft.text}`)
+            assert.equal(JSON.stringify(k1.request.messages).includes(JSON.stringify(fresh.text).slice(1, -1)), false,
+                "and not one request early: k+1 does not carry it")
+            await h.complete("msg_after", 40600, [{ type: "text", text: "continuing" }])
+            const k2 = await h.prepare("msg_next")
+            assert.ok(JSON.stringify(k2.request.messages).includes(JSON.stringify(fresh.text).slice(1, -1)), "k+2 carries the current figure")
             assert.deepEqual(stale(h).map((log) => [log.level, log.message, log.data.outcome]), [["info", "ICM stale status withdrawn", "withdrawn"]])
         } finally { await h.close() }
     })
