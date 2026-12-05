@@ -58,6 +58,14 @@ export function tenureStartOf(view: { readonly tenureStart?: unknown }): number 
     return typeof start === "number" && Number.isSafeInteger(start) && start > 0 ? start : null
 }
 
+/** CP-ctx-103 (review F1/F2): a takeover happened after `since`, an ICM lifetime's own enrollment or the revision
+ * a writer composed on. That lifetime is then an earlier owner's, even when ICM itself took the session back:
+ * its warm state, receipts and pending writes are not the current tenure's. A same-owner return sets no tenure. */
+export function takenOverSince(view: { readonly tenureStart?: unknown }, since: number | undefined): boolean {
+    const tenure = tenureStartOf(view)
+    return tenure !== null && since !== undefined && since < tenure
+}
+
 /** Call only AFTER the unscoped K-8/high-water census. No durable data is removed.
  * Notes leave with the cut and also without one, as rows and as record targets; pair bodies
  * through `scopeHandoverBodies`. Records and commits before the current tenure leave too, with or

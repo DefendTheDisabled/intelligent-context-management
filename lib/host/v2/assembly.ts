@@ -27,7 +27,7 @@ import { registerCompactDeliveryDefault } from "./model-defaults"
 import type { loadContextRuntime } from "./capability"
 import { createColdAdmitter, processColdAdmission } from "./cold-admission"
 import type { FloorFacts } from "./floor"
-import { ICM_NOT_MANAGING, observeHandoverContext, captureHandoverRefusal, readHandoverBoundary, isHandedOver } from "./handover"
+import { ICM_NOT_MANAGING, observeHandoverContext, captureHandoverRefusal, readHandoverBoundary, isHandedOver, takenOverSince } from "./handover"
 
 /** Phase B services are required, not no-op production defaults. The
  * reconciler installs the transform-time figure, applies v1 policy and makes the one fresh
@@ -248,14 +248,17 @@ export async function assembleIcmV2Driver(
         resources.push(await ctx.session.hook("context", (raw) => {
             const event = raw as IcmV2ContextEvent
             if (activation.closed || !installed) return Promise.resolve()
-            const paired = owner.claimContextPreparation(event)
+            const claim = owner.claimContextPreparation(event)
+            const paired = claim !== false
             // Interruption can abandon an unbudgeted context promise without cancelling its
             // RPC. Preserve this session's policy order; no lifecycle/state-writer mutex.
             const previous = contexts.get(event.sessionID) ?? Promise.resolve()
             const job = previous.catch(() => {}).then(async () => {
                 // Recheck R3.1: every hook releases the session's held recovery read first, on every path below.
                 services.beginContext?.(event)
-                if (!paired) {
+                // CP-ctx-103 review F1: an aged receipt may be an interrupted request's, not this one's; admit it
+                // as an unpaired event is admitted before contributing, and keep it paired if Core still agrees.
+                if (!paired || claim === "aged") {
                     const entry = getSlot(event.sessionID), policy = entry?.policy
                     if (!entry || !policy) return // never owned, or already parked
                     // A warm slot without this request's owned preparation can be
@@ -263,9 +266,10 @@ export async function assembleIcmV2Driver(
                     // cached system text, policy capture or stored contribution.
                     const refuse = captureHandoverRefusal(context, event.sessionID)
                     const view = await context.view(event.sessionID, { presented: false, boundary: "latest" })
-                    // CP-ctx-103 M5: another owner took the session over. Its enrollment follows the
-                    // handover mark, so the check below would pass; this entry is an earlier tenure.
-                    if (view.owner !== "icm") { refuse?.(); return }
+                    // CP-ctx-103 M5: another owner took the session over, or a takeover (ICM's own retake
+                    // included) followed this entry's enrollment. A takeover's enrollment follows the handover
+                    // mark, so the check below would pass; this entry is an earlier tenure.
+                    if (view.owner !== "icm" || takenOverSince(view, entry.accounting?.enrolledSeq)) { refuse?.(); return }
                     const boundary = await readHandoverBoundary(context, event.sessionID, view, true)
                     if (isHandedOver(view, boundary)) { refuse?.(); return }
                     if (activation.closed || getSlot(event.sessionID) !== entry || entry.policy !== policy) return

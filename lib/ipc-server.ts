@@ -53,6 +53,9 @@ export interface IcmIpcServerOptions {
         capture(sessionID: string, state: SessionState): IcmNativeCommandInvocation
         readMessages(sessionID: string, check?: () => void): Promise<WithParts[]>
         authorize(payload: IpcPayload, invocation?: IcmNativeCommandInvocation): Promise<IcmNativeCommandAuthority>
+        /** CP-ctx-103 review F3: before a read-only command answers from the warm slot, whether Core still shows
+         * this lifetime managing the session. False sets the slot aside. */
+        current?(sessionID: string): Promise<boolean>
     }
     config: PluginConfig
     logger: Logger
@@ -267,6 +270,11 @@ export function createIcmIpcServer(options: IcmIpcServerOptions): IcmIpcServer {
                     slog = logger.forSession(payload.sessionId)
 
                     const isAuthorityCommand = AUTHORITY_COMMANDS.has(payload.command)
+                    // CP-ctx-103 review F3: a read-only command's answer can reach the model through a shell; a slot
+                    // another owner's takeover left behind answers nothing. Authority commands prove ownership below.
+                    if (!isAuthorityCommand && options.native.current && !(await options.native.current(payload.sessionId))) {
+                        return reject("ICM has no runtime state for this session.")
+                    }
                     // Capture A synchronously, before either raw-history or invoker-proof I/O.
                     // The local mutation lane does not serialize owner/lifecycle replacement.
                     // Only an authority command reads raw history; a pure read takes none.

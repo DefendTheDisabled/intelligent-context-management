@@ -6,7 +6,7 @@ import { createIcmV2State, decodeIcmV2State, type IcmV2State } from "./state"
 import type { RecordApplicationValued } from "./records/tool-bridge"
 import type { IcmV2Application } from "./state-commit"
 import { accountingDelta, accountingPriceIndex } from "./accounting-facts"
-import { readHandoverBoundary, scopeToHandover } from "./handover"
+import { captureHandoverRefusal, ICM_NOT_MANAGING, readHandoverBoundary, scopeToHandover } from "./handover"
 
 export interface IcmV2NormalizationValue { readonly revision: number; readonly value: RecordApplicationValued }
 type NormalizationReader = (sessionID: Session.ID, view: View, state: IcmV2State, operation?: IcmV2Application) => Promise<readonly IcmV2NormalizationValue[]>
@@ -26,15 +26,14 @@ export function pendingIcmV2Normalizations(view: View, state: IcmV2State, bounda
     }).sort((a, b) => a.revision - b.revision)
 }
 
-/** CP-ctx-103: the census below is unscoped, so after an owner takeover it also reads another owner's
- * records, whose meta is that owner's. ICM's own block numbers count up from 1 and stay far below this
- * ceiling; a larger foreign `blockId` is ignored rather than pushing ICM's next block number out of range. */
-export const BLOCK_ID_CEILING = 2 ** 31 - 1
-/** The block number a record's meta contributes to the high-water, if any. */
+/** The block number a record's meta contributes to the high-water, if any. CP-ctx-103: after an owner
+ * takeover the census also reads another owner's records, whose meta is that owner's; their numbers count
+ * too. No ceiling (review F4): the census must count every number ICM can issue, and ICM's record view
+ * cannot tell its own records from another owner's, so a ceiling would let ICM reuse its own numbers above it. */
 export function censusBlockId(meta: unknown): number | undefined {
     if (!meta || typeof meta !== "object" || !("blockId" in meta)) return undefined
     const id = (meta as { readonly blockId?: unknown }).blockId
-    return typeof id === "number" && Number.isSafeInteger(id) && id <= BLOCK_ID_CEILING ? id : undefined
+    return typeof id === "number" && Number.isSafeInteger(id) ? id : undefined
 }
 
 /** Metadata-only and deliberately UNSCOPED: historical block numbers cannot be reused, including an
@@ -74,6 +73,12 @@ export async function loadIcmV2State(
     pricing = false,
     operation?: IcmV2Application,
 ) {
+    // CP-ctx-103 (review F2): another owner's saved state is not ICM's to decode. A writer's fresh read can meet
+    // one after a takeover, because Core refuses a stale base before it checks the owner.
+    if (view.owner !== undefined && view.owner !== "icm") {
+        captureHandoverRefusal(context, sessionID)?.()
+        throw new Error(ICM_NOT_MANAGING)
+    }
     const state = view.state ? decodeIcmV2State(view.state) : createIcmV2State()
     // Handover/return keeps historical records. Never reuse a live/retired bN;
     // this census must precede handover scoping of the record reader.

@@ -20,7 +20,7 @@ import { commitIcmV2StateRebased } from "./state-commit"
 import { observeStateOnlyAccountingCommit } from "./accounting-facts"
 import type { IcmV2State } from "./state"
 import { MISSING_INVOKER_MESSAGE } from "./shell"
-import { readHandoverBoundary, rejectHandedOver, scopeToHandover, commitRefusalMessage, captureHandoverRefusal } from "./handover"
+import { readHandoverBoundary, rejectHandedOver, scopeToHandover, commitRefusalMessage, captureHandoverRefusal, takenOverSince } from "./handover"
 
 type Proof = {
     source: "tool" | "session"
@@ -289,6 +289,19 @@ export function createIcmV2CommandServices(options: {
             if (activation.closed) return undefined
             const entry = options.getSlot(id as Session.ID)
             return entry?.policy ?? undefined
+        },
+        // CP-ctx-103 review F3: one metadata read since the entry's last known revision, no transcript. A slot that
+        // another owner's takeover (or ICM's own retake elsewhere) left behind is set aside instead of answering.
+        async current(id) {
+            if (activation.closed) return false
+            const entry = options.getSlot(id as Session.ID)
+            if (!entry?.policy) return false
+            const since = entry.latestViewRevision ?? entry.accounting?.expectedRevision
+            const view = await context.view(id as Session.ID, since === undefined || since === null
+                ? { presented: false, boundary: "latest" } : { presented: false, since })
+            if (view.owner === "icm" && !takenOverSince(view, entry.accounting?.enrolledSeq)) return true
+            if (options.getSlot(id as Session.ID) === entry) captureHandoverRefusal(context, id as Session.ID)?.()
+            return false
         },
         capture,
         async readMessages(id, check) {

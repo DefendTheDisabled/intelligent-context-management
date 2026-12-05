@@ -11,11 +11,16 @@ import type { View, ContextDomain } from "../lib/host/v2/owner-contract"
 import { FOUNDATION_OWNER } from "../lib/host/v2/capability"
 import { createIcmV2State } from "../lib/host/v2/state"
 import {
-    BLOCK_ID_CEILING, censusBlockId, loadIcmV2State, observeBlockHighWater, pendingIcmV2Normalizations,
+    censusBlockId, loadIcmV2State, observeBlockHighWater, pendingIcmV2Normalizations,
 } from "../lib/host/v2/loaded-state"
 import { ICM_NOT_MANAGING, observeHandoverContext, scopeToHandover, tenureStartOf } from "../lib/host/v2/handover"
 import { refreshAccountingFacts } from "../lib/host/v2/accounting-facts"
 import { readPolicyView } from "../lib/host/v2/policy-view"
+import { createPolicyEventWriter } from "../lib/host/v2/policy-event"
+import { createIcmV2CommandServices } from "../lib/host/v2/command-services"
+import { decodeIcmV2State, encodeIcmV2State } from "../lib/host/v2/state"
+import { createShellEnvironment, shellMayReceiveIpc } from "../lib/host/v2/shell"
+import { createIcmIpcServer } from "../lib/ipc-server"
 import { harness, id, initialRows } from "./host-v2-services-fixture"
 
 // One session's history after ICM -> (same-owner handover at 2, return) -> ICM's commit and block at 4 ->
@@ -90,6 +95,8 @@ test("CP-103 S4: a rewind that removed the latest mark does not revive the earli
     assert.equal(loaded.state.normalizationsAdoptedThrough, 0, "a fresh start adopts nothing from the earlier tenure")
     // The unscoped census still counts the earlier tenure's block: ICM's next block is b4, never a reused b3.
     assert.equal(loaded.state.blockLabelHighWater, 3)
+    await assert.rejects(loadIcmV2State(bodies, SESSION, { ...view, owner: "fixture-z", state: { version: 5, blob: {} } } as View),
+        /not managing this session now/, "another owner's state is never decoded as ICM's (review F2)")
 })
 
 test("CP-103 S4: accounting facts after a takeover hold only the current tenure", () => {
@@ -105,21 +112,17 @@ test("CP-103 S4: accounting facts after a takeover hold only the current tenure"
     assert.deepEqual([...control.accounting.retired], ["rec_tenure1_block"])
 })
 
-test("CP-103 block-ID ceiling: a foreign blockId above it cannot move ICM's high-water", () => {
+test("CP-103 block numbers: the census counts every safe-integer blockId, foreign ones included (review F4)", () => {
     const census = (...ids: unknown[]) => {
         const state = createIcmV2State()
         observeBlockHighWater(state, { records: ids.map((blockId, i) => ({ id: `r${i}`, meta: { blockId } })) } as any)
         return state.blockLabelHighWater
     }
-    assert.equal(census(7, BLOCK_ID_CEILING + 1, 2 ** 40, Number.MAX_SAFE_INTEGER, "9", 1.5), 7)
-    assert.equal(census(7, BLOCK_ID_CEILING), BLOCK_ID_CEILING, "the ceiling itself still counts")
-    assert.equal(censusBlockId({ blockId: 2 ** 40 }), undefined)
+    assert.equal(census(7, 2 ** 31, "9", 1.5), 2 ** 31, "no ceiling: ICM cannot tell its own numbers from another owner's")
+    assert.equal(census(7, Number.MAX_SAFE_INTEGER + 2), 7, "an unsafe integer is not a block number")
     assert.equal(censusBlockId(null), undefined)
     assert.equal(censusBlockId({ kind: "foreign" }), undefined)
     assert.equal(censusBlockId({ blockId: 12 }), 12)
-    // Control: the predicate before this CP counted any safe integer.
-    const before = (meta: any) => typeof meta?.blockId === "number" && Number.isSafeInteger(meta.blockId) ? meta.blockId : undefined
-    assert.equal(before({ blockId: Number.MAX_SAFE_INTEGER }), Number.MAX_SAFE_INTEGER)
 })
 
 // --- On the C0 fake's own takeover driver (pin 21e32117e2). ---
@@ -145,7 +148,7 @@ const ordinals = (view: View) => new Map(view.rows.map((row) => [row.id as strin
 
 test("CP-103 takeover Z -> ICM: a fresh start; the other owner's history is released and fenced; IDs and block numbers continue", async () => {
     const core = createFake(initialRows(), { sessionID: SESSION })
-    await tenure(core, "fixture-z", [block("z-block", 5), block("z-huge", 2 ** 40, id("goal"))])
+    await tenure(core, "fixture-z", [block("z-block", 5), { kind: "carrier", id: "z-other", anchor: id("goal"), text: "z-other", meta: { note: "z" } }])
     const before = ordinals(await raw(core))
     const h = await harness(undefined, { core }) // ICM registers; the next load takes the session over
     try {
@@ -154,11 +157,11 @@ test("CP-103 takeover Z -> ICM: a fresh start; the other owner's history is rele
         assert.equal(typeof taken.tenureStart, "number")
         assert.equal(taken.enrolledSeq, taken.tenureStart)
         assert.deepEqual(taken.records.map((record) => [record.id, record.retired?.reason]),
-            [["z-block", "released"], ["z-huge", "released"]])
+            [["z-block", "released"], ["z-other", "released"]])
         await h.prepare()
         const entry = h.owner.sessions.get(SESSION)!
         assert.ok(entry.policy, "ICM prepared the session it took over")
-        assert.equal(entry.ownerState.blockLabelHighWater, 5, "an in-range foreign block number counts; 2^40 does not")
+        assert.equal(entry.ownerState.blockLabelHighWater, 5, "the other owner's block number counts")
         assert.equal(entry.policy.outputAuthority.nextCompressBlockId, 6)
         const read = await readPolicyView(h.context, SESSION, entry, h.config, h.logger)
         assert.deepEqual(read.basis.view.records, [], "the earlier owner's records are history, not ICM's")
@@ -263,5 +266,210 @@ test("CP-103 M5: a policy read refuses and parks a session another owner took ov
             }
             await z?.dispose()
         } finally { await h.close() }
+    }
+})
+
+// --- Review findings (GPT-6.2 Sol and GLM-5.3 reviews, Dec 4), adapted from the reviewers' probes. ---
+
+test("CP-103 takeover: ICM never reuses its own block number above 2^31 after ICM -> Z -> ICM (review F4)", async () => {
+    const core = createFake(initialRows(), { sessionID: SESSION })
+    await tenure(core, "fixture-z", [block("z-high", 2 ** 31 - 1)])
+    await tenure(core, "icm", [block("icm-high", 2 ** 31)]) // the number ICM issues next after that census
+    await tenure(core, "fixture-y", [])
+    const h = await harness(undefined, { core })
+    try {
+        await h.prepare()
+        assert.equal(h.owner.sessions.get(SESSION)!.policy!.outputAuthority.nextCompressBlockId, 2 ** 31 + 1)
+    } finally { await h.close() }
+})
+
+const deferred = () => {
+    let resolve!: () => void
+    const promise = new Promise<void>((done) => { resolve = done })
+    return { promise, resolve }
+}
+/** A preparation's state event write, held just before its first Core write, as a slow write can be. */
+async function heldWriter() {
+    const entered = deferred(), resume = deferred()
+    let hold = false
+    const h = await harness(undefined, { wrapCommit: (commit) => async (sessionID, batch) => {
+        if (hold) { hold = false; entered.resolve(); await resume.promise }
+        return commit(sessionID, batch)
+    } })
+    await h.prepare()
+    const entry = h.owner.sessions.get(SESSION)!
+    entry.policy!.checkpointEpoch += 1
+    const current = (sessionID: typeof SESSION) => h.owner.sessions.get(sessionID)
+    const wrapped = observeHandoverContext(h.context, (sessionID) => h.owner.setAside(sessionID, ICM_NOT_MANAGING),
+        (sessionID) => current(sessionID)?.policy ?? undefined)
+    const write = createPolicyEventWriter(wrapped, h.logger, { active: () => true, getSlot: current })
+    const start = (held = true) => {
+        hold = held
+        return write(SESSION, entry).then((accepted) => ({ accepted }), (error) => ({ error: String(error).slice(0, 200) }))
+    }
+    return { h, entry, start, entered, resume }
+}
+
+test("CP-103 review F2: a held write meeting another owner's takeover is refused undecoded and its entry set aside", async () => {
+    for (const arm of ["same owner", "taken over"] as const) {
+        const w = await heldWriter()
+        let z: Awaited<ReturnType<typeof otherOwner>> | undefined
+        try {
+            const outcome = w.start()
+            await w.entered.promise
+            if (arm === "same owner") {
+                const moved = await w.h.core.domain.commit(SESSION, { base: (await raw(w.h.core)).revision,
+                    author: { kind: "operator" }, records: [] })
+                assert.ok(moved.ok)
+                w.resume.resolve()
+                assert.deepEqual(await outcome, { accepted: true }, "control: a same-owner stale base still rebases")
+                continue
+            }
+            assert.ok(await w.h.core.drive.handover())
+            await w.h.releaseOwnerPlace()
+            z = await otherOwner(w.h.core, "fixture-z")
+            assert.equal(await w.h.core.drive.enroll(facts()), true)
+            const foreign = { version: 5, blob: { foreign: true } }
+            assert.ok((await w.h.core.asOwner("fixture-z").commit(SESSION, { base: (await raw(w.h.core)).revision,
+                author: { kind: "operator" }, records: [], state: foreign } as any)).ok)
+            w.resume.resolve()
+            assert.deepEqual(await outcome, { accepted: false }, "no codec error from the other owner's state")
+            assert.deepEqual((await raw(w.h.core)).state, foreign, "the other owner's state is untouched")
+            assert.equal(w.h.owner.sessions.has(SESSION), false, "the earlier lifetime is set aside")
+        } finally { w.resume.resolve(); await z?.dispose(); await w.h.close() }
+    }
+})
+
+test("CP-103 review F2: a held write cannot land in ICM's new tenure after ICM -> Z -> ICM", async () => {
+    const w = await heldWriter()
+    let z: Awaited<ReturnType<typeof otherOwner>> | undefined, retake: Awaited<ReturnType<typeof otherOwner>> | undefined
+    try {
+        const oldEnrollment = (await raw(w.h.core)).enrolledSeq!
+        const outcome = w.start()
+        await w.entered.promise
+        assert.ok(await w.h.core.drive.handover())
+        await w.h.releaseOwnerPlace()
+        z = await otherOwner(w.h.core, "fixture-z")
+        assert.equal(await w.h.core.drive.enroll(facts()), true)
+        const mark = await w.h.core.drive.handover()
+        assert.ok(mark)
+        await z.dispose(); z = undefined
+        retake = await otherOwner(w.h.core, "icm") // ICM's new tenure, elsewhere
+        assert.equal(await w.h.core.drive.enroll(facts()), true)
+        const view = await raw(w.h.core)
+        assert.ok(view.tenureStart! > oldEnrollment)
+        const fresh = await w.h.core.domain.commit(SESSION, { base: view.revision, author: { kind: "operator" }, records: [],
+            state: encodeIcmV2State({ ...createIcmV2State(), writerSessionID: SESSION, compactionProcessedSeq: mark!.boundary.seq }) })
+        assert.ok(fresh.ok)
+        w.resume.resolve()
+        assert.deepEqual(await outcome, { accepted: false })
+        const now = await raw(w.h.core)
+        assert.deepEqual({ checkpoint: decodeIcmV2State(now.state).checkpointEpoch, revision: now.revision },
+            { checkpoint: 0, revision: (fresh as { revision: number }).revision }, "nothing written into the new tenure")
+        assert.equal(w.h.owner.sessions.has(SESSION), false)
+    } finally { w.resume.resolve(); await retake?.dispose(); await z?.dispose(); await w.h.close() }
+})
+
+/** The command services over an observed context, as activation wires them. */
+const commandsFor = (h: Awaited<ReturnType<typeof harness>>) => {
+    const getSlot = (sessionID: typeof SESSION) => h.owner.sessions.get(sessionID)
+    const context = observeHandoverContext(h.context, (sessionID) => h.owner.setAside(sessionID, ICM_NOT_MANAGING),
+        (sessionID) => getSlot(sessionID)?.policy ?? undefined)
+    return createIcmV2CommandServices({ context, getSlot, config: h.config, logger: h.logger, activation: { closed: false } })
+}
+/** ICM hands over and leaves this place; Z takes over; optionally Z hands over and ICM takes it back elsewhere. */
+async function moveAway(h: Awaited<ReturnType<typeof harness>>, retakeElsewhere: boolean) {
+    assert.ok(await h.core.drive.handover())
+    await h.releaseOwnerPlace()
+    const z = await otherOwner(h.core, "fixture-z")
+    assert.equal(await h.core.drive.enroll(facts()), true)
+    if (!retakeElsewhere) return [z]
+    assert.ok(await h.core.drive.handover())
+    await z.dispose()
+    const icm = await otherOwner(h.core, "icm")
+    assert.equal(await h.core.drive.enroll(facts()), true)
+    return [icm]
+}
+
+test("CP-103 review F2: a command's policy read after ICM took the session back elsewhere sets the old entry aside", async () => {
+    const h = await harness()
+    let handles: { dispose(): Promise<void> }[] = []
+    try {
+        await h.prepare()
+        const commands = commandsFor(h), old = h.owner.sessions.get(SESSION)!
+        assert.ok((await commands.readMessages(SESSION)).length, "control: the same tenure reads")
+        old.policy!.contextAwareness.managementPhaseActive = true
+        handles = await moveAway(h, true)
+        assert.equal((await raw(h.core)).owner, "icm")
+        await assert.rejects(commands.readMessages(SESSION), /superseded/)
+        assert.equal(h.owner.sessions.has(SESSION), false, "the earlier tenure's entry, open phase included, is set aside")
+    } finally { for (const handle of handles) await handle.dispose(); await h.close() }
+})
+
+test("CP-103 review F3: a read-only command answers only while Core shows this lifetime managing the session", async () => {
+    for (const arm of ["owned", "taken over", "retaken elsewhere"] as const) {
+        const h = await harness()
+        let handles: { dispose(): Promise<void> }[] = []
+        try {
+            await h.prepare()
+            const commands = commandsFor(h)
+            if (arm !== "owned") handles = await moveAway(h, arm === "retaken elsewhere")
+            assert.equal(await commands.current!(SESSION), arm === "owned", arm)
+            assert.equal(h.owner.sessions.has(SESSION), arm === "owned", `${arm}: entry kept only while current`)
+        } finally { for (const handle of handles) await handle.dispose(); await h.close() }
+    }
+})
+
+test("CP-103 review F3: a shell's icm-cmd context-status gives no earlier tenure's readout after a takeover", async () => {
+    for (const takeover of [false, true]) {
+        const h = await harness()
+        let handles: { dispose(): Promise<void> }[] = []
+        try {
+            await h.prepare()
+            const native = commandsFor(h)
+            if (takeover) handles = await moveAway(h, false)
+            let fetch!: (request: Request) => Promise<Response>
+            const previous = (globalThis as any).Bun
+            let server: ReturnType<typeof createIcmIpcServer>
+            try {
+                ;(globalThis as any).Bun = { serve(input: { fetch: typeof fetch }) {
+                    fetch = input.fetch
+                    return { port: 9999, stop() {}, unref() {} }
+                } }
+                server = createIcmIpcServer({ native, config: h.config, logger: h.logger, client: {} })
+            } finally { (globalThis as any).Bun = previous }
+            try {
+                const shell = { source: { type: "session" as const, sessionID: SESSION, messageID: id("user_shell") },
+                    env: {} as Record<string, string> }
+                createShellEnvironment({ url: server.url, mint: server.mint, runtime: "rt", cli: "cli", shim: "shim" },
+                    (event) => shellMayReceiveIpc(event, (sessionID) => !!h.owner.sessions.get(sessionID as typeof SESSION)?.policy),
+                    "win32", {})(shell)
+                const response = await fetch(new Request(`${server.url}/command`, { method: "POST",
+                    headers: { authorization: `Bearer ${shell.env.ICM_IPC_TOKEN}` },
+                    body: JSON.stringify({ command: "context-status", args: [], sessionId: SESSION }) }))
+                const body = await response.json() as { success: boolean; message: string }
+                if (!takeover) assert.equal(body.success, true, "control: the owner's own status answers")
+                else {
+                    assert.equal(body.success, false, `no earlier-tenure readout: ${body.message}`)
+                    assert.equal(h.owner.sessions.has(SESSION), false)
+                }
+            } finally { server.stop() }
+        } finally { for (const handle of handles) await handle.dispose(); await h.close() }
+    }
+})
+
+test("CP-103 review F2: an entry's next state write after a takeover is refused undecoded and the entry set aside", async () => {
+    for (const arm of ["taken over", "retaken elsewhere"] as const) {
+        const w = await heldWriter()
+        let handles: { dispose(): Promise<void> }[] = []
+        try {
+            assert.deepEqual(await w.start(false), { accepted: true }, "control: the entry's own write lands")
+            handles = await moveAway(w.h, arm === "retaken elsewhere")
+            const before = (await raw(w.h.core)).state
+            w.entry.policy!.checkpointEpoch += 1
+            assert.deepEqual(await w.start(false), { accepted: false }, arm)
+            assert.deepEqual((await raw(w.h.core)).state, before, `${arm}: nothing written`)
+            assert.equal(w.h.owner.sessions.has(SESSION), false, `${arm}: the earlier lifetime is set aside`)
+        } finally { for (const handle of handles) await handle.dispose(); await w.h.close() }
     }
 })

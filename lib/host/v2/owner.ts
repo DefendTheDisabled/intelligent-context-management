@@ -25,6 +25,17 @@ import { createIcmV2Lifecycle, type IcmV2LifecycleReader, type LifecycleLog } fr
 import { accountingRefreshNeeded, ensureAccountingFacts } from "./accounting-facts"
 import { awaitIcmApplication, icmApplication, icmApplicationRunning, IcmV2ReadinessDeclined, ICM_HOOK_WAIT_SHARE, markIcmHookStart } from "./state-commit"
 
+/** CP-ctx-103 review F1: a preRender's receipt pairs its context event without a Core read only this long after
+ * the preRender began; an older receipt is re-admitted against Core's current owner and tenure first. An ordinary
+ * preparation reaches its context event well within this; another owner's takeover in between takes far longer. */
+export const ICM_CONTEXT_RECEIPT_TRUST_MS = 30_000
+let receiptTrustMs = ICM_CONTEXT_RECEIPT_TRUST_MS
+/** Test-only: the receipt trust window (0 re-admits every paired event); undefined restores the default. */
+export function setContextReceiptTrustForTests(ms?: number): void {
+    if (process.env.ICM_TEST_RAW_FREEZE !== "1") throw new Error("setContextReceiptTrustForTests is test-only")
+    receiptTrustMs = ms ?? ICM_CONTEXT_RECEIPT_TRUST_MS
+}
+
 export type IcmV2OwnerSession = IcmV2SessionState<PolicyBasis, ShellResultSpan>
 export type IcmV2RequestHooks = Omit<OwnerHooks, "lifecycle">
 
@@ -96,7 +107,8 @@ export function createIcmV2Owner(
     // One-use pairing receipts, not an ownership cache. Core calls preRender for
     // every owned preparation and never for a native one; keep currentFacts intact
     // for the existing late-hook fences after context consumes its receipt.
-    const contextPreparations = new WeakSet<PreRenderFacts>()
+    // Each receipt keeps the time its preRender began (CP-ctx-103 review F1: see claimContextPreparation).
+    const contextPreparations = new WeakMap<PreRenderFacts, number>()
     // A preparation skipped behind a running own application keeps its work: once that application stops,
     // the request's capture runs it before capturing (or a management tool does), as the hook would have.
     const skippedPreparations = new Map<Session.ID, { facts: PreRenderFacts; run: () => Promise<void> }>()
@@ -260,7 +272,7 @@ export function createIcmV2Owner(
             const call = timed("preRender", async () => {
                 ready()
                 currentFacts.set(facts.sessionID, facts)
-                contextPreparations.add(facts)
+                contextPreparations.set(facts, started)
                 // This preparation can fail at the early revision gate, before
                 // the accounting kernel's own invalidation. Never retain old N.
                 if (existing?.policy) existing.policy.nextRequestEstimate = null
@@ -376,11 +388,17 @@ export function createIcmV2Owner(
                 }
             })
         },
-        claimContextPreparation(event: Pick<PreRenderFacts, "sessionID" | "agent" | "model">): boolean {
+        /** Whether this context event follows ICM's own preRender of it: false, or "fresh", or "aged" when the
+         * receipt is older than ICM_CONTEXT_RECEIPT_TRUST_MS. A receipt names no preparation (Core's context event
+         * carries no preparation identity), so an interrupted request's unconsumed receipt could pair a later one,
+         * possibly after another owner's takeover (CP-ctx-103 review F1). The caller re-admits an aged one. */
+        claimContextPreparation(event: Pick<PreRenderFacts, "sessionID" | "agent" | "model">, now = performance.now()): false | "fresh" | "aged" {
             const facts = currentFacts.get(event.sessionID)
-            return !closing && !!facts && contextPreparations.delete(facts) &&
-                facts.agent === event.agent && facts.model.providerID === event.model.providerID &&
-                facts.model.id === event.model.id
+            const started = facts && contextPreparations.get(facts)
+            if (closing || !facts || started === undefined || !contextPreparations.delete(facts)) return false
+            if (facts.agent !== event.agent || facts.model.providerID !== event.model.providerID ||
+                facts.model.id !== event.model.id) return false
+            return now - started > receiptTrustMs || receiptTrustMs === 0 ? "aged" : "fresh"
         },
         /** An operator command before this process's first preparation of a session Core shows
          * ICM-enrolled (a restart): the same cold lane and loader as preRender (CP-ctx-074 2.6, the

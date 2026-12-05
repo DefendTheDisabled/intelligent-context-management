@@ -20,16 +20,19 @@ trial.2.
 
 - **A session another plugin took over.** Where ICM is loaded in another project, for example one the session
   was moved out of, it could still hold its earlier state for such a session. ICM now checks the session's
-  current owner before using that state: it adds nothing to the session's requests, its management tools answer
-  that ICM is not managing the session, and a write OpenCode refuses because ICM no longer owns the session sets
-  that state aside. Before, only a handover to native compaction was recognized, and an owner that
-  had taken the session over after the handover was not.
+  current owner before using that state, and sets the state aside when another plugin holds the session or when
+  the session was taken over since ICM's state began, ICM's own taking-back elsewhere included. It adds nothing
+  to the session's requests; its management tools answer that ICM is not managing the session; a state write
+  already under way, which OpenCode refuses because its base is out of date, writes nothing rather than reading
+  the other plugin's state; and `icm-cmd context-status` and `enumerate` answer that ICM has no state for the
+  session. Before, only a handover to native compaction was recognized, and an owner that had taken the session
+  over after the handover was not.
 - **A session ICM took over.** ICM starts afresh from the takeover. The earlier owner's records and accounting
   stay in the session's history and are left out of ICM's management and accounting, also after an undo that
   removes the handover boundary. Message IDs are unchanged, and ICM's new block numbers continue after any
   earlier ones, including ICM's own from before the other plugin.
-- **Block numbers.** A block number another plugin wrote above 2,147,483,647 no longer moves ICM's next block
-  number.
+- **Block numbers.** ICM's new block numbers continue after the highest number on any record the session keeps,
+  another plugin's included, so a number is not reused while its record survives.
 - **Documentation.** Switching to another context-management plugin requires removing ICM's entry: a disabled ICM
   still holds the project's context-management plugin place.
 

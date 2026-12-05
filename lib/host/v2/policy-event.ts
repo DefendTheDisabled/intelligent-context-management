@@ -7,6 +7,7 @@ import { decodeIcmV2State, createIcmV2State, readingBindingFor, type IcmV2State,
 import { commitIcmV2State, commitIcmV2StateRebased, encodeIcmV2StateForSession } from "./state-commit"
 import { applyPolicyHistory } from "./lifecycle"
 import { observeStateOnlyAccountingCommit } from "./accounting-facts"
+import { captureHandoverRefusal, takenOverSince } from "./handover"
 
 const flags = [
     "activated",
@@ -155,6 +156,12 @@ export function createPolicyEventWriter(core: ContextDomain, logger: Logger, aut
             if (!out) {
                 const view = await core.view(sessionID, { presented: false, boundary: "latest" })
                 if (!current()) return false
+                // CP-ctx-103 (review F2): another owner holds the session, or a takeover followed this entry's
+                // enrollment (ICM's own retake included). This lifetime's events are not that tenure's.
+                if (view.owner !== "icm" || takenOverSince(view, entry.accounting?.enrolledSeq)) {
+                    captureHandoverRefusal(core, sessionID)?.()
+                    return false
+                }
                 const stored = view.state ? decodeIcmV2State(view.state) : createIcmV2State()
                 bases.set(entry, { revision: view.revision, state: stored })
                 out = await commitIcmV2StateRebased(core, sessionID, {

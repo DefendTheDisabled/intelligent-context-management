@@ -5,6 +5,7 @@ import type { Logger } from "../lib/logger"
 import type { IcmV2ContextEvent } from "../lib/host/v2/request-driver"
 import type { IcmV2OwnerSession } from "../lib/host/v2/owner"
 import { assembleIcmV2Driver } from "../lib/host/v2/assembly"
+import { setContextReceiptTrustForTests } from "../lib/host/v2/owner"
 import { Activation } from "../lib/host/v2/activation"
 import { accumulationAnchorFor, encodeIcmV2State } from "../lib/host/v2/state"
 import { rememberNoticeKey } from "../lib/state/notice-delivery"
@@ -204,6 +205,59 @@ test("CP-103 M5: an unpaired warm hook contributes nothing to a session another 
             await z.dispose()
         } finally { await runtime.dispose() }
     }
+})
+
+test("CP-103 review F1: an aged preparation receipt is re-admitted against Core before it pairs", async () => {
+    // Trust 0 stands for the time an interrupted request's receipt waits before another owner's takeover elsewhere.
+    setContextReceiptTrustForTests(0)
+    try {
+        const minimal = (core: Awaited<ReturnType<typeof harness>>["core"], owner: string) =>
+            core.asOwner(owner).register({ owner, api: 1, owns: () => true,
+                hooks: { preRender: async () => {}, project: async () => ({ figure: 0, overTrigger: false }),
+                    floor: async () => ({}), prepared: async () => {}, lifecycle: async () => {} } } as any)
+        for (const arm of ["owned", "taken-over", "retaken elsewhere"] as const) {
+            const h = await harness(), runtime = (await h.setup())!
+            let z: { dispose(): Promise<void> } | undefined
+            try {
+                await h.core.drive.enroll(facts())
+                await runtime.owner.registration.hooks.preRender(facts())
+                await h.context(h.makeEvent("msg_f1_first"))
+                // An interrupted request: its preRender ran; its context event never came.
+                await runtime.owner.registration.hooks.preRender(facts())
+                if (arm === "retaken elsewhere") {
+                    // This harness's stub services keep no accounting; a production entry carries its enrollment
+                    // from its first preparation (accounting-facts.ts refreshAccountingFacts).
+                    const entry = runtime.owner.sessions.get(SESSION)!
+                    entry.accounting = { ...(entry.accounting ?? {}),
+                        enrolledSeq: (await h.core.domain.view(SESSION, { presented: false })).enrolledSeq } as any
+                }
+                if (arm !== "owned") {
+                    assert.ok(await h.core.drive.handover({}, facts()), "Core handed the session over")
+                    await h.releaseOwnerPlace()
+                    z = await minimal(h.core, "fixture-z")
+                    assert.equal(await h.core.drive.enroll(facts()), true, "the other owner takes the session over")
+                }
+                if (arm === "retaken elsewhere") {
+                    // ICM takes the session back in another project: owner `icm` again, in a new tenure.
+                    assert.ok(await h.core.drive.handover({}, facts()))
+                    await z!.dispose()
+                    z = await minimal(h.core, "icm")
+                    assert.equal(await h.core.drive.enroll(facts()), true)
+                    assert.equal((await h.core.domain.view(SESSION, { presented: false })).owner, "icm")
+                }
+                const io = { ...h.reads }, event = h.makeEvent("msg_f1_next"), original = JSON.stringify(event)
+                await h.context(event) // no ICM preRender for this request
+                if (arm === "owned") {
+                    assert.equal(event.system.length, 2, "Core still agrees: the aged receipt pairs and ICM contributes")
+                    assert.ok(runtime.owner.sessions.has(SESSION))
+                    assert.equal(h.reads.view - io.view, 1, "one admission read")
+                } else {
+                    assert.equal(JSON.stringify(event), original, "no contribution to the other owner's request")
+                    assert.equal(runtime.owner.sessions.has(SESSION), false, "the stale entry is set aside")
+                }
+            } finally { await z?.dispose(); await runtime.dispose() }
+        }
+    } finally { setContextReceiptTrustForTests() }
 })
 
 test("P2 admission: paired owned retries cost no admission read and preserve the row clock", async () => {

@@ -1,6 +1,7 @@
 import type { Session } from "@opencode/schema/session"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import { loadIcmV2State } from "./loaded-state"
+import { captureHandoverRefusal, takenOverSince } from "./handover"
 import { ICM_HOOK_BUDGETS, type View } from "./owner-contract"
 import { encodeIcmV2State, decodeIcmV2State, type EncodedIcmV2State, type IcmV2State } from "./state"
 import { stableCanonicalJson } from "../../state/fingerprints"
@@ -331,6 +332,12 @@ export async function commitIcmV2StateRebased(
     if (!first.rejected.length || first.rejected.some((item) => item.code !== "stale-base"))
         return { status: "rejected", result: first, rebased: false }
     const view = await context.view(sessionID, { presented: false, boundary: "latest" })
+    // CP-ctx-103 (review F2): a takeover after this write's base, ICM's own retake included, makes the writer an
+    // earlier tenure's: set its lifetime aside and write nothing. Another owner's state is refused by the load.
+    if (takenOverSince(view, write.base)) {
+        captureHandoverRefusal(context, sessionID)?.()
+        return { status: "unchanged", revision: view.revision, rebased: true }
+    }
     const fresh = await loadIcmV2State(context, sessionID, view, !!write.operation)
     if (fresh.normalizations.length && !write.operation)
         throw new IcmV2ReadinessDeclined("ICM normalization must settle before rebasing another state writer")
