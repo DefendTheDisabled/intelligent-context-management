@@ -24,7 +24,8 @@ export interface NoticeStoreInput {
     kind?: NoticeKind
 }
 
-export type NoticeStoreResult = "stored" | "existing" | "refused"
+/** `withheld`: the writer chose not to store it (CP-ctx-094 C-2: a bare status its row's own application made stale). */
+export type NoticeStoreResult = "stored" | "existing" | "refused" | "withheld"
 
 export type NoticeStore = (input: NoticeStoreInput) => Promise<NoticeStoreResult>
 

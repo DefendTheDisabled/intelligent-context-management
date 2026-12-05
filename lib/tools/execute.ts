@@ -606,6 +606,12 @@ export function createExecuteTool(
                     await runWithExplicitQueueApplicationFence(state, () =>
                         runDurableMutation(sessionId, durableMutation),
                     )
+                // CP-ctx-094 C-2 (Sean's DD-1): the status ICM stored while preparing this response describes the context
+                // before this application. Withdraw it while it still waits, before this tool returns and so before Core's
+                // next step boundary can show it. Only after an application that applied something; never fails the tool.
+                if (applied.opCount > 0 && ctx.withdrawStaleStatus)
+                    await ctx.withdrawStaleStatus(sessionId, toolCtx.messageID).catch((error) =>
+                        logger.warn("ICM stale status withdrawal failed; the applied queue is unaffected", { error: String(error) }))
                 // I-3: after the accepted commit and install, before the operator's notification. An application
                 // whose every operation was dropped applied nothing, so it makes no call (CP-ctx-080 I2).
                 const refreshed =

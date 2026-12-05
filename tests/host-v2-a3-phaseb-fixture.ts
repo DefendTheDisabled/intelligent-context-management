@@ -29,6 +29,8 @@ import { createS14Log, primeRowIndex, rowIndexByDefault } from "./instruments/ic
 export type Mode = "optimize" | "cyclic" | "compact"
 export type Carrier = "allow" | "refuse"
 export const model = facts().model
+/** CP-ctx-094 C-2: the writer identity Core binds to ICM's activation (plugin ID and install source, CP-ocp-124). */
+export const ICM_WRITER = { pluginID: "icm", source: "icm-a3-install" }
 export const usage = (total = 10000, reasoning = 0) => ({ input: total - 1, output: 1, reasoning,
     cache: { read: 0, write: 0 } })
 export const tool = (id: string, text: string, name = "read", input: object = { path: "evidence.ts" }) => ({
@@ -118,6 +120,13 @@ export async function createA3Fixture(options: {
     ordinaryCounters?: Awaited<ReturnType<typeof createOrdinaryCounterRegistry>>
     /** CP-ctx-099: false makes the C0 fake an older host that does not advertise "cache-anchor" (default: it does). */
     cacheAnchor?: false
+    /** CP-ctx-094 C-2: route ICM's notices through C0's own inbox (CP-ocp-124), bound to ICM's writer identity, in place
+     * of this fixture's stand-in; `promote` is then Core's step boundary. `withdraw` also offers Core's
+     * `session.withdrawNotice` (a function receives the real one, for fault injection); absent by default. */
+    noticeInbox?: { writer?: { pluginID: string; source: string }
+        withdraw?: true | ((input: any, real: (input: any) => Promise<any>) => Promise<unknown>)
+        /** Reshape the receipt Core returns (an older host's `{ id }` alone, say). */
+        receipt?: (receipt: any) => any }
 } = {}) {
     const model = options.model ?? facts().model
     const config = deepCloneConfig(defaultConfig), sid = options.sessionID ?? SESSION
@@ -190,15 +199,23 @@ export async function createA3Fixture(options: {
     let runtime!: NonNullable<Awaited<ReturnType<typeof assembleIcmV2Driver>>>
     const ordinaryCounters = options.ordinaryCounters ?? await createOrdinaryCounterRegistry({ legacyCounter: LEGACY_BODY_COUNTER, logger })
     const activation = new Activation()
+    const c0Inbox = options.noticeInbox && core.asPlugin(options.noticeInbox.writer ?? ICM_WRITER)
+    const withdrawOption = options.noticeInbox?.withdraw
     runtime = (await assembleIcmV2Driver({ context, session: {
         ...(options.refreshSeam ? { refreshInstructions: options.refreshSeam } : {}),
         ...(options.note ? { note: options.note } : {}),
+        ...(c0Inbox && withdrawOption ? { withdrawNotice: (input: any) => withdrawOption === true
+            ? c0Inbox.withdrawNotice(input) : withdrawOption(input, (value) => c0Inbox.withdrawNotice(value)) } : {}),
         hook: async (name: string, callback: any) => { hooks.set(name, callback); return { async dispose() {} } },
         synthetic: async (input: any) => {
             const key = input.metadata.stored_notice.key
             writes.push({ key, text: input.text, row: runtime?.owner.sessions.get(sid)?.policy?.requestContext.responseID })
             if (options.writeFault === "throw") throw new Error("injected synthetic writer failure")
             if (options.writeFault === "refuse") return { id: "" }
+            if (c0Inbox) {
+                const receipt = await c0Inbox.synthetic({ sessionID: input.sessionID, text: input.text, metadata: input.metadata })
+                return options.noticeInbox!.receipt ? options.noticeInbox!.receipt(receipt) : receipt
+            }
             const prior = inbox.get(key)
             if (prior) return { id: prior.id, kind: prior.promoted ? "stored" : "waiting" }
             const item = { id: `msg_a3_notice_${core.drive.snapshot().clock}_${writes.length}`, text: input.text, promoted: false }
@@ -256,6 +273,7 @@ export async function createA3Fixture(options: {
         return row
     }
     const promote = () => {
+        if (c0Inbox) return core.drive.deliverStepBoundary()
         for (const [key, item] of inbox) if (!item.promoted) {
             append({ id: item.id, type: "synthetic", text: item.text,
                 metadata: { stored_notice: { producer: "icm", key, kind: "event" } } })
@@ -328,7 +346,8 @@ export async function createA3Fixture(options: {
     const toolContext: ManageToolContext = { config, logger, workingDirectory: "", getState: services.getState,
         client: { session: { messages: async () => { throw new Error("A3 forbids the v1 SDK on the actual side") } },
             tui: { showToast: async () => {} } } as any,
-        readPolicyView: services.toolBridge.readPolicyView, commitPolicyGraph: services.toolBridge.commitPolicyGraph }
+        readPolicyView: services.toolBridge.readPolicyView, commitPolicyGraph: services.toolBridge.commitPolicyGraph,
+        ...(runtime.staleStatus ? { withdrawStaleStatus: runtime.staleStatus } : {}) }
     /** Cold fix: publish the lazily built stored-row index through its production path. */
     const primeIndex = () => primeRowIndex(services.rowIndex, sid, (boundary) => core.domain.view(sid, { presented: false, boundary: boundary as never, bodies: true }),
         () => core.domain.bodies(sid, undefined, { presented: false }))

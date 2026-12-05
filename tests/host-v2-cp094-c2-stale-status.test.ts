@@ -1,0 +1,465 @@
+/**
+ * CP-ctx-094 C-2 (Sean's DD-1) — the status an applying execute made stale is withdrawn before Core shows it.
+ *
+ * Under stored delivery ICM stores its status while preparing request k; Core holds it waiting and first shows it after
+ * response k. When response k's own execute-management applies a queue, that status describes the context before the
+ * application. With Core's `session.withdrawNotice` (CP-ocp-124) execute-management withdraws it, by the exact receipt
+ * Core returned and its key, while it still waits; without the seam nothing changes. Only the bare figure is withdrawn:
+ * a notice with anything else in it is kept whole. Real C0 inbox (pin 0c14d3e5d4) through the A3 fixture's opt-in
+ * `noticeInbox`, bound to ICM's writer identity, with Core's own dedupe, ownership, promotion and durability.
+ */
+import { describe, it } from "node:test"
+import assert from "node:assert/strict"
+import { createA3Fixture, ICM_WRITER, model as CLAUDE, tool } from "./host-v2-a3-phaseb-fixture"
+import { createExecuteTool } from "../lib/tools/execute.js"
+import { CorePreInstallRefusal } from "../lib/host/v2/records/errors.js"
+import { createNoticeWithdraw, isBareContextStatus, preparationNoticeRow } from "../lib/host/v2/stale-status.js"
+import { formatTopologyTokens } from "../lib/messages/topology-surface.js"
+import { formatContextFigure } from "../lib/messages/inject.js"
+import { storePreparedNotice } from "../lib/messages/stored-notices.js"
+import { productionFixture, message } from "./cp054-production-fixture.js"
+import { injectedModernRegistry } from "./cp058-injected-modern-registry.js"
+import { setContextCount } from "../lib/state/context-count.js"
+import { createDistillTool, createExecuteTool as kernelExecuteTool } from "./kernel-tool-context.js"
+import { callbackEnvelopePrefix, callbackEnvelopeSuffix } from "../lib/messages/async-task-return.js"
+
+const SUMMARY = "The primary evidence establishes the needed facts, with their rationale. ".repeat(20)
+const PEER = { pluginID: "peer-plugin", source: "peer-install" }
+type Fixture = Awaited<ReturnType<typeof createA3Fixture>>
+type Options = NonNullable<Parameters<typeof createA3Fixture>[0]>
+/** Wraps Core's real withdrawal; receives the scene's own fixture. */
+type Withdraw = (input: any, real: (input: any) => Promise<any>, h: Fixture) => Promise<unknown>
+
+const keyOf = (item: any) => item?.metadata?.stored_notice?.key ?? item?.payload?.metadata?.stored_notice?.key
+const noticeRows = (h: Fixture) => h.core.drive.snapshot().rows.filter((row: any) => row.message.type === "synthetic" && keyOf(row.message))
+const rowFor = (h: Fixture, key: string) => noticeRows(h).find((row: any) => keyOf(row.message) === key)
+const waiting = (h: Fixture) => h.core.drive.pendingSynthetics().map((item: any) => ({ id: item.id, key: keyOf(item), text: item.payload.text }))
+const written = (h: Fixture, key: string) => h.writes.filter((write) => write.key === key)
+const figure = (text: string) => {
+    const match = /\[context: ~?([0-9.]+)(K?)\//.exec(text)
+    assert.ok(match, `a status figure in ${JSON.stringify(text)}`)
+    return Number(match[1]) * (match[2] ? 1000 : 1)
+}
+const stale = (h: Fixture) => h.logs.filter((log) => /stale status|notice withheld/i.test(log.message))
+
+/**
+ * warm → management → a staged compress → a user turn (so the executing response's preparation stores a status) →
+ * execute-management in `msg_execute`. `withdraw`: false = no seam (C0 inbox only); a function wraps Core's real call.
+ */
+async function applyScene(options: { withdraw?: Withdraw | false; carrier?: "refuse" | "allow"; turn?: boolean
+    change?: Options["change"]; receipt?: (receipt: any) => any
+    before?: (h: Fixture) => unknown; execute?: (h: Fixture) => Promise<string> } = {}) {
+    const calls: Array<{ input: any; waiting: ReturnType<typeof waiting> }> = []
+    const h = await createA3Fixture({ carrier: options.carrier ?? "refuse", change: options.change,
+        noticeInbox: { ...(options.receipt ? { receipt: options.receipt } : {}),
+            ...(options.withdraw === false ? {} : { withdraw: async (input: any, real: (input: any) => Promise<any>) => {
+                calls.push({ input, waiting: waiting(h) })
+                return options.withdraw ? options.withdraw(input, real, h) : real(input)
+            } }) } })
+    h.state().contextAwareness.activated = true
+    await h.prepare("msg_warm"); await h.complete("msg_warm", 40100)
+    h.state().contextAwareness.managementPhaseActive = true
+    const staged = await h.stage(SUMMARY)
+    await h.complete("msg_stage", 40400, [tool("call_stage", "staged", "compress", staged.args)])
+    if (options.turn !== false) h.append({ id: "msg_turn", type: "user", text: "continue" })
+    await options.before?.(h)
+    const result = options.execute ? await options.execute(h) : String(await h.execute())
+    return { h, calls, result }
+}
+/** The next request after the executing response (its own preparation first promotes what waits). */
+async function next(h: Fixture, result: string, id = "msg_after") {
+    await h.complete("msg_execute", 40500, [tool("call_execute", result, "execute-management", {})])
+    return h.prepare(id)
+}
+
+describe("CP-ctx-094 C-2 — the bare status an applying execute made stale is withdrawn before Core shows it", () => {
+    it("POSITIVE: withdrawn by its exact receipt and key while waiting; never stored; the next request carries the current figure", async () => {
+        const { h, calls, result } = await applyScene()
+        try {
+            assert.match(result, /^Executed: 1 op, /)
+            const [draft] = written(h, "prep:msg_execute")
+            assert.ok(draft && isBareContextStatus(draft.text), `the executing response's preparation stored the bare figure: ${draft?.text}`)
+            assert.equal(calls.length, 1)
+            const [call] = calls
+            assert.equal(call.input.key, "prep:msg_execute")
+            assert.equal(call.input.sessionID, h.sid)
+            assert.deepEqual(call.waiting.filter((item) => item.id === call.input.noticeID).map((item) => item.key), ["prep:msg_execute"],
+                "the call names the waiting receipt Core minted for that key")
+            assert.equal(waiting(h).some((item) => item.key === "prep:msg_execute"), false, "withdrawn: no longer waiting")
+            await next(h, result)
+            assert.equal(rowFor(h, "prep:msg_execute"), undefined, "Core's next step boundary stores nothing for it")
+            const fresh = waiting(h).find((item) => item.key === "prep:msg_after")
+            assert.ok(fresh, "the next preparation composes and stores its own notice (here the phase close, with its figure)")
+            assert.ok(figure(fresh.text) < figure(draft.text), `current ${fresh.text} below the withdrawn pre-application ${draft.text}`)
+            assert.deepEqual(stale(h).map((log) => [log.level, log.message, log.data.outcome]), [["info", "ICM stale status withdrawn", "withdrawn"]])
+        } finally { await h.close() }
+    })
+
+    it("NO SEAM: as before C-2 — nothing withdrawn, the stale figure is stored after the execute, same writes and result", async () => {
+        const seam = await applyScene()
+        const none = await applyScene({ withdraw: false })
+        try {
+            assert.equal(none.h.toolContext.withdrawStaleStatus, undefined, "no seam, no withdrawal path")
+            assert.equal(none.calls.length, 0)
+            assert.equal(none.result, seam.result, "the agent's execute result is the same text with or without the seam")
+            assert.deepEqual(none.h.writes.map((write) => [write.key, write.text]), seam.h.writes.map((write) => [write.key, write.text]),
+                "the same notices composed and written; only the withdrawal differs")
+            await next(none.h, none.result)
+            const row = rowFor(none.h, "prep:msg_execute")
+            assert.ok(row, "the pre-application status is shown")
+            const execute = none.h.core.drive.snapshot().rows.find((item: any) => item.message.id === "msg_execute")!
+            assert.ok(row.seq > execute.seq, "after the execute's own row")
+            assert.deepEqual(stale(none.h), [])
+        } finally { await seam.h.close(); await none.h.close() }
+    })
+
+    it("PREFIX: the withdrawal changes nothing before its own position, and Core's cache-anchor declarations are unchanged", async () => {
+        const seam = await applyScene(), none = await applyScene({ withdraw: false })
+        try {
+            const after = { seam: await next(seam.h, seam.result), none: await next(none.h, none.result) }
+            // Core mints notice IDs and ICM block-carrier IDs per run; name each stored notice by its key, and each carrier
+            // by its ordinal, so the two arms compare.
+            const normalize = (h: Fixture, value: unknown) => {
+                const ids = new Map(noticeRows(h).map((row: any) => [row.message.id as string, `notice:${keyOf(row.message)}`]))
+                return JSON.stringify(value, (_key, item) => typeof item === "string" && ids.has(item) ? ids.get(item) : item)
+                    .replace(/ctx_icm_[0-9a-f-]{36}_/g, "ctx_icm_RUN_")
+            }
+            const seamMessages = after.seam.request.messages, noneMessages = after.none.request.messages
+            assert.equal(noneMessages.length, seamMessages.length + 1, "the control request has exactly one more message")
+            assert.match(JSON.stringify(noneMessages.at(-1)), /\[context: /, "the extra message is the stale status, last")
+            assert.equal(normalize(seam.h, seamMessages), normalize(none.h, noneMessages.slice(0, -1)),
+                "every message before it is byte-identical")
+            assert.equal(normalize(seam.h, (after.seam.projection as any).cacheAnchor ?? null),
+                normalize(none.h, (after.none.projection as any).cacheAnchor ?? null), "the applying request's successor declares the same anchor")
+            // R14: the anchor is held one request more, on the successor's own reading.
+            for (const h of [seam.h, none.h]) await h.complete("msg_after", 40600, [{ type: "text", text: "continuing" }])
+            const held = { seam: await seam.h.prepare("msg_next"), none: await none.h.prepare("msg_next") }
+            assert.equal(normalize(seam.h, (held.seam.projection as any).cacheAnchor ?? null),
+                normalize(none.h, (held.none.projection as any).cacheAnchor ?? null), "and the held request after it")
+        } finally { await seam.h.close(); await none.h.close() }
+    })
+
+    it("MIXED: a notice with anything beside the bare figure is kept whole (restated phase line; threshold sentence)", async () => {
+        const phase = await applyScene({ before: (h) => { h.state().noticeDelivery.phaseLine = null } })
+        const advisory = await applyScene({
+            change: (config) => { config.contextAwareness.thresholds = { advisory: 2, managementPhase: 80, critical: 0 } },
+            before: (h) => { h.state().contextAwareness.advisoryShown = false } })
+        try {
+            const [restated] = written(phase.h, "prep:msg_execute")
+            assert.match(restated.text, /^ICM · MANAGEMENT PHASE[^\n]*\nICM · \[context: /, `phase line restated: ${restated.text}`)
+            const [sentence] = written(advisory.h, "prep:msg_execute")
+            assert.ok(/^ICM · \[context: /.test(sentence.text) && !isBareContextStatus(sentence.text) && sentence.text.includes(" — "),
+                `threshold sentence inside the bracket: ${sentence.text}`)
+            for (const scene of [phase, advisory]) {
+                assert.match(scene.result, /^Executed: 1 op, /)
+                assert.equal(scene.calls.length, 0, "never withdrawn")
+                await next(scene.h, scene.result)
+                assert.ok(rowFor(scene.h, "prep:msg_execute"), "shown as composed")
+            }
+        } finally { await phase.h.close(); await advisory.h.close() }
+    })
+
+    it("CONFUSABLE: no applying execute, no withdrawal — no execute, empty queue, Core refusal, phase gate, another row's notice", async () => {
+        const quiet = await applyScene({ execute: async (h) => { await h.prepare("msg_execute"); return "" } })
+        const empty = await applyScene({ before: (h) => { h.state().stagedOps.length = 0 } })
+        const refused = await applyScene({ execute: async (h) => {
+            await h.prepare("msg_execute")
+            h.append({ id: "msg_execute", type: "assistant", agent: "build", model: CLAUDE,
+                content: [{ type: "tool", id: "call_execute", name: "execute-management", state: { status: "running", input: {}, metadata: {} },
+                    time: { created: (h.core.drive.snapshot().clock + 1) * 100 } }] })
+            const tool = createExecuteTool({ ...h.toolContext, commitPolicyGraph: async () => { throw new CorePreInstallRefusal("physical write failed") } })
+            await assert.rejects(tool.execute({} as any, h.invocation("msg_execute", "call_execute")), CorePreInstallRefusal)
+            assert.equal(h.state().stagedOps.length, 1, "nothing applied: the queue is retained")
+            return ""
+        } })
+        const gate = await applyScene({ execute: async (h) => {
+            await h.prepare("msg_execute")
+            h.state().contextAwareness.managementPhaseActive = false
+            await assert.rejects(createExecuteTool(h.toolContext).execute({} as any, h.invocation("msg_execute", "call_execute")))
+            return ""
+        } })
+        // The latest stored row's bare status belongs to an earlier response; the executing one stored none.
+        const other = await applyScene({ turn: false, before: async (h) => {
+            h.append({ id: "msg_turn_mid", type: "user", text: "continue" })
+            await h.prepare("msg_mid")
+            await h.complete("msg_mid", 40450, [{ type: "text", text: "thinking" }])
+        } })
+        try {
+            assert.match(empty.result, /^Queue is empty/)
+            assert.ok(isBareContextStatus(written(other.h, "prep:msg_mid")[0]?.text), "an earlier response's bare status was stored")
+            assert.deepEqual(written(other.h, "prep:msg_execute"), [], "the executing response's preparation stored none")
+            assert.match(other.result, /^Executed: 1 op, /)
+            for (const [name, scene] of Object.entries({ quiet, empty, refused, gate, other }))
+                assert.equal(scene.calls.length, 0, `${name}: no withdrawal`)
+            for (const scene of [quiet, empty, refused, gate]) {
+                await scene.h.prepare("msg_after")
+                assert.ok(rowFor(scene.h, "prep:msg_execute"), "shown as before")
+            }
+        } finally { for (const scene of [quiet, empty, refused, gate, other]) await scene.h.close() }
+    })
+
+    it("RETURNED TEXT DECIDES: Core's admitted copy is judged, not ICM's draft; no returned text, no withdrawal", async () => {
+        const MIXED = "ICM · MANAGEMENT PHASE · cycle 1\nICM · [context: ~44.0K/958.0K tokens (~5%)]"
+        const BARE = "ICM · [context: ~44.0K/958.0K tokens (~5%) | ~914.0K before model input limit, ICM-derived estimate]"
+        const admit = (text: string) => (h: Fixture) => h.core.asPlugin(ICM_WRITER).synthetic({ sessionID: h.sid, text,
+            metadata: { stored_notice: { producer: "icm", key: "prep:msg_execute", kind: "event" } } } as any)
+        // A same-key write returns the copy already admitted (CP-ocp-124 dedupe): mixed copy, bare draft.
+        const mixedCopy = await applyScene({ before: admit(MIXED) })
+        // The reverse: a bare copy waiting while ICM's own draft would have been mixed.
+        const bareCopy = await applyScene({ before: async (h) => { await admit(BARE)(h); h.state().noticeDelivery.phaseLine = null } })
+        // An older host's receipt: no payload.
+        const noText = await applyScene({ receipt: (receipt) => ({ id: receipt.id }) })
+        try {
+            assert.ok(isBareContextStatus(written(mixedCopy.h, "prep:msg_execute")[0].text), "ICM's own draft was bare")
+            assert.equal(mixedCopy.calls.length, 0, "the admitted mixed copy is kept")
+            assert.ok(!isBareContextStatus(written(bareCopy.h, "prep:msg_execute")[0].text), "ICM's own draft was mixed")
+            assert.equal(bareCopy.calls.length, 1, "the admitted bare copy is withdrawn")
+            assert.equal(noText.calls.length, 0, "no returned text, no withdrawal")
+            assert.deepEqual(stale(noText.h).map((log) => log.message), ["ICM stale status kept: Core returned no notice text"])
+        } finally { for (const scene of [mixedCopy, bareCopy, noText]) await scene.h.close() }
+    })
+
+    it("OUTCOMES: delivered, not-owner, failure and an unrecognized answer leave the notice as it was and never fail the execute", async () => {
+        const scenes = {
+            delivered: await applyScene({ withdraw: async (input, real, h) => { h.core.drive.deliverStepBoundary(); return real(input) } }),
+            notOwner: await applyScene({ withdraw: async (input, _real, h) => h.core.asPlugin(PEER).withdrawNotice(input) }),
+            thrown: await applyScene({ withdraw: async () => { throw new Error("injected withdrawal failure") } }),
+            unrecognized: await applyScene({ withdraw: async () => ({ status: "maybe" }) }),
+        }
+        try {
+            for (const [name, scene] of Object.entries(scenes)) {
+                assert.match(scene.result, /^Executed: 1 op, /, `${name}: the execute succeeds`)
+                assert.equal(scene.calls.length, 1, name)
+                if (name !== "delivered") assert.ok(waiting(scene.h).some((item) => item.key === "prep:msg_execute"), `${name}: still waiting`)
+                await next(scene.h, scene.result)
+                assert.ok(rowFor(scene.h, "prep:msg_execute"), `${name}: shown as before (the inherited stale line)`)
+            }
+            const outcome = (scene: { h: Fixture }) => {
+                const log = stale(scene.h).find((item) => item.message === "ICM stale status not withdrawn")
+                assert.ok(log, "the outcome is logged")
+                return log
+            }
+            assert.deepEqual([outcome(scenes.delivered).level, outcome(scenes.delivered).data.outcome], ["debug", "delivered"])
+            assert.deepEqual([outcome(scenes.notOwner).level, outcome(scenes.notOwner).data.outcome], ["warn", "not-owner"])
+            assert.deepEqual([outcome(scenes.thrown).level, outcome(scenes.thrown).data.outcome], ["warn", "failed"])
+            assert.deepEqual([outcome(scenes.unrecognized).level, outcome(scenes.unrecognized).data.outcome], ["warn", "failed"])
+        } finally { for (const scene of Object.values(scenes)) await scene.h.close() }
+    })
+
+    it("RE-STORE: after the application the row's bare status is never admitted again; other text and other rows are", async () => {
+        // Core admits a withdrawn key anew (CP-ocp-124 P-9). Write through the row's own installed writer, as a late store of
+        // its reused draft would, after the execute.
+        const seam = await applyScene(), none = await applyScene({ withdraw: false })
+        try {
+            const [draft] = written(seam.h, "prep:msg_execute")
+            const restore = (h: Fixture, key: string, text: string) =>
+                h.state().requestContext.store!({ producer: "icm", key, text, kind: "event" })
+            const before = seam.h.writes.length
+            assert.equal(await restore(seam.h, "prep:msg_execute", draft.text), "withheld")
+            assert.equal(await restore(seam.h, "prep:msg_execute:floor", draft.text), "withheld", "the row's floor key too")
+            assert.equal(seam.h.writes.length, before, "Core never sees the write")
+            assert.equal(waiting(seam.h).some((item) => item.key === "prep:msg_execute"), false)
+            assert.equal(await restore(seam.h, "prep:msg_other", draft.text), "stored", "CONTROL: another row's bare status is stored")
+            assert.equal(await restore(seam.h, "prep:msg_execute", `ICM · WORK PHASE\n${draft.text}`), "stored",
+                "CONTROL: the row's mixed notice is stored (Core admits the withdrawn key anew)")
+            assert.notEqual(await restore(none.h, "prep:msg_execute", draft.text), "withheld", "CONTROL: without the seam, nothing is withheld")
+            // The ordinary retry: a refusing route already stored the row's draft, so a retry writes nothing.
+            await seam.h.prepare("msg_execute", 1)
+            assert.equal(written(seam.h, "prep:msg_execute").length, 2, "only the control's mixed write was added")
+            // A request-only draft carries the phase indicator during management, so a carrier change that stores it
+            // late stores a notice C-2 keeps whole (Sean's rule withdraws only the bare figure).
+            const flip = await applyScene({ carrier: "allow" })
+            try {
+                flip.h.carrier("refuse")
+                await flip.h.prepare("msg_execute", 1)
+                const [late] = written(flip.h, "prep:msg_execute")
+                assert.ok(late && /^\n?ICM · MANAGEMENT PHASE/.test(late.text) && !isBareContextStatus(late.text), `mixed: ${late?.text.slice(0, 80)}`)
+            } finally { await flip.h.close() }
+        } finally { await seam.h.close(); await none.h.close() }
+    })
+
+    it("ONCE: each notice is decided once; a second call for the row makes no second withdrawal", async () => {
+        const { h, calls } = await applyScene()
+        try {
+            await h.toolContext.withdrawStaleStatus!(h.sid, "msg_execute")
+            assert.equal(calls.length, 1)
+        } finally { await h.close() }
+    })
+
+    it("PENDING TRACKING: a bare status's receipt is not among ICM's retained receipts, so its withdrawal leaves no pending dependency", async () => {
+        let receipts: readonly { id: string }[] = []
+        const { h, calls } = await applyScene({ withdraw: async (input, real, h) => { receipts = h.runtime.driver.receipts(h.sid); return real(input) } })
+        try {
+            assert.equal(calls.length, 1)
+            assert.equal(receipts.some((receipt) => receipt.id === calls[0].input.noticeID), false)
+        } finally { await h.close() }
+    })
+
+    it("RESTART: an acknowledged withdrawal survives a restart; a process that never held the receipt withdraws nothing", async () => {
+        const done = await applyScene()
+        const snapshot = done.h.core.drive.snapshot()
+        await done.h.close()
+        const restored = await createA3Fixture({ carrier: "refuse", snapshot, noticeInbox: { withdraw: true } })
+        try {
+            restored.core.drive.deliverStepBoundary()
+            assert.equal(rowFor(restored, "prep:msg_execute"), undefined, "never stored after the restart")
+        } finally { await restored.close() }
+        // Stored by one process, applied after a restart: the new process holds no receipt (the residual: shown once).
+        const before = await applyScene({ execute: async (h) => { await h.prepare("msg_execute"); return "" } })
+        const waitingSnapshot = before.h.core.drive.snapshot()
+        await before.h.close()
+        const calls: any[] = []
+        const fresh = await createA3Fixture({ carrier: "refuse", snapshot: waitingSnapshot,
+            noticeInbox: { withdraw: async (input, real) => { calls.push(input); return real(input) } } })
+        try {
+            assert.ok(waiting(fresh).some((item) => item.key === "prep:msg_execute"))
+            await fresh.toolContext.withdrawStaleStatus!(fresh.sid, "msg_execute")
+            assert.equal(calls.length, 0)
+            fresh.core.drive.deliverStepBoundary()
+            assert.ok(rowFor(fresh, "prep:msg_execute"))
+        } finally { await fresh.close() }
+    })
+
+    it("OVERFLOW FLOOR: a queue the floor applies makes no withdrawal; the floor's own notice carries the figure after it", async () => {
+        const { h, calls } = await applyScene({ execute: async (h) => {
+            h.append({ id: "msg_big", type: "assistant", agent: "build", model: CLAUDE, finish: "tool-calls",
+                time: { created: (h.core.drive.snapshot().clock + 1) * 100, completed: (h.core.drive.snapshot().clock + 1) * 100 + 1 },
+                content: [tool("call_big", "overflow output ".repeat(8000))] })
+            h.window(50_000)
+            const before = await h.prepare("msg_floor", 0, { finish: false })
+            assert.equal(before.projection.overTrigger, true, "the request crosses the transport trigger")
+            const outcome = await h.floor(before)
+            assert.equal(outcome.floor.accepted, "commit", JSON.stringify(outcome).slice(0, 300))
+            await h.prepare("msg_floor", 0, { promote: false })
+            return ""
+        } })
+        try {
+            assert.equal(h.state().stagedOps.length, 0, "the floor applied the staged queue")
+            const [floor] = written(h, "prep:msg_floor:floor")
+            assert.ok(floor && /queued management/.test(floor.text) && /\[context: /.test(floor.text), `the floor notice: ${floor?.text.slice(0, 120)}`)
+            assert.equal(calls.length, 0, "no execute, no withdrawal")
+            h.core.drive.deliverStepBoundary()
+            assert.ok(rowFor(h, "prep:msg_floor:floor"), "shown")
+        } finally { await h.close() }
+    })
+
+    it("CONTAINMENT: a rejecting withdrawal never fails the execute or its application", async () => {
+        const { h, result, calls } = await applyScene({ execute: async (h) => {
+            await h.prepare("msg_execute")
+            h.append({ id: "msg_execute", type: "assistant", agent: "build", model: CLAUDE,
+                content: [{ type: "tool", id: "call_execute", name: "execute-management", state: { status: "running", input: {}, metadata: {} },
+                    time: { created: (h.core.drive.snapshot().clock + 1) * 100 } }] })
+            return createExecuteTool({ ...h.toolContext, withdrawStaleStatus: async () => { throw new Error("rejected") } })
+                .execute({} as any, h.invocation("msg_execute", "call_execute"))
+                .then(String, (error) => assert.fail(`execute-management threw: ${error}`))
+        } })
+        try {
+            assert.match(result, /^Executed: 1 op, /)
+            assert.equal(h.state().stagedOps.length, 0, "applied")
+            assert.equal(calls.length, 0)
+            assert.ok(h.logs.some((log) => log.level === "warn" && log.message === "ICM stale status withdrawal failed; the applied queue is unaffected"))
+        } finally { await h.close() }
+    })
+})
+
+describe("CP-ctx-094 C-2 — an application whose every operation was dropped makes no call", () => {
+    const CHILD = "ses_child00000000000000000000000000"
+    const IDENTITY = { providerId: "anthropic", modelId: "opus-alias", apiModelId: "claude-opus-5" }
+    async function region() {
+        const { registry } = await injectedModernRegistry()
+        const f = productionFixture({ identity: IDENTITY, ordinaryCounters: registry })
+        setContextCount(f.state, { count: 19_999, usagePct: 100, provenance: "measured", basis: { kind: "establish" } })
+        const start: any = { id: "p-startCC", type: "tool", callID: "startCC", tool: "task", state: { status: "completed", input: {},
+            output: `<task id="${CHILD}" state="running">\n<summary>Async task started</summary>\n<task_status>\nThe task is running asynchronously. Follow the Async Task Protocol.\n</task_status>\n</task>`,
+            title: "task", metadata: { background: true, sessionId: CHILD, jobId: CHILD, parentSessionId: f.state.sessionId }, time: { start: 1, end: 2 } } }
+        f.raw.find((m: any) => m.info.id === "R1")!.parts.push(start)
+        const cb: any = message("callback", 3, [{ id: "prt_callback", type: "text", synthetic: true,
+            text: callbackEnvelopePrefix(CHILD, "completed") + "RAW REGION BODY ".repeat(2000) + callbackEnvelopeSuffix("completed") }], "user")
+        Object.assign(cb.info, { sessionID: f.state.sessionId, providerID: IDENTITY.providerId, modelID: IDENTITY.modelId,
+            model: { providerID: IDENTITY.providerId, modelID: IDENTITY.modelId } })
+        f.raw.splice(3, 0, cb)
+        f.ready()
+        f.state.messageRefs.byRef.set("msg9000", "callback")
+        f.state.messageRefs.byRawId.set("callback", "msg9000")
+        await f.own("body-author")
+        await createDistillTool(f.context).execute({ targets: [{ id: "msg9000-task_result", distillation: "SMALL REGION" }] },
+            f.callContext("body-author", "distill-call"))
+        assert.equal(f.state.stagedOps.length, 1, "fixture: a region distill is staged")
+        return f
+    }
+    for (const route of ["exact", "degraded"] as const)
+        it(`OPCOUNT ${route} route: ${route === "exact" ? "CONTROL: an applied operation withdraws" : "zero applied operations, no withdrawal"}`, async () => {
+            const f = await region()
+            const calls: Array<[string, string]> = []
+            await f.own("execute-author")
+            const result = String(await kernelExecuteTool({ ...f.context, withdrawStaleStatus: async (sessionID: string, row: string) => { calls.push([sessionID, row]) } })
+                .execute({} as any, f.callContext("execute-author", route === "exact" ? "execute-call" : "absent-execute-call")))
+            assert.match(result, route === "exact" ? /^Executed: 1 op,/ : /^Executed: 0 ops,/)
+            assert.deepEqual(calls, route === "exact" ? [[f.state.sessionId, "execute-author"]] : [])
+        })
+})
+
+describe("CP-ctx-094 C-2 — the bare-figure test, the key parser and the seam adapter", () => {
+    it("BARE: every form formatContextFigure emits is bare; a threshold sentence, a second line or other text is not", async () => {
+        const h = await createA3Fixture({ carrier: "refuse" })
+        try {
+            await h.prepare("msg_figure")
+            const live = formatContextFigure(h.state(), h.config)
+            assert.ok(live && isBareContextStatus(live), `the formatter's own output: ${live}`)
+        } finally { await h.close() }
+        const tokens = [0, 7, 999, 1000, 44_049, 958_000, 1_234_567]
+        for (const used of tokens) for (const approx of ["~", ""]) for (const suffix of ["", ` | ~${formatTopologyTokens(914_000)} before model input limit`,
+            ` | ~${formatTopologyTokens(512)} before model input limit, ICM-derived estimate`]) {
+            const text = `ICM · [context: ${approx}${formatTopologyTokens(used)}/${formatTopologyTokens(958_000)} tokens (${approx}5%)${suffix}]`
+            assert.equal(isBareContextStatus(text), true, text)
+            assert.equal(isBareContextStatus(`  ${text}\n`), true, "surrounding whitespace only")
+            const body = text.slice(0, -1)
+            for (const other of [`${body} — approaching the model input limit. Consider whether any completed work can be optimized now. Otherwise, continue with your task.]`,
+                `ICM · MANAGEMENT PHASE · cycle 2\n${text}`, `${text}\n<context-topology>`, `${text} extra`, `ICM · WORK PHASE\n${text}`])
+                assert.equal(isBareContextStatus(other), false, other)
+        }
+        for (const value of [undefined, null, 3, "", "ICM · [context: ]"]) assert.equal(isBareContextStatus(value), false, String(value))
+    })
+
+    it("WITHHELD: a withheld write is never shown — no first-sight or latch callback, a debug line, not a storage error", async () => {
+        const logs: Array<[string, string]> = []
+        const logger: any = Object.fromEntries(["debug", "warn", "error"].map((level) => [level, (message: string) => logs.push([level, message])]))
+        let shown = 0
+        for (const result of ["withheld", "stored"] as const) {
+            const state: any = { requestContext: { responseID: "msg_r", store: async () => result } }
+            assert.equal(await storePreparedNotice(state, { key: "prep:msg_r", text: "ICM · [context: 1/2 tokens (5%)]", shown: [() => { shown++ }] }, logger), result)
+        }
+        assert.equal(shown, 1, "only the stored write ran its callback")
+        assert.deepEqual(logs, [["debug", "ICM notice withheld"], ["debug", "ICM notice stored"]])
+    })
+
+    it("KEY: only a preparation key names a row", () => {
+        assert.equal(preparationNoticeRow("prep:msg_abc"), "msg_abc")
+        assert.equal(preparationNoticeRow("prep:msg_abc:floor"), "msg_abc")
+        for (const key of ["reset", "prep:", "prep:msg_abc:other", "xprep:msg_abc", "prep:msg_abc:floor:floor"])
+            assert.equal(preparationNoticeRow(key), undefined, key)
+    })
+
+    it("SEAM: detected by function only; total; Core's four answers pass, anything else is failed", async () => {
+        const logs: any[] = []
+        const logger: any = { forSession: () => logger, warn: (message: string, data: any) => logs.push({ message, data }) }
+        assert.equal(createNoticeWithdraw(undefined, logger), undefined)
+        assert.equal(createNoticeWithdraw({}, logger), undefined)
+        assert.equal(createNoticeWithdraw({ withdrawNotice: undefined }, logger), undefined, "the Promise adapter's undefined property")
+        assert.equal(createNoticeWithdraw({ withdrawNotice: {} }, logger), undefined)
+        const input = { sessionID: "ses_x", noticeID: "msg_n", key: "prep:msg_r" }
+        for (const status of ["withdrawn", "delivered", "absent", "not-owner"] as const) {
+            let seen: unknown
+            const withdraw = createNoticeWithdraw({ withdrawNotice: async (value: unknown) => { seen = value; return { status } } }, logger)!
+            assert.equal(await withdraw(input), status)
+            assert.deepEqual(seen, input)
+        }
+        const total = (seam: () => Promise<unknown>) => createNoticeWithdraw({ withdrawNotice: seam }, logger)!(input)
+            .catch((error) => assert.fail(`the adapter threw: ${error}`))
+        assert.equal(await total(async () => ({ status: "maybe" })), "failed")
+        assert.equal(await total(async () => undefined), "failed")
+        assert.equal(await total(async () => { throw new Error("boom") }), "failed")
+        assert.deepEqual(logs.map((log) => log.message), ["ICM notice withdrawal returned an unrecognized result",
+            "ICM notice withdrawal returned an unrecognized result", "ICM notice withdrawal failed; the notice is left as it was"])
+    })
+})

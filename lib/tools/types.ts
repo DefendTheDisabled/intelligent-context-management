@@ -34,4 +34,10 @@ export interface ManageToolContext {
      * `execute-management`'s optional `refreshInstructions` argument; absent, the argument does not exist.
      */
     refreshInstructions?: import("../host/v2/instruction-refresh").InstructionRefresh
+    /**
+     * CP-ctx-094 C-2: present only on a host with Core's `session.withdrawNotice` (CP-ocp-124). After its own accepted
+     * application of a non-empty queue, execute-management withdraws the bare status ICM stored while preparing this
+     * response, while it still waits. Total: never throws.
+     */
+    withdrawStaleStatus?: (sessionID: string, messageID: string) => Promise<void>
 }
