@@ -34,14 +34,14 @@ import { applicationOwnership, planApplicationAppliedCalls, type AppliedCallPlan
 import { compileRecordChange, type FinishedGraph } from "./records/compile"
 import type { CoreRecord } from "./records/types"
 import { ICM_RECORD_META_VERSION } from "./records/meta"
-import { creditAfterReading, decodeAccountingDelta, readingCount, sameAccountingPresentation, sameLifetime, observeStateOnlyAccountingCommit, type AccountingDelta } from "./accounting-facts"
+import { creditAfterReading, decodeAccountingDelta, readingCount, sameAccountingPresentation, observeStateOnlyAccountingCommit, type AccountingDelta } from "./accounting-facts"
 import { markedRestoration } from "./restoration-pricing"
 import { IcmV2Superseded } from "./superseded"
 import { replyRoomCeiling, servingRouteIdentity } from "../../shared-utils"
 import { omitsReasoningCredit, resolveRemovalRoute } from "../../messages/reasoning-credit"
 import { applicationPartition, applicationPrice, priceApplicationChange } from "./application-accounting"
 import { encodeIcmV2StateForSession, assertIcmReady, awaitIcmApplication, icmApplicationRunning, beginIcmApplication, settleIcmV2Normalization, icmApplication, commitIcmV2StateRebased, ICM_HOOK_WAIT_SHARE, IcmV2ReadinessDeclined } from "./state-commit"
-import { ICM_NOT_MANAGING, refuseLifetime, tenureStartOf } from "./handover"
+import { tenureStartOf } from "./handover"
 import { decodeIcmV2State, type IcmV2State } from "./state"
 
 type Input = Parameters<OwnerHooks["floor"]>[0]
@@ -809,9 +809,6 @@ export function createIcmV2Floor(options: Accounting & {
         const cached = options.metadata?.(slot)
         const view = cached && cached.revision >= Math.max(revision, known) ? cached : await options.context.view(sessionID as any, { presented: false, since: Math.min(...pending.map((o) => o.base)) })
         if (!guard(known)() || view.revision < known) return
-        // CP-ctx-103 R5 (review r4 item 3): a receipt read of another lifetime installs nothing on this entry: the head's
-        // state names the conversation (`writerSessionID`), not the tenure.
-        if (!sameLifetime(slot.accounting, view)) { refuseLifetime(options.context, sessionID as any, slot.policy); throw new Error(ICM_NOT_MANAGING) }
         const matches = ownMatches(pending, view, revision)
         for (const match of matches.sort((a, b) => a.commit.revision - b.commit.revision)) {
             if (matches.filter((other) => other.commit.revision === match.commit.revision).length !== 1) continue

@@ -14,8 +14,9 @@ import {
     censusBlockId, loadIcmV2State, observeBlockHighWater, pendingIcmV2Normalizations,
 } from "../lib/host/v2/loaded-state"
 import { ICM_NOT_MANAGING, observeHandoverContext, scopeToHandover, tenureStartOf } from "../lib/host/v2/handover"
-import { ensureAccountingFacts, lifetimeTenureOf, refreshAccountingFacts } from "../lib/host/v2/accounting-facts"
+import { ensureAccountingFacts, refreshAccountingFacts } from "../lib/host/v2/accounting-facts"
 import { commitIcmV2StateRebased } from "../lib/host/v2/state-commit"
+import { createIcmV2Lifecycle } from "../lib/host/v2/lifecycle"
 import { readPolicyView } from "../lib/host/v2/policy-view"
 import { createPolicyEventWriter } from "../lib/host/v2/policy-event"
 import { createIcmV2CommandServices } from "../lib/host/v2/command-services"
@@ -402,14 +403,15 @@ test("CP-103 review F2: a command's policy read after ICM took the session back 
         old.policy!.contextAwareness.managementPhaseActive = true
         handles = await moveAway(h, true)
         assert.equal((await raw(h.core)).owner, "icm")
-        await assert.rejects(commands.readMessages(SESSION), /superseded/)
+        await assert.rejects(commands.readMessages(SESSION), /superseded|authorization is no longer current/)
         assert.equal(h.owner.sessions.has(SESSION), false, "the earlier tenure's entry, open phase included, is set aside")
     } finally { for (const handle of handles) await handle.dispose(); await h.close() }
 })
 
 test("CP-103 review r3 R-B: a command authorized in an earlier lifetime writes nothing into a later tenure, marks undone or not", async () => {
     // The third arm: an in-flight preparation step (the floor's second projection, a fork retirement) refreshed the
-    // earlier lifetime's accounting from the new tenure's view before the command persisted (review r4 F1).
+    // earlier lifetime's accounting from the new tenure's view before the command persisted (review r4 F1). R6: the
+    // entry's lifetime is its enrollment, which no refresh moves.
     for (const arm of ["owned", "retaken, marks undone", "retaken, marks undone, facts refreshed"] as const) {
         const h = await harness()
         let handles: { dispose(): Promise<void> }[] = []
@@ -438,18 +440,21 @@ test("CP-103 review r3 R-B: a command authorized in an earlier lifetime writes n
                 assert.equal(view.rows.some((item) => item.type === "compaction"), false, "no mark survives")
                 assert.equal(view.owner, "icm")
                 if (arm === "retaken, marks undone, facts refreshed") {
-                    const entry = h.owner.sessions.get(SESSION)!, lifetime = lifetimeTenureOf(entry.accounting)
-                    assert.equal(lifetime, null, "the first lifetime began with no tenure")
+                    const entry = h.owner.sessions.get(SESSION)!, lifetime = entry.enrollment
+                    assert.ok(typeof lifetime === "number" && lifetime < view.enrolledSeq!, "the entry belongs to its first enrollment")
                     refreshAccountingFacts(entry, view)
-                    assert.equal(lifetimeTenureOf(entry.accounting), lifetime, "a refresh keeps the lifetime's tenure")
+                    assert.equal(entry.enrollment, lifetime, "a refresh never moves the entry's enrollment")
                     assert.equal(entry.accounting!.enrolledSeq, view.enrolledSeq, "accounting follows Core's current enrollment")
                 }
             }
             const before = (await raw(h.core)).state
             const persisted = await authority.persistCandidate("init-management", { session: { contextAwareness: { activated: true } } } as any)
+                .then((value) => value, (error) => String(error))
             if (arm === "owned") assert.equal(persisted, true, "control: the same lifetime's command lands")
             else {
-                assert.equal(persisted, false, "the earlier lifetime's command is refused")
+                // R6: the fresh read's arrival ended the earlier lifetime; the command's own check refuses it.
+                assert.ok(persisted === false || /authorization is no longer current/.test(String(persisted)),
+                    `the earlier lifetime's command is refused: ${persisted}`)
                 assert.deepEqual((await raw(h.core)).state, before, "nothing written into the new tenure")
                 assert.equal(h.owner.sessions.has(SESSION), false, "the earlier lifetime is set aside")
             }
@@ -593,38 +598,49 @@ test("CP-103 R5 (review r4 item 2): a writer superseded by another tenure sets a
     }
 })
 
-test("CP-103 R5 (review r4 items 1, 3): accounting is never refreshed or decoded from another lifetime's view", async () => {
-    for (const arm of ["same lifetime", "another tenure: refuse", "another tenure: report"] as const) {
+/** Core hands the session back to native compaction and returns it to ICM, still registered here: a same-owner
+ * return, with a new enrollment and no tenure (CP-ctx-103 R6). */
+async function returnToIcm(h: Awaited<ReturnType<typeof harness>>) {
+    const before = await raw(h.core)
+    const mark = await h.core.drive.handover()
+    assert.ok(mark, "ICM handed the session over")
+    assert.equal(await h.core.drive.enroll(facts()), true, "and Core returned it to ICM")
+    const after = await raw(h.core)
+    assert.equal(after.owner, "icm")
+    assert.ok(after.enrolledSeq! > before.enrolledSeq!, "a new enrollment")
+    assert.equal(after.tenureStart, before.tenureStart, "no new tenure: the same owner returned")
+    return Object.assign(after, { markSeq: mark!.boundary.seq })
+}
+
+test("CP-103 R6 (review r4 items 1, 3; r5 finding 1): accounting is never refreshed or decoded from a view that ended its entry's lifetime", async () => {
+    for (const arm of ["same enrollment", "same-owner return: refuse", "same-owner return: report", "ICM's retake elsewhere: refuse"] as const) {
         const h = await harness()
         let handles: { dispose(): Promise<void> }[] = []
         try {
             await h.prepare()
             const entry = h.owner.sessions.get(SESSION)!, before = entry.accounting!
-            assert.equal(lifetimeTenureOf(before), null, "the first lifetime began with no tenure")
-            const parked: string[] = []
-            const context = observeHandoverContext(h.context, (sessionID) => { parked.push(sessionID) },
-                (sessionID) => h.owner.sessions.get(sessionID)?.policy ?? undefined)
-            if (arm === "same lifetime") assert.ok((await h.core.domain.commit(SESSION, { base: (await raw(h.core)).revision,
+            assert.equal(entry.enrollment, (await raw(h.core)).enrolledSeq, "the entry belongs to its enrollment")
+            if (arm === "same enrollment") assert.ok((await h.core.domain.commit(SESSION, { base: (await raw(h.core)).revision,
                 author: { kind: "operator" }, records: [] })).ok)
-            else handles = await moveAway(h, true)
+            else if (arm === "ICM's retake elsewhere: refuse") handles = await moveAway(h, true)
+            else await returnToIcm(h)
             const head = await raw(h.core)
-            const run = ensureAccountingFacts(context, entry, facts(head.revision), () => {}, undefined,
-                arm === "another tenure: report" ? "report" : "refuse")
-            if (arm === "same lifetime") {
+            // h.context is the observed context, as in production: the view this reads ends the entry where it arrives.
+            const run = ensureAccountingFacts(h.context, entry, facts(head.revision), () => {}, undefined,
+                arm === "same-owner return: report" ? "report" : "refuse")
+            if (arm === "same enrollment") {
                 await run
                 assert.notEqual(entry.accounting, before, "control: the lifetime's own head refreshes")
                 assert.equal(entry.accounting!.expectedRevision, head.revision)
-                assert.equal(lifetimeTenureOf(entry.accounting), null)
-                assert.deepEqual(parked, [])
-            } else if (arm === "another tenure: report") {
-                assert.equal((await run)?.tenureStart, head.tenureStart, "the owner's warm preparation gets the view back")
-                assert.equal(entry.accounting, before, "unpublished")
-                assert.deepEqual(parked, [])
-            } else {
-                await assert.rejects(run, /not managing this session now/)
-                assert.equal(entry.accounting, before, "nothing refreshed, no label fields or enrollment installed")
-                assert.deepEqual(parked, [SESSION], "this entry is set aside")
+                assert.equal(h.owner.sessions.get(SESSION), entry, "control: the entry stays")
+                continue
             }
+            if (arm === "same-owner return: report")
+                assert.equal((await run)?.enrolledSeq, head.enrolledSeq, "the owner's warm preparation gets the view back")
+            else await assert.rejects(run, /superseded/)
+            assert.equal(entry.accounting, before, `${arm}: nothing refreshed, no label fields or enrollment installed`)
+            assert.equal(h.owner.sessions.has(SESSION), false, `${arm}: the entry was set aside where the view arrived`)
+            assert.equal(entry.policy, null, `${arm}: its phase, queue and grants go with it`)
         } finally { for (const handle of handles) await handle.dispose(); await h.close() }
     }
 })
@@ -652,6 +668,128 @@ test("CP-103 R5 (review r4 item 5): a read-only command answers only while its l
             assert.equal(await commands.current!(SESSION), arm === "owned", arm)
             if (arm === "handed back to native compaction") assert.equal(h.owner.sessions.has(SESSION), false, "set aside")
             if (arm === "restored during the read") assert.ok(h.owner.sessions.has(SESSION), "the successor is not set aside")
+        } finally { await h.close() }
+    }
+})
+
+
+// --- Review r5 (GPT-6.2 Astra, Dec 5), folded in Revision 6: an entry belongs to one enrollment. A view showing a newer
+// enrollment or another owner ends it where the view arrives (observeHandoverContext). ---
+
+test("CP-103 R6 (review r5 finding 1): a same-owner return ends the entry; it keeps ICM's records and block numbers and drops the phase, queue and grants", async () => {
+    for (const arm of ["control: same enrollment", "return, accounting projection first", "return, preparation first"] as const) {
+        const h = await harness()
+        try {
+            await h.prepare()
+            // ICM's own block numbering so far: the next block is b5.
+            const saved = await raw(h.core)
+            assert.ok((await h.core.domain.commit(SESSION, { base: saved.revision, author: { kind: "operator" }, records: [],
+                state: encodeIcmV2State({ ...decodeIcmV2State(saved.state), blockLabelHighWater: 4 }) } as any)).ok)
+            await h.prepare()
+            const first = h.owner.sessions.get(SESSION)!
+            const records = (await readPolicyView(h.context, SESSION, first, h.config, h.logger)).basis.view.records.map((r) => r.id)
+            assert.equal(first.policy!.outputAuthority.nextCompressBlockId, 5)
+            first.policy!.contextAwareness.managementPhaseActive = true
+            first.policy!.promotedCallIds.add("call_r6_grant")
+            if (arm === "control: same enrollment") {
+                assert.ok((await h.core.domain.commit(SESSION, { base: (await raw(h.core)).revision, author: { kind: "operator" }, records: [] })).ok)
+            } else {
+                first.policy!.stagedOps.push({ seq: 99 } as any) // never read: the entry ends before anything plans with it
+                await returnToIcm(h)
+            }
+            const head = await raw(h.core)
+            if (arm === "return, accounting projection first")
+                await assert.rejects(ensureAccountingFacts(h.context, first, facts(head.revision), () => {}), /superseded/)
+            await h.prepare()
+            const now = h.owner.sessions.get(SESSION)!
+            if (arm === "control: same enrollment") {
+                assert.equal(now, first, "control: the same enrollment keeps its entry")
+                assert.equal(now.policy!.contextAwareness.managementPhaseActive, true)
+                continue
+            }
+            assert.notEqual(now, first, `${arm}: a fresh entry`)
+            assert.equal(first.policy, null, `${arm}: the earlier enrollment's entry was set aside`)
+            assert.equal(now.enrollment, head.enrolledSeq)
+            // Drops: the earlier enrollment's in-memory phase, queue and grants (a phase close discards a queue as well).
+            assert.equal(now.policy!.contextAwareness.managementPhaseActive, false, `${arm}: no phase carried`)
+            assert.deepEqual(now.policy!.stagedOps, [], `${arm}: no queue carried`)
+            assert.equal(now.policy!.promotedCallIds.size, 0, `${arm}: no grant carried`)
+            // Keeps: ICM's own durable records, and its block numbering (no reuse).
+            assert.deepEqual((await readPolicyView(h.context, SESSION, now, h.config, h.logger)).basis.view.records.map((r) => r.id), records,
+                `${arm}: the same records`)
+            assert.equal(now.policy!.outputAuthority.nextCompressBlockId, 5, `${arm}: block numbers continue`)
+        } finally { await h.close() }
+    }
+})
+
+test("CP-103 R6 (review r5 finding 2): a warm preparation never sets aside a successor installed after the view that ended its entry", async () => {
+    for (const arm of ["no successor", "a successor installed meanwhile"] as const) {
+        const h = await harness()
+        try {
+            await h.prepare()
+            const first = h.owner.sessions.get(SESSION)!
+            await returnToIcm(h)
+            let successor: typeof first | undefined, laterSetAsides = 0
+            if (arm === "a successor installed meanwhile") {
+                // A fully restored successor for the new enrollment, from another lifecycle controller.
+                const firstPolicy = first.policy
+                const lifecycle = createIcmV2Lifecycle({ context: h.core.domain, sessions: new Map(), reader: h.services.reader,
+                    invalidatePlaceholders() {}, queueDropped() {}, log() {} })
+                successor = (await lifecycle.restore(SESSION, await h.core.domain.view(SESSION, { presented: false, boundary: "latest" })))!
+                assert.ok(successor.policy)
+                // Its restore read the session through this activation's reader, whose view of the new enrollment ended
+                // `first`, as R6 intends. Put the earlier lifetime back as the current entry, so the next preparation meets
+                // it as the review's case does: still current until its refresh read arrives.
+                assert.equal(first.policy, null)
+                first.policy = firstPolicy
+                h.owner.sessions.set(SESSION, first)
+                // It is published right after the view that ends the first entry arrives, before the preparation resumes.
+                const setAside = h.owner.setAside
+                let installed = false
+                h.owner.setAside = ((sessionID: typeof SESSION, reason?: string) => {
+                    if (installed) laterSetAsides++
+                    setAside(sessionID, reason)
+                    if (sessionID === SESSION && successor && !installed) { installed = true; h.owner.sessions.set(SESSION, successor) }
+                }) as typeof setAside
+            }
+            await h.prepare()
+            if (arm === "no successor") {
+                assert.notEqual(h.owner.sessions.get(SESSION), first, "control: the ended entry is replaced by a fresh one")
+                continue
+            }
+            // Finding 2's failure was a set-aside of whatever entry was current when the preparation resumed, which
+            // nulled the successor's policy. A later warm restore may still replace it; that revokes nothing.
+            assert.equal(laterSetAsides, 0, "nothing is set aside after the successor is published")
+            assert.ok(successor!.policy, "the successor's policy is intact")
+            assert.equal(h.owner.sessions.get(SESSION)?.enrollment, successor!.enrollment, "the current entry is the new enrollment's")
+        } finally { await h.close() }
+    }
+})
+
+test("CP-103 R6 (review r5 finding 3): a reconciliation after a return restores afresh even when another controller stored the reset", async () => {
+    for (const arm of ["control: same enrollment", "return, reset already stored"] as const) {
+        const h = await harness()
+        try {
+            await h.prepare()
+            const first = h.owner.sessions.get(SESSION)!
+            first.policy!.contextAwareness.managementPhaseActive = true
+            if (arm === "return, reset already stored") {
+                const returned = await returnToIcm(h)
+                const state = decodeIcmV2State(returned.state)
+                assert.ok((await h.core.domain.commit(SESSION, { base: returned.revision, author: { kind: "preparation" }, records: [],
+                    state: encodeIcmV2State({ ...state, compactionProcessedSeq: returned.markSeq }) } as any)).ok,
+                    "another ICM controller stored the reset")
+            }
+            await h.core.drive.lifecycle({ type: "reconcile", sessionID: SESSION } as any)
+            const now = h.owner.sessions.get(SESSION)
+            if (arm === "control: same enrollment") {
+                assert.equal(now, first, "control: the same enrollment keeps its entry")
+                assert.equal(now!.policy!.contextAwareness.managementPhaseActive, true)
+                continue
+            }
+            assert.equal(first.policy, null, "the earlier enrollment's entry was set aside")
+            assert.ok(now && now !== first, "the reconciliation restored a fresh entry")
+            assert.equal(now!.policy!.contextAwareness.managementPhaseActive, false, "no phase of the earlier enrollment")
         } finally { await h.close() }
     }
 })

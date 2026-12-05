@@ -11,7 +11,7 @@ import { stableCanonicalJson } from "../../state/fingerprints"
 import type { OrdinaryBodyCounterDescriptor } from "../../accounting/ordinary-body-counter"
 import { ordinaryBodyCounterDescriptorsEqual } from "../../accounting/ordinary-body-counter"
 import { epochBodyDescriptor } from "../../state/ordinary-accounting"
-import { ICM_NOT_MANAGING, readHandoverBoundary, refuseLifetime, scopeToHandover, tenureChanged, tenureStartOf } from "./handover"
+import { readHandoverBoundary, scopeToHandover } from "./handover"
 import { IcmV2Superseded } from "./superseded"
 
 type Commit = View["commits"][number]
@@ -29,10 +29,6 @@ export interface AccountingFacts {
     expectedRevision: number
     /** Core's durable enrollment fact, copied only by an existing metadata load. */
     enrolledSeq?: number
-    /** CP-ctx-103 R5: the tenure (Core's `tenureStart`, null when none) this entry's lifetime began in, stamped by the
-     * first refresh and kept by every later one. The lifetime guards compare it (`tenureChanged`); `enrolledSeq`
-     * above follows Core's current fact, which the R-88 credit fence reads. */
-    lifetimeTenure?: number | null
     /** Conservative presentation watermark; explained state-only writes leave it unchanged. */
     presentationRevision?: number
     /** Record/suppression authority; an explained label-only commit does not change it. */
@@ -92,14 +88,6 @@ export function readingCount(reading: Reading): number {
     const { input, output, cache } = reading.tokens
     return input + output + cache.read + cache.write
 }
-/** The tenure an entry's lifetime began in, or undefined while it has no facts (nothing to compare yet). */
-export const lifetimeTenureOf = (facts: Pick<AccountingFacts, "lifetimeTenure"> | null | undefined): number | null | undefined =>
-    facts?.lifetimeTenure
-/** CP-ctx-103 R5: the view belongs to the lifetime these facts began in: ICM still owns the session, and Core
- * reports the same tenure. A view without an owner (an older fake) is not taken as another owner's. */
-export const sameLifetime = (facts: Pick<AccountingFacts, "lifetimeTenure"> | null | undefined,
-    view: { readonly owner?: unknown; readonly tenureStart?: unknown }): boolean =>
-    (view.owner === undefined || view.owner === "icm") && !tenureChanged(view, lifetimeTenureOf(facts))
 export function refreshAccountingFacts(slot: AccountingSlot, view: View): void {
     const commits = new Map<number, AccountingCommitFact>()
     const stamp = (c: AccountingCommitFact) => [c.authorSeq ?? null, JSON.parse(JSON.stringify(c.delta ?? null)), c.deltaStale]
@@ -125,9 +113,6 @@ export function refreshAccountingFacts(slot: AccountingSlot, view: View): void {
     slot.accounting = {
         expectedRevision: view.revision,
         enrolledSeq: view.enrolledSeq,
-        // CP-ctx-103 R5: kept from the lifetime's first refresh. The publishing callers refuse another lifetime's
-        // view before refreshing (`sameLifetime`), so a later refresh never re-stamps it.
-        lifetimeTenure: slot.accounting?.lifetimeTenure !== undefined ? slot.accounting.lifetimeTenure : tenureStartOf(view),
         presentationRevision: view.revision,
         recordRevision: view.revision,
         recordChangeRevision: view.records.reduce((latest, record) => Math.max(latest, record.createdSeq, record.retired?.rev ?? 0), 0),
@@ -164,11 +149,11 @@ export async function ensureAccountingFacts(
     core: AccountingCore, slot: AccountingSlot, facts: PreRenderFacts,
     debug: (message: string, detail?: unknown) => void,
     current?: () => boolean,
-    /** CP-ctx-103 R5, a view of another lifetime: "refuse" sets this entry aside and throws ICM_NOT_MANAGING;
-     * "report" (the owner's warm preparation, which sets the entry aside itself) returns the view unpublished. */
-    otherLifetime: "refuse" | "report" = "refuse",
+    /** CP-ctx-103 R6, when the view's arrival ended this entry's lifetime: "refuse" throws `IcmV2Superseded` (ICM's
+     * own timing); "report" (the owner's warm preparation, which then restores afresh) returns the view unpublished. */
+    onEnded: "refuse" | "report" = "refuse",
 ): Promise<View | undefined> {
-    const old = slot.accounting
+    const old = slot.accounting, policy = slot.policy
     if (!accountingRefreshNeeded(old, facts)) return
     // A delta-only commit list cannot prove which commits a missed revert deleted.
     // This remains the same ONE rare metadata read; replacement needs its full list.
@@ -178,16 +163,12 @@ export async function ensureAccountingFacts(
     const view = await core.view(facts.sessionID, {
         presented: false, bodies: true, boundary: facts.model,
     })
-    // CP-ctx-103 R5 (review r4 items 1 and 3): before anything is refreshed or decoded. Another owner's state, or a
-    // later tenure's, is not this lifetime's: its label fields, enrollment and receipts are never published here.
-    if (old && !sameLifetime(old, view)) {
-        if (otherLifetime === "report") {
-            // As the publishing path below: the caller sets ITS entry aside only while that entry is still current.
-            if (current && !current()) throw new IcmV2Superseded("ICM accounting preparation was superseded")
-            return view
-        }
-        refuseLifetime(core, facts.sessionID, slot.policy)
-        throw new Error(ICM_NOT_MANAGING)
+    // CP-ctx-103 R6 (review r4 items 1 and 3; r5 finding 1): this view's arrival ends the entry's lifetime when it shows
+    // a newer enrollment or another owner (`observeHandoverContext`), which nulls the entry's policy. Nothing of the
+    // later lifetime is then refreshed, decoded or published into it.
+    if (old && slot.policy !== policy) {
+        if (onEnded === "report") return view
+        throw new IcmV2Superseded("ICM accounting preparation was superseded")
     }
     const draft = { accounting: old, policy: slot.policy }
     const scoped = scopeToHandover(view, await readHandoverBoundary(core, facts.sessionID, view))

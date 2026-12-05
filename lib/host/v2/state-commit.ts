@@ -435,6 +435,10 @@ export async function settleIcmV2Normalization<Value extends IcmV2RevaluedState>
         operation.check()
         const current = await context.view(sessionID, { presented: false, boundary: "latest" })
         operation.check()
+        // CP-ctx-103 R6 (review r5 finding 6): a lost receipt is recovered only in the enrollment and tenure the write was
+        // composed in; a correction and a head state from another lifetime are never paired.
+        if (current.owner !== "icm" || current.enrolledSeq !== input.view.enrolledSeq || tenureChanged(current, tenureStartOf(input.view)))
+            throw error
         const observed = recovered(current)
         if (observed) return observed
         throw error

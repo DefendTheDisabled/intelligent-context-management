@@ -1,5 +1,5 @@
 import type { Session } from "@opencode/schema/session"
-import { commitRefusalMessage, tenureStartOf } from "./handover"
+import { commitRefusalMessage, lifetimeEnded, tenureStartOf } from "./handover"
 import { IcmV2Superseded } from "./superseded"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import type { SessionState, StagedOperation } from "../../state/types"
@@ -420,6 +420,7 @@ export function createIcmV2Lifecycle<
         resetOwed: boolean,
     ): Promise<Entry> => {
         const entry = createIcmV2SessionState<Basis, Span>()
+        entry.enrollment = view.enrolledSeq // CP-ctx-103 R6: the enrollment this lifetime belongs to
         entry.ownerState = state
         entry.labelEnrollmentPending = view.state === undefined
         entry.latestViewRevision = revision
@@ -501,9 +502,19 @@ export function createIcmV2Lifecycle<
                 duty.checkpoint = originalCheckpoint
         }
         let entry = previous
+        // CP-ctx-103 R6 (review r5 finding 3): the entry this reaction may publish into. The first view's arrival ends the
+        // previous entry's lifetime when it shows a newer enrollment or another owner (it is set aside there); the
+        // reaction then restores afresh from that view, as a cold restore would, and no transient phase, queue or grant
+        // of the earlier enrollment is carried forward, even when another controller already stored the reset.
+        let authority = previous
         try {
             assertIcmReady(context, sessionID, entry)
             let view = await context.view(sessionID, { presented: false, boundary: "latest" })
+            // Only a return re-admits: an entry set aside for any other reason (a handover, another owner) keeps the old
+            // authority, which then refuses publication as before.
+            if (previous && sessions.get(sessionID) !== previous && lifetimeEnded(view, previous.enrollment) === "returned") {
+                authority = undefined; entry = undefined
+            }
             bindEnrollment(view, complete)
             const reconcileReset = async (current: View) => {
                 if (entry) await options.reconcileResetInvoker?.(event, entry, current)
@@ -525,7 +536,7 @@ export function createIcmV2Lifecycle<
                 const written = await writeOwned(sessionID, view, derived, async (fresh) => {
                     await reconcileReset(fresh.view)
                     return derive(event, sessionID, fresh.view, fresh)
-                }, previous)
+                }, authority)
                 // After a rebase these are the surviving attempt's, from the fresher read.
                 ;({ derived, view, resetOwed, revision, wrote, rebased } = written)
             }
@@ -543,7 +554,7 @@ export function createIcmV2Lifecycle<
             // the no-write path and all later queue/observation publication.
             let installed = false
             if (!cold && wrote) {
-                assertOwned(sessionID, previous)
+                assertOwned(sessionID, authority)
                 if ((target.latestViewRevision ?? 0) > revision) { target.reconcilePending = true; return }
                 const held = target.ownerState
                 if (resetOwed && target.policy) resetCompactedPolicy(target.policy)
@@ -561,13 +572,13 @@ export function createIcmV2Lifecycle<
             // Last await before any live state/queue publication; this is not a Core lease.
             const head = await context.view(sessionID, { presented: false, boundary: "latest" })
             if (options.active?.() === false) return
-            if (sessions.get(sessionID) === previous &&
+            if (sessions.get(sessionID) === authority &&
                 (head.revision !== revision || (target.latestViewRevision ?? 0) > revision)) {
                 target.reconcilePending = true
                 if (cold) throw new Error("ICM cold lifecycle publication moved; retry restoration")
                 return
             }
-            assertPublication(sessionID, previous, target, revision, head)
+            assertPublication(sessionID, authority, target, revision, head)
             if (dead && !dead.current()) { target.reconcilePending = true; return }
             const held = cold ? undefined : target.ownerState
             if (!cold && !installed && resetOwed && target.policy) resetCompactedPolicy(target.policy)

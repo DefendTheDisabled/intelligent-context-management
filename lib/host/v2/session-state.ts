@@ -74,6 +74,10 @@ export interface IcmV2SessionState<
     reconcilePending: boolean
     /** CB-4 admission operand: last completed fresh management read, milliseconds. */
     lastPolicyReadMs: number | null
+    /** CP-ctx-103 R6: Core's `enrolledSeq` in the view this entry was created from. An entry belongs to one enrollment;
+     * a Core view showing a newer one (a same-owner return, a takeover, ICM's own retake elsewhere) or another owner
+     * ends it where the view arrives (`observeHandoverContext`). Undefined when that view carried none. */
+    enrollment?: number
 }
 
 /** Defaults only; no owner registration, restore, remap or reconciliation. */

@@ -6,8 +6,8 @@ import type { ContextDomain } from "./owner-contract"
 import { decodeIcmV2State, createIcmV2State, readingBindingFor, type IcmV2State, type IcmV2ReadingBinding } from "./state"
 import { commitIcmV2State, commitIcmV2StateRebased, encodeIcmV2StateForSession } from "./state-commit"
 import { applyPolicyHistory } from "./lifecycle"
-import { lifetimeTenureOf, observeStateOnlyAccountingCommit } from "./accounting-facts"
-import { refuseLifetime, tenureChanged, tenureStartOf } from "./handover"
+import { observeStateOnlyAccountingCommit } from "./accounting-facts"
+import { refuseLifetime, tenureStartOf } from "./handover"
 
 const flags = [
     "activated",
@@ -156,9 +156,9 @@ export function createPolicyEventWriter(core: ContextDomain, logger: Logger, aut
             if (!out) {
                 const view = await core.view(sessionID, { presented: false, boundary: "latest" })
                 if (!current()) return false
-                // CP-ctx-103 (review F2; R5): another owner holds the session, or another tenure began (ICM's own
-                // retake included). This lifetime's events are not that tenure's; refuse exactly this entry.
-                if (view.owner !== "icm" || tenureChanged(view, lifetimeTenureOf(entry.accounting))) {
+                // CP-ctx-103 (review F2): another owner holds the session; refuse exactly this entry. R6: a newer
+                // enrollment ended this entry's lifetime where the view arrived, and `current()` above refused it.
+                if (view.owner !== "icm") {
                     refuseLifetime(core, sessionID, entry.policy)
                     return false
                 }

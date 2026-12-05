@@ -79,11 +79,13 @@ async function revertOutcome(variant: "presence" | "seq" | "unrecorded", boundar
 test("O1: steady ordinary requests read no metadata view at the receipt or policy-event sites", async () => {
     let step = "setup"
     const sites = new Map<string, number>()
-    // The view counted by caller: the first frame under lib/host/v2.
+    // The view counted by caller: the first frame under lib/host/v2 past the pass-through handover observation, which
+    // every Core view ICM reads now crosses (CP-ctx-103 R6).
     const counted = await (async () => {
         const fixture = await createA3Fixture({ carrier: "refuse", initialTotal: 10000 })
         const view = fixture.core.domain.view
-        const site = () => (new Error().stack ?? "").split("\n").slice(2).find((line) => /lib[\\/]host[\\/]v2[\\/]/.test(line))
+        const site = () => (new Error().stack ?? "").split("\n").slice(2).find((line) => /lib[\\/]host[\\/]v2[\\/]/.test(line) &&
+            !/lib[\\/]host[\\/]v2[\\/]handover\.ts/.test(line))
             ?.replace(/^.*lib[\\/]host[\\/]v2[\\/]([\w-]+\.ts).*$/, "$1") ?? "other"
         Object.assign(fixture.core.domain, { view: (async (...args: Parameters<typeof view>) => {
             const key = `${step} ${site()}`

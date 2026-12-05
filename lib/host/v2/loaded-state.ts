@@ -74,11 +74,10 @@ export async function loadIcmV2State(
     operation?: IcmV2Application,
 ) {
     // CP-ctx-103 (review F2): another owner's saved state is not ICM's to decode. A writer's fresh read can meet
-    // one after a takeover, because Core refuses a stale base before it checks the owner.
-    if (view.owner !== undefined && view.owner !== "icm") {
-        captureHandoverRefusal(context, sessionID)?.()
-        throw new Error(ICM_NOT_MANAGING)
-    }
+    // one after a takeover, because Core refuses a stale base before it checks the owner. R6 (review r5 finding 2):
+    // refuse only. `view` may be older than the entry now current, so it is no ground to set that entry aside; the
+    // view's own arrival already ended the lifetime it was read for.
+    if (view.owner !== undefined && view.owner !== "icm") throw new Error(ICM_NOT_MANAGING)
     const state = view.state ? decodeIcmV2State(view.state) : createIcmV2State()
     // Handover/return keeps historical records. Never reuse a live/retired bN;
     // this census must precede handover scoping of the record reader.

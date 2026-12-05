@@ -500,6 +500,34 @@ test("CP-103 R5 (review r4 item 3): a cold preparation that finds ICM not managi
     }
 })
 
+test("CP-103 R6 (review r5 finding 4): a cold failure in a session ICM does not manage adds no fallback, whatever the error", async () => {
+    for (const arm of ["owned", "handed over", "taken over"] as const) {
+        const h = await harness({ restore: async () => { throw new Error("ICM v2 state codec: an unexpected saved state") } })
+        const runtime = (await h.setup())!
+        let z: { dispose(): Promise<void> } | undefined
+        try {
+            await h.core.drive.enroll(facts())
+            await assert.rejects(Promise.resolve(runtime.owner.registration.hooks.preRender(facts())), /unexpected saved state/)
+            if (arm !== "owned") assert.ok(await h.core.drive.handover({}, facts()), "Core handed the session over")
+            if (arm === "taken over") {
+                await h.releaseOwnerPlace()
+                z = await h.core.asOwner("fixture-z").register({ owner: "fixture-z", api: 1, owns: () => true,
+                    hooks: { preRender: async () => {}, project: async () => ({ figure: 0, overTrigger: false }),
+                        floor: async () => ({}), prepared: async () => {}, lifecycle: async () => {} } } as any)
+                assert.equal(await h.core.drive.enroll(facts()), true, "the other owner takes the session over")
+            }
+            const event = h.makeEvent("msg_r6_cold"), original = JSON.stringify(event)
+            await h.context(event)
+            if (arm === "owned") {
+                assert.equal(event.system.length, 2, "control: ICM's own failure in a session it manages keeps the fallback")
+                continue
+            }
+            assert.equal(JSON.stringify(event), original, `${arm}: nothing added`)
+            assert.equal(h.warnings.some((text) => text.includes("cold preparation failed")), false, `${arm}: no failure warning`)
+        } finally { await z?.dispose(); await runtime.dispose() }
+    }
+})
+
 test("F1 assembly: activation close fences context capture already in flight", async () => {
     const entered = deferred(), release = deferred()
     const h = await harness({ beforeCapture: async () => { entered.resolve(); await release.promise } })

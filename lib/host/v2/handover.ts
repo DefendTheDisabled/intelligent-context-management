@@ -128,7 +128,7 @@ export const isHandedOver = (view: Pick<CoreView, "enrolledSeq">, boundary: numb
 // captures the existing policy identity, never raw bodies or an ownership ledger.
 const handoverObservers = new WeakMap<object, {
     current(id: Session.ID): object | undefined
-    setAside(id: Session.ID): void
+    setAside(id: Session.ID, ended?: LifetimeEnd): void
 }>()
 export function captureHandoverRefusal(core: object, id: Session.ID, existingOnly = false): (() => void) | undefined {
     const observer = handoverObservers.get(core)
@@ -157,16 +157,45 @@ export function rejectHandedOver(view: Pick<CoreView, "enrolledSeq">, boundary: 
 const notManagingRejection = (item: { readonly code: string; readonly record?: string }) =>
     item.code === "handed-over" || (item.code === "not-owner" && item.record === undefined)
 
+/** CP-ctx-103 R6: how a Core view ends the lifetime of an ICM entry that belongs to `enrollment`. "not-managing": another
+ * owner holds the session (a takeover). "returned": Core enrolled the session for ICM again (a same-owner return after a
+ * handover, or ICM's own retake elsewhere); the entry's phase, queue and grants are that earlier enrollment's. A view
+ * older than the entry's enrollment is a stale read and ends nothing, so a successor restored from a newer view is
+ * never retired by an earlier read. A handover to native compaction keeps the enrollment; the mark checks
+ * (`isHandedOver`) detect it. Without an enrollment on either side only the owner is compared. */
+export type LifetimeEnd = "not-managing" | "returned"
+export function lifetimeEnded(view: { readonly owner?: unknown; readonly enrolledSeq?: unknown }, enrollment: number | undefined): LifetimeEnd | undefined {
+    const seq = typeof view.enrolledSeq === "number" ? view.enrolledSeq : undefined
+    const known = seq !== undefined && enrollment !== undefined
+    if (known && seq! < enrollment!) return undefined
+    if (view.owner !== undefined && view.owner !== "icm") return "not-managing"
+    return known && seq! > enrollment! ? "returned" : undefined
+}
+
 /** One activation-bound observation covers tool, CLI, timer and repair writers.
- * Preserve Core's result unchanged; cancellation prevents stale local publication. */
-export function observeHandoverContext(core: ContextDomain, setAside: (id: Session.ID) => void,
-    current: (id: Session.ID) => object | undefined): ContextDomain {
-    const context: ContextDomain = { ...core, commit: async (id, batch) => {
-        const refuse = captureHandoverRefusal(context, id)
-        const result = await core.commit(id, batch)
-        if (!result.ok && result.rejected.some(notManagingRejection)) refuse?.()
-        return result
-    } }
+ * Preserve Core's result unchanged; cancellation prevents stale local publication.
+ * CP-ctx-103 R6: every Core view ICM reads arrives here, and in the same synchronous step, before any caller sees it,
+ * a view that ends the current entry's lifetime (`lifetimeEnded` against `enrollment(id)`) sets that entry aside.
+ * Code still holding the old entry then fails its own currency check (identity, or its application, which the
+ * set-aside revokes) before it publishes. */
+export function observeHandoverContext(core: ContextDomain, setAside: (id: Session.ID, ended?: LifetimeEnd) => void,
+    current: (id: Session.ID) => object | undefined, enrollment?: (id: Session.ID) => number | undefined): ContextDomain {
+    const context: ContextDomain = { ...core,
+        view: (async (...args: Parameters<ContextDomain["view"]>) => {
+            const view = await core.view(...args)
+            const id = args[0] as Session.ID
+            if (enrollment && current(id) !== undefined) {
+                const ended = lifetimeEnded(view, enrollment(id))
+                if (ended) setAside(id, ended)
+            }
+            return view
+        }) as ContextDomain["view"],
+        commit: async (id, batch) => {
+            const refuse = captureHandoverRefusal(context, id)
+            const result = await core.commit(id, batch)
+            if (!result.ok && result.rejected.some(notManagingRejection)) refuse?.()
+            return result
+        } }
     handoverObservers.set(context, { current, setAside })
     return context
 }

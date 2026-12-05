@@ -2419,6 +2419,33 @@ test("R81 atomic Y stale retry recomputes state AND delta while preserving the r
     } finally { operation.finish() }
 })
 
+test("CP-103 R6 (review r5 finding 6): a lost receipt is recovered only in the enrollment its write was composed in", async () => {
+    for (const arm of ["control: same enrollment", "a same-owner return before the reread"] as const) {
+        const { t, accepted, storedView } = await normalizedAcceptedFixture(), operation = beginIcmApplication(t.core.domain, SESSION, t.slot)
+        let lost = true
+        const context: ContextDomain = { ...t.core.domain, commit: async (sid, batch) => {
+            const result = await t.core.domain.commit(sid, batch)
+            if (lost && result.ok) {
+                lost = false
+                if (arm !== "control: same enrollment") {
+                    assert.ok(await t.core.drive.handover(), "Core handed the session over")
+                    assert.equal(await t.core.drive.enroll(t.f()), true, "and returned it to ICM")
+                }
+                throw new Error("the acknowledgment was lost")
+            }
+            return result
+        } }
+        try {
+            const settle = settleIcmV2Normalization(context, SESSION, { view: storedView, revision: accepted.revision,
+                author: { kind: "preparation" }, operation, revalue: (view, revision) => t.accounting.revalue(SESSION, view, revision) })
+            if (arm === "control: same enrollment") {
+                const settled = await settle
+                assert.ok(settled.revision > accepted.revision, "control: the landed correction is recovered")
+            } else await assert.rejects(settle, /acknowledgment was lost/, "never paired with the next enrollment's head")
+        } finally { operation.finish() }
+    }
+})
+
 test("R81 lifecycle before preparation keeps effective-E work coherent through context, growth and second restart", async () => {
     const { t, accepted } = await normalizedAcceptedFixture()
     let h = await servicesHarness((config) => Object.assign(config, t.c), { snapshot: t.core.drive.snapshot(), reading: t.f().reading })

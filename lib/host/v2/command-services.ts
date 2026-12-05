@@ -17,10 +17,10 @@ import type { IcmV2OwnerSession } from "./owner"
 import { readPolicyView } from "./policy-view"
 import { loadIcmV2State } from "./loaded-state"
 import { commitIcmV2StateRebased } from "./state-commit"
-import { lifetimeTenureOf, observeStateOnlyAccountingCommit } from "./accounting-facts"
+import { observeStateOnlyAccountingCommit } from "./accounting-facts"
 import type { IcmV2State } from "./state"
 import { MISSING_INVOKER_MESSAGE } from "./shell"
-import { readHandoverBoundary, rejectHandedOver, scopeToHandover, commitRefusalMessage, captureHandoverRefusal, isHandedOver, refuseLifetime, tenureChanged, tenureStartOf } from "./handover"
+import { readHandoverBoundary, rejectHandedOver, scopeToHandover, commitRefusalMessage, captureHandoverRefusal, isHandedOver, refuseLifetime, tenureStartOf } from "./handover"
 
 type Proof = {
     source: "tool" | "session"
@@ -232,9 +232,9 @@ export function createIcmV2CommandServices(options: {
                         const view = await context.view(sessionID, { presented: false, boundary: "latest" })
                         check()
                         if (view.owner !== "icm") return false
-                        // CP-ctx-103 review r3 R-B: as the event writer (C11), an earlier lifetime's command composes
-                        // nothing into a later tenure; the invoker proof alone cannot tell once an undo removed the marks.
-                        if (tenureChanged(view, lifetimeTenureOf(entry.accounting))) { refuseLifetime(context, sessionID, entry.policy); return false }
+                        // CP-ctx-103 review r3 R-B (R6): an earlier lifetime's command composes nothing into a later one.
+                        // The invoker proof alone cannot tell once an undo removed the marks; the view's arrival ended
+                        // the entry's lifetime, and `check()` above refused it.
                         const loaded = await loadIcmV2State(context, sessionID, view)
                         check()
                         if (loaded.resetOwed || loaded.normalizations.length) return false // lifecycle/settlement owns the owed repair
@@ -303,10 +303,10 @@ export function createIcmV2CommandServices(options: {
             const since = entry.latestViewRevision ?? entry.accounting?.expectedRevision
             const view = await context.view(id as Session.ID, since === undefined || since === null
                 ? { presented: false, boundary: "latest" } : { presented: false, since })
-            // R5 (review r4 item 5): another owner, another tenure, or handed back to native compaction. The mark is
-            // read only when the view holds a compaction row, as at every other handover check.
-            if (view.owner !== "icm" || tenureChanged(view, lifetimeTenureOf(entry.accounting)) ||
-                isHandedOver(view, await readHandoverBoundary(context, id as Session.ID, view, true))) {
+            // R5 (review r4 item 5): another owner, or handed back to native compaction (the mark is read only when the
+            // view holds a compaction row). R6: a newer enrollment ended the entry where the view arrived; the
+            // identity check below answers false.
+            if (view.owner !== "icm" || isHandedOver(view, await readHandoverBoundary(context, id as Session.ID, view, true))) {
                 refuseLifetime(context, id as Session.ID, policy)
                 return false
             }

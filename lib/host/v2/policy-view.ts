@@ -11,7 +11,7 @@ import { buildManagementActiveView } from "../../messages/target-classification"
 import { growManageableIdMap } from "../../messages/inject"
 import { asyncRegionKey, classifyAsyncCallbacks } from "../../messages/async-task-return"
 import { loadIcmV2State, pendingIcmV2Normalizations, observeBlockHighWater, censusBlockId } from "./loaded-state"
-import { handoverBoundaryOf, scopeToHandover, scopeHandoverBodies, rejectHandedOver, captureHandoverRefusal, ICM_NOT_MANAGING, tenureChanged } from "./handover"
+import { handoverBoundaryOf, scopeToHandover, scopeHandoverBodies, rejectHandedOver, captureHandoverRefusal, ICM_NOT_MANAGING } from "./handover"
 import { decodeIcmV2State } from "./state"
 import { buildToolIdList, generateStableId, stripIcmMessageIdTags } from "../../messages/utils"
 import { formatMessageRef } from "../../ref-grammar"
@@ -40,7 +40,6 @@ import { forkRegionCensus } from "./fork-regions"
 import { attemptMissed, createMissLedger, missedError, unloadedLeaves, type MissLedger, type RowIndexSeedTicket, type RowSource } from "./row-index"
 import { coldDecodeKey, matchColdDecode, type ColdDecodeOffer } from "./cold-decode"
 import { isDeepStrictEqual } from "node:util"
-import { lifetimeTenureOf } from "./accounting-facts"
 
 const reportedReadRefusals = new Set<string>()
 
@@ -534,9 +533,10 @@ async function readOnce(
     // CP-ctx-103 M5: a session another owner took over is past its handover mark, and its state is that
     // owner's. Refuse it as not managed before anything decodes it.
     if (unscoped.owner !== "icm") { refuse?.(); throw new Error(ICM_NOT_MANAGING) }
-    // Review F2 (R5): ICM took the session back: another tenure than this entry's. The entry is the earlier tenure's
-    // (its phase, queue and grants included); set it aside, and the caller's retry restores the current one from Core.
-    if (tenureChanged(unscoped, lifetimeTenureOf(slot.accounting))) { refuse?.(); throw new IcmV2Superseded("ICM policy preparation was superseded") }
+    // Review F2 (R6): the read's arrival ended this entry's lifetime (a newer enrollment: ICM's own retake, or a return);
+    // its phase, queue and grants are the earlier enrollment's. `ready()` refuses it, as any revocation, and the
+    // caller's retry restores the current one from Core.
+    ready()
     const view = scopeToHandover(unscoped, handover)
     if (!view.population) throw new Error("ICM Core view omitted its named population")
     // Keep inherited, memory-only normalization until the child's first write.

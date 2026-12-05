@@ -39,7 +39,7 @@ import { RecordMeta } from "./records/meta"
 import { CoreRecordReadRefusal } from "./records/errors"
 import { createIcmV2ResetDelivery } from "./reset-delivery"
 import { forkRegionCensus, retireForkRegions } from "./fork-regions"
-import { refreshAccountingFacts, observeAccountingTemplate, sameLifetime } from "./accounting-facts"
+import { refreshAccountingFacts, observeAccountingTemplate } from "./accounting-facts"
 import { restoreRetirementFacts } from "./restoration-facts"
 import { clearLanePoison, isLanePoisoned } from "../../state/mutation-lane"
 import type { ColdDecodeOffer } from "./cold-decode"
@@ -54,7 +54,7 @@ class RestoreConsumerMiss extends Error { constructor() { super("ICM lifecycle r
 import { storedWithholdingRegion, type WithholdingPublicationFence } from "./withholding"
 import { applyPolicyHistory, enrollColdPolicy, restoreSavedCurrency } from "./lifecycle"
 import { CACHE_ANCHOR_FEATURE, createCacheAnchors } from "./cache-anchor"
-import { handoverBoundaryOf, readHandoverBoundary, scopeToHandover, scopeHandoverBodies, refuseLifetime, ICM_NOT_MANAGING } from "./handover"
+import { handoverBoundaryOf, readHandoverBoundary, scopeToHandover, scopeHandoverBodies } from "./handover"
 
 export { IcmV2RestoreSelectionRefusal } from "./cold-selection"
 
@@ -441,11 +441,6 @@ export function createIcmV2DriverServices(options: {
             current()
             if (slot) slot.forkRegionLaunches = result.launches
             if (slot?.accounting && result.view.revision > slot.accounting.expectedRevision) {
-                // CP-ctx-103 R5 (review r4 item 1): never refresh the live slot from another lifetime's view.
-                if (!sameLifetime(slot.accounting, result.view)) {
-                    refuseLifetime(context, facts.sessionID, slot.policy)
-                    throw new Error(ICM_NOT_MANAGING)
-                }
                 const old = slot.accounting
                 const scoped = scopeToHandover(result.view, await readHandoverBoundary(context, facts.sessionID, result.view))
                 refreshAccountingFacts(slot, scoped)

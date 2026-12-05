@@ -63,8 +63,11 @@ export async function commitLabelTemplate(
     view: Pick<View, "revision" | "template">,
     labels: LabelTemplate,
     entry: Pick<IcmV2SessionState, "ownerState" | "latestViewRevision" | "labelEnrollmentPending"> & Partial<Pick<IcmV2SessionState, "accounting">>,
+    /** CP-ctx-103 R6: the caller's entry is still the current one; checked before the commit and before installing. */
+    current?: () => boolean,
 ): Promise<CommitResult | null> {
     assertIcmReady(context, sessionID, entry)
+    if (current && !current()) return null
     if (sameLabelTemplate(view.template, labels) && !entry.labelEnrollmentPending) return null
     if (entry.ownerState.writerSessionID !== sessionID)
         throw new Error("ICM label write requires the normalized session state")
@@ -77,6 +80,7 @@ export async function commitLabelTemplate(
     })
     if (result.ok) {
         assertIcmReady(context, sessionID, entry)
+        if (current && !current()) return result // Core holds the labels; an ended lifetime installs nothing
         entry.labelEnrollmentPending = false
         // A late response must not roll a newer local K-8 observation backward.
         if ((entry.latestViewRevision ?? view.revision) <= result.revision) {

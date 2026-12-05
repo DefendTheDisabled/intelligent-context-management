@@ -10,7 +10,6 @@ import { resolveRequestMode } from "../../request-mode"
 import { renderIcmSystemPrompt } from "../../hooks"
 import { createInstructionRefresh } from "./instruction-refresh"
 import { createNoticeWithdraw } from "./stale-status"
-import { lifetimeTenureOf } from "./accounting-facts"
 import { observeManagementTools } from "./management-capabilities"
 import { createActivationWarning, createReceiptNote, sessionNoteWriter } from "./operator"
 import { receiptTitle } from "../../ui/notification"
@@ -29,7 +28,7 @@ import { registerCompactDeliveryDefault } from "./model-defaults"
 import type { loadContextRuntime } from "./capability"
 import { createColdAdmitter, processColdAdmission } from "./cold-admission"
 import type { FloorFacts } from "./floor"
-import { ICM_NOT_MANAGING, observeHandoverContext, captureHandoverRefusal, readHandoverBoundary, isHandedOver, tenureChanged, refuseLifetime, notManaging } from "./handover"
+import { ICM_NOT_MANAGING, observeHandoverContext, captureHandoverRefusal, readHandoverBoundary, isHandedOver, refuseLifetime, notManaging } from "./handover"
 
 /** Phase B services are required, not no-op production defaults. The
  * reconciler installs the transform-time figure, applies v1 policy and makes the one fresh
@@ -103,11 +102,18 @@ export async function assembleIcmV2Driver(
     })
     let owner!: ReturnType<typeof createIcmV2Owner>
     const getSlot = (id: Session.ID) => owner?.sessions.get(id)
-    const context = observeHandoverContext(ctx.context, (id) => {
+    const context = observeHandoverContext(ctx.context, (id, ended) => {
+        // CP-ctx-103 R6: Core enrolled the session for ICM again; the next preparation restores it from Core. Nothing
+        // to tell the user: ICM still manages the session.
+        if (ended === "returned") {
+            owner?.setAside(id)
+            logger.forSession(id).debug("ICM lifetime ended: the session was enrolled again; the next preparation restores it")
+            return
+        }
         owner?.setAside(id, ICM_NOT_MANAGING)
         logger.forSession(id).warn(ICM_NOT_MANAGING)
         void warn(ICM_NOT_MANAGING)
-    }, (id) => getSlot(id)?.policy ?? undefined)
+    }, (id) => getSlot(id)?.policy ?? undefined, (id) => getSlot(id)?.enrollment)
     const authority = { getSlot, active: () => !activation.closed }
     const services = options.services(getSlot, context)
     const observation = createIcmV2Observation(context, logger, {
@@ -274,10 +280,11 @@ export async function assembleIcmV2Driver(
                     // CP-ctx-103 R5: refuse exactly this entry's lifetime; a restore during the read is not parked.
                     const refuse = () => refuseLifetime(context, event.sessionID, policy)
                     const view = await context.view(event.sessionID, { presented: false, boundary: "latest" })
-                    // CP-ctx-103 M5: another owner took the session over, or a takeover (ICM's own retake included)
-                    // began another tenure than this entry's. A takeover's enrollment follows the handover mark, so
-                    // the check below would pass; this entry is an earlier tenure.
-                    if (view.owner !== "icm" || tenureChanged(view, lifetimeTenureOf(entry.accounting))) { refuse(); return }
+                    // CP-ctx-103 M5: another owner took the session over. A takeover's enrollment follows the handover
+                    // mark, so the check below would pass. R6: a view showing a newer enrollment (a return, ICM's own
+                    // retake elsewhere) ended this entry's lifetime where it arrived; the identity check below returns.
+                    if (view.owner !== "icm") { refuse(); return }
+                    if (getSlot(event.sessionID) !== entry || entry.policy !== policy) return
                     const boundary = await readHandoverBoundary(context, event.sessionID, view, true)
                     if (isHandedOver(view, boundary)) { refuse(); return }
                     if (activation.closed || getSlot(event.sessionID) !== entry || entry.policy !== policy) return
@@ -285,10 +292,15 @@ export async function assembleIcmV2Driver(
                 try { await owner.waitForCold(event.sessionID) }
                 catch (error) {
                     if (activation.closed) return
-                    // CP-ctx-103 R5 (review r4 item 3): ICM is not managing this session now (another owner, another
-                    // tenure, or handed over); the refusal already set the entry aside and warned. Nothing is added:
-                    // the fallback below is for ICM's own failure in a session it manages.
+                    // CP-ctx-103 R5/R6 (review r4 item 3; r5 finding 4): the fallback below is for ICM's own failure in a
+                    // session it manages. A failure from ownership loss adds nothing: recognized by its refusal, or, for
+                    // any other error, by one fresh Core read on this failure path only (never on an ordinary request).
                     if (notManaging(error)) return
+                    try {
+                        const now = await context.view(event.sessionID, { presented: false, boundary: "latest" })
+                        if (activation.closed || now.owner !== "icm" ||
+                            isHandedOver(now, await readHandoverBoundary(context, event.sessionID, now, true))) return
+                    } catch { return } // Core cannot say ICM manages it: add nothing
                     logger.forSession(event.sessionID).error("ICM cold preparation failed", { error: String(error) })
                     void warn("ICM cold preparation failed; policy capture skipped. See the session log.")
                     // Known config/mode/tool flags still supply their own system part. This

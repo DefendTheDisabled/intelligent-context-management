@@ -17,6 +17,7 @@ import { createS14Fixture } from "./instruments/icm3-s14-fixture"
 import { createS14Log, primeRowIndex, rowIndexByDefault } from "./instruments/icm3-s14-log"
 import type { SessionChangesRevision } from "../lib/host/v2/row-index"
 import { takeLiveWriteViolationsForTests } from "../lib/host/v2/policy-view"
+import { ICM_NOT_MANAGING, observeHandoverContext } from "../lib/host/v2/handover"
 
 export const id = (value: string) => `msg_${value}` as Reading["assistantMessageID"]
 export const usage = () => ({ input: 9999, output: 1, reasoning: 0, cache: { read: 0, write: 0 } })
@@ -152,7 +153,7 @@ export async function harness(change?: (config: ReturnType<typeof deepCloneConfi
     const logger: any = { debug: (text: string) => logs.push(text), info: (text: string) => logs.push(text),
         warn: (text: string) => logs.push(text), error: (text: string) => logs.push(text), forSession: () => logger }
     let ownerPlace: { dispose(): Promise<void> } | undefined
-    const context: ContextDomain = { ...core.domain,
+    const coreContext: ContextDomain = { ...core.domain,
         register: async (...args) => { const handle = await core.domain.register(...args); ownerPlace = handle; return handle },
         view: (inputs.wrapView ?? ((view) => view))(async (...args) => { calls.view++; return core.domain.view(...args) }),
         bodies: (inputs.wrapBodies ?? ((bodies) => bodies))(async (...args) => { args[1] === undefined ? calls.allBodies++ : calls.targetedBodies++; return core.domain.bodies(...args) }),
@@ -160,6 +161,12 @@ export async function harness(change?: (config: ReturnType<typeof deepCloneConfi
         commit: (inputs.wrapCommit ?? ((commit) => commit))(async (...args) => { commits.push(args[1]); return core.domain.commit(...args) }),
     }
     let owner!: ReturnType<typeof createIcmV2Owner>
+    // Mirrors assembly.ts: every Core view and commit ICM's services make passes the handover observation, which also
+    // ends an entry's lifetime where a view shows a newer enrollment or another owner (CP-ctx-103 R6).
+    const context = observeHandoverContext(coreContext,
+        (sessionID, ended) => owner?.setAside(sessionID, ended === "returned" ? undefined : ICM_NOT_MANAGING),
+        (sessionID) => owner?.sessions.get(sessionID)?.policy ?? undefined,
+        (sessionID) => owner?.sessions.get(sessionID)?.enrollment)
     let active = true
     const authority = { getSlot: (sessionID: typeof SESSION) => owner.sessions.get(sessionID), active: () => active }
     let applied!: ReturnType<typeof createAppliedCallReconciler>
