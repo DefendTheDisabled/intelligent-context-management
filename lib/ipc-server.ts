@@ -272,7 +272,9 @@ export function createIcmIpcServer(options: IcmIpcServerOptions): IcmIpcServer {
                     const isAuthorityCommand = AUTHORITY_COMMANDS.has(payload.command)
                     // CP-ctx-103 review F3: a read-only command's answer can reach the model through a shell; a slot
                     // another owner's takeover left behind answers nothing. Authority commands prove ownership below.
-                    if (!isAuthorityCommand && options.native.current && !(await options.native.current(payload.sessionId))) {
+                    if (!isAuthorityCommand && options.native.current && (!(await options.native.current(payload.sessionId)) ||
+                        // R5 (review r4 item 5): answer from the policy that was checked, never one installed meanwhile.
+                        options.native.getState(payload.sessionId) !== state)) {
                         return reject("ICM has no runtime state for this session.")
                     }
                     // Capture A synchronously, before either raw-history or invoker-proof I/O.

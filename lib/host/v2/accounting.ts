@@ -23,7 +23,7 @@ import { buildManagementActiveView, resolveManagementActiveOutputs } from "../..
 import { deriveCurrentCompressionSnapshot } from "../../state/current-compression"
 import { bindCapacity, creditAfterReading, ensureAccountingFacts, knownWindow, observeAccountingCommit,
     pruneAccountingFacts, readingCount, refreshAccountingFacts, type AccountingDelta } from "./accounting-facts"
-import { pricedAccountingCommit, accountingPriceIndex, observeAccountingTemplate, sameAccountingPresentation, IcmV2Superseded } from "./accounting-facts"
+import { pricedAccountingCommit, accountingPriceIndex, observeAccountingTemplate, sameAccountingPresentation, sameLifetime, IcmV2Superseded } from "./accounting-facts"
 import { icmOwnTiming } from "./superseded"
 import { accountingDelta, correctedManagementState } from "./accounting-facts"
 import { pendingRestorations, restoreRetirementFacts } from "./restoration-facts"
@@ -55,7 +55,7 @@ import { enrollColdPolicy, restorePolicyHistory, restoreSavedCurrency } from "./
 import { assertIcmReady, icmApplication, IcmV2ReadinessDeclined, icmHookWaitRemaining, settledWithin, type IcmV2Application } from "./state-commit"
 import { stableCanonicalJson } from "../../state/fingerprints"
 import type { WithholdingPlan } from "./withholding"
-import { readHandoverBoundary, scopeToHandover } from "./handover"
+import { ICM_NOT_MANAGING, readHandoverBoundary, refuseLifetime, scopeToHandover } from "./handover"
 
 type Cut = Pick<Reading, "assistantMessageID" | "revision">
 interface Preparation {
@@ -242,6 +242,11 @@ export function createIcmV2Accounting(options: {
         return admitted && population && admitted.seq >= population.boundary && !population.skipped.includes(admitted.seq) ? admitted : undefined
     }
     const repair = async (slot: RecordsSession, view: View, reading?: Reading, current?: () => boolean) => {
+        // CP-ctx-103 R5: as ensureAccountingFacts, another lifetime's view is refused before anything is refreshed.
+        if (slot.accounting && !sameLifetime(slot.accounting, view)) {
+            refuseLifetime(context, slot.policy!.sessionId as Session.ID, slot.policy)
+            throw new Error(ICM_NOT_MANAGING)
+        }
         view = scopeToHandover(view, await readHandoverBoundary(context, slot.policy!.sessionId as Session.ID, view))
         const old = slot.accounting
         const draft = { accounting: old, policy: slot.policy }

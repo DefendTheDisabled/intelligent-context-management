@@ -19,9 +19,9 @@ import type { ContextDomain, PreRenderFacts, View } from "./owner-contract"
 import type { CoreRecord } from "./records/types"
 import type { IcmV2Accounting } from "./accounting"
 import type { RecordApplicationValued } from "./records/tool-bridge"
-import { refreshAccountingFacts, type AccountingFacts } from "./accounting-facts"
+import { refreshAccountingFacts, sameLifetime, type AccountingFacts } from "./accounting-facts"
 import { restoreRetirementFacts } from "./restoration-facts"
-import { readHandoverBoundary, scopeToHandover, commitRefusalMessage } from "./handover"
+import { readHandoverBoundary, scopeToHandover, commitRefusalMessage, refuseLifetime, ICM_NOT_MANAGING } from "./handover"
 import { lateReadPoint, missedError, type RowSource } from "./row-index"
 
 /** Existing ACF S14 wire subset. Revisions are opaque; reset replaces the baseline.
@@ -536,6 +536,11 @@ export function createWithholdingRecovery(options: {
                     metadata: retainedMetadata(nextDependencies, observedMetadata(fence, proof), fence.reset),
                     cursor: fence.revision, recordRevision: view.revision, model: modelKey(facts) })
                 if (warm) {
+                    // CP-ctx-103 R5: the warm entry publishes only its own lifetime's facts.
+                    if (!sameLifetime(warm.accounting, view)) {
+                        refuseLifetime(context, facts.sessionID, warm.policy)
+                        throw new Error(ICM_NOT_MANAGING)
+                    }
                     const draft = { accounting: warm.accounting, policy: warm.policy }
                     refreshAccountingFacts(draft, currentView)
                     draft.accounting!.reasoning = warm.accounting?.reasoning

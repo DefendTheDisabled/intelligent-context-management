@@ -1,7 +1,7 @@
 import type { Session } from "@opencode/schema/session"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import { loadIcmV2State } from "./loaded-state"
-import { captureHandoverRefusal, takenOverSince } from "./handover"
+import { captureHandoverRefusal, ICM_NOT_MANAGING, tenureChanged, tenureStartOf } from "./handover"
 import { ICM_HOOK_BUDGETS, type View } from "./owner-contract"
 import { encodeIcmV2State, decodeIcmV2State, type EncodedIcmV2State, type IcmV2State } from "./state"
 import { stableCanonicalJson } from "../../state/fingerprints"
@@ -231,6 +231,11 @@ export interface IcmV2RebasedWriteInput {
     /** The revision of the read the first attempt was composed from, or the `revision` that
      * an earlier accepted write returned. Never the revision Core sent at load. */
     readonly base: number
+    /** CP-ctx-103 R5: the tenure (`tenureStartOf`) of the read the first attempt was composed from, which the caller
+     * has already admitted as its own lifetime's. A lost compare-and-set whose fresh read reports another tenure writes
+     * nothing (`superseded`). A tenure, never `base`: a fork child's revisions restart below its inherited tenure.
+     * Every writer in lib passes it; only a test's direct call leaves it out, and is then not checked. */
+    readonly tenure?: number | null
     readonly author: IcmV2StateAuthor
     readonly state: IcmV2State
     /** Valuation of the FIRST attempt; it describes that view, so a rebase does not carry it. */
@@ -268,6 +273,9 @@ export type IcmV2RebasedWrite =
     /** Nothing was written and nothing is owed: `rebase` declined, or a compaction reset is
      * owed to its own reaction. `revision` is the fresh read's. */
     | { readonly status: "unchanged"; readonly revision: number; readonly rebased: true }
+    /** CP-ctx-103 R5: another tenure began after this writer composed. Nothing was written, the writer's lifetime is
+     * set aside, and no revision is offered: the new head is not this lifetime's to pair with its own state. */
+    | { readonly status: "superseded"; readonly rebased: true }
     /** Core refused: not a lost compare-and-set, or the single rebase lost it again. */
     | {
           readonly status: "rejected"
@@ -323,6 +331,9 @@ export async function commitIcmV2StateRebased(
         write.check?.()
         return commitIcmV2State(context, sessionID, { base, author: write.author, state, delta }, write.operation)
     }
+    // CP-ctx-103 R5 (review r4 item 2): the lifetime this writer works for, taken before any I/O, in the same synchronous
+    // run as the first attempt's `check`; a refusal found after the reads below never sets aside a successor.
+    const refuse = captureHandoverRefusal(context, sessionID, true)
     const first = await attempt(write.base, write.state, write.delta)
     if (first.ok) {
         write.accepted?.(first, write.state, write.delta, write.base)
@@ -332,11 +343,13 @@ export async function commitIcmV2StateRebased(
     if (!first.rejected.length || first.rejected.some((item) => item.code !== "stale-base"))
         return { status: "rejected", result: first, rebased: false }
     const view = await context.view(sessionID, { presented: false, boundary: "latest" })
-    // CP-ctx-103 (review F2): a takeover after this write's base, ICM's own retake included, makes the writer an
-    // earlier tenure's: set its lifetime aside and write nothing. Another owner's state is refused by the load.
-    if (takenOverSince(view, write.base)) {
-        captureHandoverRefusal(context, sessionID)?.()
-        return { status: "unchanged", revision: view.revision, rebased: true }
+    // CP-ctx-103 R5 (review F2; r4 items 1, 2): another tenure, ICM's own retake included, makes the writer an earlier
+    // lifetime's: set it aside and write nothing. A fork child keeps its parent's tenure and rebases as before. A writer
+    // given no tenure (a test's direct call) is not checked; a cold writer (no entry yet) parks nothing. Another
+    // owner's state is refused by the load.
+    if (write.tenure !== undefined && tenureChanged(view, write.tenure)) {
+        refuse?.()
+        return { status: "superseded", rebased: true }
     }
     const fresh = await loadIcmV2State(context, sessionID, view, !!write.operation)
     if (fresh.normalizations.length && !write.operation)
@@ -400,7 +413,7 @@ export async function settleIcmV2Normalization<Value extends IcmV2RevaluedState>
     let observed: ReturnType<typeof recovered>
     try {
         const written = await commitIcmV2StateRebased(context, sessionID, {
-            base, author, state: value.state, delta: delta(), operation, check: operation.check, ownsReset: input.ownsReset,
+            base, tenure: tenureStartOf(input.view), author, state: value.state, delta: delta(), operation, check: operation.check, ownsReset: input.ownsReset,
             rebase: async (fresh) => {
                 operation.check()
                 observed = recovered(fresh.view)
@@ -413,6 +426,7 @@ export async function settleIcmV2Normalization<Value extends IcmV2RevaluedState>
         })
         operation.check()
         if (written.status === "unchanged" && observed) return observed
+        if (written.status === "superseded") throw new Error(ICM_NOT_MANAGING) // CP-ctx-103 R5: another tenure began
         if (written.status === "rejected") throw new IcmV2NormalizationRefused(written.result)
         if (written.status !== "committed" || !receipt)
             throw new Error(`ICM normalization remains unsettled: ${written.status}`)

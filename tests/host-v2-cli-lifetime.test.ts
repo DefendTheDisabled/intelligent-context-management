@@ -10,7 +10,7 @@ import type { ShellSource } from "../lib/ipc-credential"
 import { shellCredential } from "./ipc-test-credential"
 import { createIcmV2CommandServices } from "../lib/host/v2/command-services"
 import { commitIcmV2StateRebased } from "../lib/host/v2/state-commit"
-import { observeStateOnlyAccountingCommit } from "../lib/host/v2/accounting-facts"
+import { lifetimeTenureOf, observeStateOnlyAccountingCommit } from "../lib/host/v2/accounting-facts"
 import { loadIcmV2State } from "../lib/host/v2/loaded-state"
 import { readPolicyView } from "../lib/host/v2/policy-view"
 import { restorePolicyHistory } from "../lib/host/v2/lifecycle"
@@ -56,7 +56,7 @@ function adapterAtWriterBoundary(writer: typeof commitIcmV2StateRebased): typeof
         "./policy-view": { readPolicyView },
         "./loaded-state": { loadIcmV2State },
         "./state-commit": { commitIcmV2StateRebased: writer },
-        "./accounting-facts": { observeStateOnlyAccountingCommit },
+        "./accounting-facts": { lifetimeTenureOf, observeStateOnlyAccountingCommit },
         "./shell": { MISSING_INVOKER_MESSAGE },
         "./handover": handover,
     }

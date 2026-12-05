@@ -14,7 +14,8 @@ import {
     censusBlockId, loadIcmV2State, observeBlockHighWater, pendingIcmV2Normalizations,
 } from "../lib/host/v2/loaded-state"
 import { ICM_NOT_MANAGING, observeHandoverContext, scopeToHandover, tenureStartOf } from "../lib/host/v2/handover"
-import { refreshAccountingFacts } from "../lib/host/v2/accounting-facts"
+import { ensureAccountingFacts, lifetimeTenureOf, refreshAccountingFacts } from "../lib/host/v2/accounting-facts"
+import { commitIcmV2StateRebased } from "../lib/host/v2/state-commit"
 import { readPolicyView } from "../lib/host/v2/policy-view"
 import { createPolicyEventWriter } from "../lib/host/v2/policy-event"
 import { createIcmV2CommandServices } from "../lib/host/v2/command-services"
@@ -407,7 +408,9 @@ test("CP-103 review F2: a command's policy read after ICM took the session back 
 })
 
 test("CP-103 review r3 R-B: a command authorized in an earlier lifetime writes nothing into a later tenure, marks undone or not", async () => {
-    for (const arm of ["owned", "retaken, marks undone"] as const) {
+    // The third arm: an in-flight preparation step (the floor's second projection, a fork retirement) refreshed the
+    // earlier lifetime's accounting from the new tenure's view before the command persisted (review r4 F1).
+    for (const arm of ["owned", "retaken, marks undone", "retaken, marks undone, facts refreshed"] as const) {
         const h = await harness()
         let handles: { dispose(): Promise<void> }[] = []
         try {
@@ -434,6 +437,13 @@ test("CP-103 review r3 R-B: a command authorized in an earlier lifetime writes n
                 const view = await raw(h.core)
                 assert.equal(view.rows.some((item) => item.type === "compaction"), false, "no mark survives")
                 assert.equal(view.owner, "icm")
+                if (arm === "retaken, marks undone, facts refreshed") {
+                    const entry = h.owner.sessions.get(SESSION)!, lifetime = lifetimeTenureOf(entry.accounting)
+                    assert.equal(lifetime, null, "the first lifetime began with no tenure")
+                    refreshAccountingFacts(entry, view)
+                    assert.equal(lifetimeTenureOf(entry.accounting), lifetime, "a refresh keeps the lifetime's tenure")
+                    assert.equal(entry.accounting!.enrolledSeq, view.enrolledSeq, "accounting follows Core's current enrollment")
+                }
             }
             const before = (await raw(h.core)).state
             const persisted = await authority.persistCandidate("init-management", { session: { contextAwareness: { activated: true } } } as any)
@@ -512,5 +522,136 @@ test("CP-103 review F2: an entry's next state write after a takeover is refused 
             assert.deepEqual((await raw(w.h.core)).state, before, `${arm}: nothing written`)
             assert.equal(w.h.owner.sessions.has(SESSION), false, `${arm}: the earlier lifetime is set aside`)
         } finally { for (const handle of handles) await handle.dispose(); await w.h.close() }
+    }
+})
+
+// --- Review r4 (GPT-6.2 Astra and DeepSeek, Dec 5), folded in Revision 5: one lifetime identity, the tenure. ---
+
+const parkRecorder = (core: ContextDomain, current: () => object | undefined) => {
+    const parked: string[] = []
+    return { parked, context: observeHandoverContext(core, (sessionID) => { parked.push(sessionID) }, () => current()) }
+}
+
+test("CP-103 R5 (review r4 item 1): a fork child of a taken-over session rebases a lost write; it is not an earlier lifetime", async () => {
+    const core = createFake(initialRows(), { sessionID: SESSION })
+    await tenure(core, "fixture-z", [])
+    const h = await harness(undefined, { core }) // ICM takes the session over: a tenure
+    try {
+        await h.prepare()
+        const parent = await raw(core)
+        assert.equal(typeof parent.tenureStart, "number")
+        const childID = "ses_cp103_r5_fork_child" as typeof SESSION
+        // Through an early row: the child copies no later commit, so its revisions (its CAS base) restart below the tenure.
+        const fork = core.drive.fork({ sessionID: childID, eventID: "evt_cp103_r5_fork", through: parent.rows[0].seq })
+        const child = createFake([], { sessionID: childID, snapshot: fork.snapshot })
+        const view = await child.domain.view(childID, { presented: false })
+        assert.equal(view.tenureStart, parent.tenureStart, "the child inherits the tenure")
+        assert.ok(view.revision < view.tenureStart!, "its revisions restart below the tenure")
+        const moved = await child.domain.commit(childID, { base: view.revision, author: { kind: "operator" }, records: [],
+            state: encodeIcmV2State({ ...createIcmV2State(), writerSessionID: childID }) } as any)
+        assert.ok(moved.ok, "a competing write moves the child's head")
+        const policy = {}, { parked, context } = parkRecorder(child.domain, () => policy)
+        const out = await commitIcmV2StateRebased(context as any, childID, {
+            base: view.revision, tenure: tenureStartOf(view), author: { kind: "preparation" },
+            state: { ...createIcmV2State(), writerSessionID: childID, checkpointEpoch: 1 },
+            rebase: ({ state }) => ({ ...state, checkpointEpoch: 1 }),
+        })
+        assert.equal(out.status, "committed", "the lost compare-and-set rebases in the child's own tenure")
+        assert.equal(out.rebased, true)
+        assert.deepEqual(parked, [], "nothing set aside")
+        assert.equal(decodeIcmV2State((await child.domain.view(childID, { presented: false })).state).checkpointEpoch, 1)
+    } finally { await h.close() }
+})
+
+test("CP-103 R5 (review r4 item 2): a writer superseded by another tenure sets aside only its own lifetime, never a successor", async () => {
+    for (const arm of ["its own lifetime still current", "a successor installed during the read"] as const) {
+        const h = await harness()
+        let handles: { dispose(): Promise<void> }[] = []
+        try {
+            await h.prepare()
+            const composed = await raw(h.core)
+            handles = await moveAway(h, true) // ICM -> Z -> ICM elsewhere: another tenure
+            const own = {}, successor = {}
+            let current: object = own, swap = arm === "a successor installed during the read"
+            const domain: ContextDomain = { ...h.core.domain, view: async (...args: Parameters<ContextDomain["view"]>) => {
+                const view = await h.core.domain.view(...args)
+                if (swap) { current = successor; swap = false }
+                return view
+            } }
+            const { parked, context } = parkRecorder(domain, () => current)
+            const before = await raw(h.core)
+            const out = await commitIcmV2StateRebased(context as any, SESSION, {
+                base: composed.revision, tenure: tenureStartOf(composed), author: { kind: "preparation" },
+                state: { ...createIcmV2State(), writerSessionID: SESSION, checkpointEpoch: 7 },
+                rebase: ({ state }) => ({ ...state, checkpointEpoch: 7 }),
+            })
+            assert.deepEqual(out, { status: "superseded", rebased: true }, `${arm}: no revision is offered to pair with`)
+            assert.deepEqual(parked, arm === "its own lifetime still current" ? [SESSION] : [], arm)
+            const after = await raw(h.core)
+            assert.deepEqual([after.revision, after.state], [before.revision, before.state], `${arm}: nothing written`)
+        } finally { for (const handle of handles) await handle.dispose(); await h.close() }
+    }
+})
+
+test("CP-103 R5 (review r4 items 1, 3): accounting is never refreshed or decoded from another lifetime's view", async () => {
+    for (const arm of ["same lifetime", "another tenure: refuse", "another tenure: report"] as const) {
+        const h = await harness()
+        let handles: { dispose(): Promise<void> }[] = []
+        try {
+            await h.prepare()
+            const entry = h.owner.sessions.get(SESSION)!, before = entry.accounting!
+            assert.equal(lifetimeTenureOf(before), null, "the first lifetime began with no tenure")
+            const parked: string[] = []
+            const context = observeHandoverContext(h.context, (sessionID) => { parked.push(sessionID) },
+                (sessionID) => h.owner.sessions.get(sessionID)?.policy ?? undefined)
+            if (arm === "same lifetime") assert.ok((await h.core.domain.commit(SESSION, { base: (await raw(h.core)).revision,
+                author: { kind: "operator" }, records: [] })).ok)
+            else handles = await moveAway(h, true)
+            const head = await raw(h.core)
+            const run = ensureAccountingFacts(context, entry, facts(head.revision), () => {}, undefined,
+                arm === "another tenure: report" ? "report" : "refuse")
+            if (arm === "same lifetime") {
+                await run
+                assert.notEqual(entry.accounting, before, "control: the lifetime's own head refreshes")
+                assert.equal(entry.accounting!.expectedRevision, head.revision)
+                assert.equal(lifetimeTenureOf(entry.accounting), null)
+                assert.deepEqual(parked, [])
+            } else if (arm === "another tenure: report") {
+                assert.equal((await run)?.tenureStart, head.tenureStart, "the owner's warm preparation gets the view back")
+                assert.equal(entry.accounting, before, "unpublished")
+                assert.deepEqual(parked, [])
+            } else {
+                await assert.rejects(run, /not managing this session now/)
+                assert.equal(entry.accounting, before, "nothing refreshed, no label fields or enrollment installed")
+                assert.deepEqual(parked, [SESSION], "this entry is set aside")
+            }
+        } finally { for (const handle of handles) await handle.dispose(); await h.close() }
+    }
+})
+
+test("CP-103 R5 (review r4 item 5): a read-only command answers only while its lifetime manages the session and is current", async () => {
+    for (const arm of ["owned", "handed back to native compaction", "restored during the read"] as const) {
+        const h = await harness()
+        try {
+            await h.prepare()
+            const getSlot = (sessionID: typeof SESSION) => h.owner.sessions.get(sessionID)
+            let swap = arm === "restored during the read"
+            const domain: ContextDomain = { ...h.context, view: async (...args: Parameters<ContextDomain["view"]>) => {
+                const view = await h.context.view(...args)
+                if (swap) {
+                    swap = false
+                    const entry = getSlot(SESSION)!
+                    h.owner.sessions.set(SESSION, { ...entry, policy: { ...entry.policy! } } as any)
+                }
+                return view
+            } }
+            const context = observeHandoverContext(domain, (sessionID) => h.owner.setAside(sessionID, ICM_NOT_MANAGING),
+                (sessionID) => getSlot(sessionID)?.policy ?? undefined)
+            const commands = createIcmV2CommandServices({ context, getSlot, config: h.config, logger: h.logger, activation: { closed: false } })
+            if (arm === "handed back to native compaction") assert.ok(await h.core.drive.handover())
+            assert.equal(await commands.current!(SESSION), arm === "owned", arm)
+            if (arm === "handed back to native compaction") assert.equal(h.owner.sessions.has(SESSION), false, "set aside")
+            if (arm === "restored during the read") assert.ok(h.owner.sessions.has(SESSION), "the successor is not set aside")
+        } finally { await h.close() }
     }
 })

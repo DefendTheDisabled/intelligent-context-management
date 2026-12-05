@@ -22,7 +22,7 @@ import type { IcmV2SessionState } from "./session-state"
 import type { PolicyBasis } from "./policy-view"
 import type { ShellResultSpan } from "./shell-rows"
 import { createIcmV2Lifecycle, type IcmV2LifecycleReader, type LifecycleLog } from "./lifecycle"
-import { accountingRefreshNeeded, ensureAccountingFacts } from "./accounting-facts"
+import { accountingRefreshNeeded, ensureAccountingFacts, sameLifetime } from "./accounting-facts"
 import { awaitIcmApplication, icmApplication, icmApplicationRunning, IcmV2ReadinessDeclined, ICM_HOOK_WAIT_SHARE, markIcmHookStart } from "./state-commit"
 
 /** CP-ctx-103 review F1: a preRender's receipt pairs its context event without a Core read only this long after
@@ -160,9 +160,11 @@ export function createIcmV2Owner(
             const prepare = async () => {
                 if (existing?.accounting && refresh) {
                     const enrolledSeq = existing.accounting.enrolledSeq
+                    // CP-ctx-103 R5: another lifetime's view comes back unpublished ("report"); this entry is set aside.
                     const view = await ensureAccountingFacts(context, existing, facts, options.log,
-                        () => !closing && currentFacts.get(facts.sessionID) === facts && sessions.get(facts.sessionID) === existing)
-                    if (view && view.enrolledSeq !== enrolledSeq) {
+                        () => !closing && currentFacts.get(facts.sessionID) === facts && sessions.get(facts.sessionID) === existing,
+                        "report")
+                    if (view && (view.enrolledSeq !== enrolledSeq || !sameLifetime(existing.accounting, view))) {
                         setAside(facts.sessionID)
                         cold = true
                     }

@@ -1,5 +1,6 @@
 import type { Session } from "@opencode/schema/session"
-import { commitRefusalMessage } from "./handover"
+import { commitRefusalMessage, tenureStartOf } from "./handover"
+import { IcmV2Superseded } from "./superseded"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import type { SessionState, StagedOperation } from "../../state/types"
 import { resolveEnrolledContextAwarenessPolicy, type ContextAwarenessConfig } from "../../config"
@@ -275,6 +276,7 @@ export function createIcmV2Lifecycle<
         const policy = previous?.policy
         const outcome = await commitIcmV2StateRebased(context, sessionID, {
             base: view.revision,
+            tenure: tenureStartOf(view),
             author: { kind: "preparation" },
             state: first.loaded.state,
             ownsReset: true,
@@ -294,6 +296,9 @@ export function createIcmV2Lifecycle<
         if (outcome.rebased)
             options.log("Lifecycle state write rebased", { sessionID, status: outcome.status })
         if (outcome.status === "rejected") throw new IcmV2CommitRejected(outcome.result)
+        // CP-ctx-103 R5: another tenure began after `view` (another owner's takeover, or ICM's own retake elsewhere).
+        // Nothing was written; the next preparation restores from Core, or the load refuses another owner's state.
+        if (outcome.status === "superseded") throw new IcmV2Superseded("ICM lifecycle write was superseded: another tenure began")
         return {
             derived,
             view: current,

@@ -17,10 +17,10 @@ import type { IcmV2OwnerSession } from "./owner"
 import { readPolicyView } from "./policy-view"
 import { loadIcmV2State } from "./loaded-state"
 import { commitIcmV2StateRebased } from "./state-commit"
-import { observeStateOnlyAccountingCommit } from "./accounting-facts"
+import { lifetimeTenureOf, observeStateOnlyAccountingCommit } from "./accounting-facts"
 import type { IcmV2State } from "./state"
 import { MISSING_INVOKER_MESSAGE } from "./shell"
-import { readHandoverBoundary, rejectHandedOver, scopeToHandover, commitRefusalMessage, captureHandoverRefusal, takenOverSince } from "./handover"
+import { readHandoverBoundary, rejectHandedOver, scopeToHandover, commitRefusalMessage, captureHandoverRefusal, isHandedOver, refuseLifetime, tenureChanged, tenureStartOf } from "./handover"
 
 type Proof = {
     source: "tool" | "session"
@@ -234,7 +234,7 @@ export function createIcmV2CommandServices(options: {
                         if (view.owner !== "icm") return false
                         // CP-ctx-103 review r3 R-B: as the event writer (C11), an earlier lifetime's command composes
                         // nothing into a later tenure; the invoker proof alone cannot tell once an undo removed the marks.
-                        if (takenOverSince(view, entry.accounting?.enrolledSeq)) { captureHandoverRefusal(context, sessionID)?.(); return false }
+                        if (tenureChanged(view, lifetimeTenureOf(entry.accounting))) { refuseLifetime(context, sessionID, entry.policy); return false }
                         const loaded = await loadIcmV2State(context, sessionID, view)
                         check()
                         if (loaded.resetOwed || loaded.normalizations.length) return false // lifecycle/settlement owns the owed repair
@@ -242,6 +242,7 @@ export function createIcmV2CommandServices(options: {
                         if (!state) return false
                         const result = await commitIcmV2StateRebased(context, sessionID, {
                             base: view.revision,
+                            tenure: tenureStartOf(view),
                             author:
                                 proof.source === "tool"
                                     ? {
@@ -297,14 +298,20 @@ export function createIcmV2CommandServices(options: {
         // another owner's takeover (or ICM's own retake elsewhere) left behind is set aside instead of answering.
         async current(id) {
             if (activation.closed) return false
-            const entry = options.getSlot(id as Session.ID)
-            if (!entry?.policy) return false
+            const entry = options.getSlot(id as Session.ID), policy = entry?.policy
+            if (!entry || !policy) return false
             const since = entry.latestViewRevision ?? entry.accounting?.expectedRevision
             const view = await context.view(id as Session.ID, since === undefined || since === null
                 ? { presented: false, boundary: "latest" } : { presented: false, since })
-            if (view.owner === "icm" && !takenOverSince(view, entry.accounting?.enrolledSeq)) return true
-            if (options.getSlot(id as Session.ID) === entry) captureHandoverRefusal(context, id as Session.ID)?.()
-            return false
+            // R5 (review r4 item 5): another owner, another tenure, or handed back to native compaction. The mark is
+            // read only when the view holds a compaction row, as at every other handover check.
+            if (view.owner !== "icm" || tenureChanged(view, lifetimeTenureOf(entry.accounting)) ||
+                isHandedOver(view, await readHandoverBoundary(context, id as Session.ID, view, true))) {
+                refuseLifetime(context, id as Session.ID, policy)
+                return false
+            }
+            // The answer is this entry's only while it is still the current one; a restore during the reads is not.
+            return !activation.closed && options.getSlot(id as Session.ID) === entry && entry.policy === policy
         },
         capture,
         async readMessages(id, check) {

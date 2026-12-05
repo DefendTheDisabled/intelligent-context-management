@@ -6,6 +6,7 @@ import type { IcmV2ContextEvent } from "../lib/host/v2/request-driver"
 import type { IcmV2OwnerSession } from "../lib/host/v2/owner"
 import { assembleIcmV2Driver } from "../lib/host/v2/assembly"
 import { setContextReceiptTrustForTests } from "../lib/host/v2/owner"
+import { ICM_NOT_MANAGING, tenureStartOf } from "../lib/host/v2/handover"
 import { Activation } from "../lib/host/v2/activation"
 import { accumulationAnchorFor, encodeIcmV2State } from "../lib/host/v2/state"
 import { rememberNoticeKey } from "../lib/state/notice-delivery"
@@ -225,11 +226,11 @@ test("CP-103 review F1: an aged preparation receipt is re-admitted against Core 
                 // An interrupted request: its preRender ran; its context event never came.
                 await runtime.owner.registration.hooks.preRender(facts())
                 if (arm === "retaken elsewhere") {
-                    // This harness's stub services keep no accounting; a production entry carries its enrollment
-                    // from its first preparation (accounting-facts.ts refreshAccountingFacts).
-                    const entry = runtime.owner.sessions.get(SESSION)!
-                    entry.accounting = { ...(entry.accounting ?? {}),
-                        enrolledSeq: (await h.core.domain.view(SESSION, { presented: false })).enrolledSeq } as any
+                    // This harness's stub services keep no accounting; a production entry carries the tenure its
+                    // lifetime began in from its first preparation (accounting-facts.ts refreshAccountingFacts, R5).
+                    const entry = runtime.owner.sessions.get(SESSION)!, view = await h.core.domain.view(SESSION, { presented: false })
+                    entry.accounting = { ...(entry.accounting ?? {}), enrolledSeq: view.enrolledSeq,
+                        lifetimeTenure: tenureStartOf(view) } as any
                 }
                 if (arm !== "owned") {
                     assert.ok(await h.core.drive.handover({}, facts()), "Core handed the session over")
@@ -482,6 +483,21 @@ test("M2b assembly: a cold wait joins initialization; a rejected cold receipt st
     assert.match(fallback.system[1].type === "text" ? fallback.system[1].text : "", /context/i)
     assert.ok(failed.warnings.some((text) => text.includes("cold preparation failed")))
     await other.dispose()
+})
+
+test("CP-103 R5 (review r4 item 3): a cold preparation that finds ICM not managing adds no fallback system part", async () => {
+    for (const arm of ["ordinary failure", "not managing"] as const) {
+        const message = arm === "not managing" ? ICM_NOT_MANAGING : "cold read failed"
+        const h = await harness({ restore: async () => { throw new Error(message) } }), runtime = (await h.setup())!
+        try {
+            await h.core.drive.enroll(facts())
+            await assert.rejects(Promise.resolve(runtime.owner.registration.hooks.preRender(facts())))
+            const event = h.makeEvent("msg_r5_cold")
+            await h.context(event)
+            assert.equal(event.system.length, arm === "not managing" ? 1 : 2, `${arm}: fallback only for ICM's own failure`)
+            assert.equal(h.warnings.some((text) => text.includes("cold preparation failed")), arm !== "not managing", arm)
+        } finally { await runtime.dispose() }
+    }
 })
 
 test("F1 assembly: activation close fences context capture already in flight", async () => {

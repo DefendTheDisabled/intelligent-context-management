@@ -10,6 +10,7 @@ import { resolveRequestMode } from "../../request-mode"
 import { renderIcmSystemPrompt } from "../../hooks"
 import { createInstructionRefresh } from "./instruction-refresh"
 import { createNoticeWithdraw } from "./stale-status"
+import { lifetimeTenureOf } from "./accounting-facts"
 import { observeManagementTools } from "./management-capabilities"
 import { createActivationWarning, createReceiptNote, sessionNoteWriter } from "./operator"
 import { receiptTitle } from "../../ui/notification"
@@ -28,7 +29,7 @@ import { registerCompactDeliveryDefault } from "./model-defaults"
 import type { loadContextRuntime } from "./capability"
 import { createColdAdmitter, processColdAdmission } from "./cold-admission"
 import type { FloorFacts } from "./floor"
-import { ICM_NOT_MANAGING, observeHandoverContext, captureHandoverRefusal, readHandoverBoundary, isHandedOver, takenOverSince } from "./handover"
+import { ICM_NOT_MANAGING, observeHandoverContext, captureHandoverRefusal, readHandoverBoundary, isHandedOver, tenureChanged, refuseLifetime, notManaging } from "./handover"
 
 /** Phase B services are required, not no-op production defaults. The
  * reconciler installs the transform-time figure, applies v1 policy and makes the one fresh
@@ -270,19 +271,24 @@ export async function assembleIcmV2Driver(
                     // A warm slot without this request's owned preparation can be
                     // the first native load. Inspect Core once, before ANY fallback,
                     // cached system text, policy capture or stored contribution.
-                    const refuse = captureHandoverRefusal(context, event.sessionID)
+                    // CP-ctx-103 R5: refuse exactly this entry's lifetime; a restore during the read is not parked.
+                    const refuse = () => refuseLifetime(context, event.sessionID, policy)
                     const view = await context.view(event.sessionID, { presented: false, boundary: "latest" })
-                    // CP-ctx-103 M5: another owner took the session over, or a takeover (ICM's own retake
-                    // included) followed this entry's enrollment. A takeover's enrollment follows the handover
-                    // mark, so the check below would pass; this entry is an earlier tenure.
-                    if (view.owner !== "icm" || takenOverSince(view, entry.accounting?.enrolledSeq)) { refuse?.(); return }
+                    // CP-ctx-103 M5: another owner took the session over, or a takeover (ICM's own retake included)
+                    // began another tenure than this entry's. A takeover's enrollment follows the handover mark, so
+                    // the check below would pass; this entry is an earlier tenure.
+                    if (view.owner !== "icm" || tenureChanged(view, lifetimeTenureOf(entry.accounting))) { refuse(); return }
                     const boundary = await readHandoverBoundary(context, event.sessionID, view, true)
-                    if (isHandedOver(view, boundary)) { refuse?.(); return }
+                    if (isHandedOver(view, boundary)) { refuse(); return }
                     if (activation.closed || getSlot(event.sessionID) !== entry || entry.policy !== policy) return
                 }
                 try { await owner.waitForCold(event.sessionID) }
                 catch (error) {
                     if (activation.closed) return
+                    // CP-ctx-103 R5 (review r4 item 3): ICM is not managing this session now (another owner, another
+                    // tenure, or handed over); the refusal already set the entry aside and warned. Nothing is added:
+                    // the fallback below is for ICM's own failure in a session it manages.
+                    if (notManaging(error)) return
                     logger.forSession(event.sessionID).error("ICM cold preparation failed", { error: String(error) })
                     void warn("ICM cold preparation failed; policy capture skipped. See the session log.")
                     // Known config/mode/tool flags still supply their own system part. This

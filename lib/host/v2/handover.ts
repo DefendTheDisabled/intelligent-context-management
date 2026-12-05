@@ -58,13 +58,17 @@ export function tenureStartOf(view: { readonly tenureStart?: unknown }): number 
     return typeof start === "number" && Number.isSafeInteger(start) && start > 0 ? start : null
 }
 
-/** CP-ctx-103 (review F1/F2): a takeover happened after `since`, an ICM lifetime's own enrollment or the revision
- * a writer composed on. That lifetime is then an earlier owner's, even when ICM itself took the session back:
- * its warm state, receipts and pending writes are not the current tenure's. A same-owner return sets no tenure. */
-export function takenOverSince(view: { readonly tenureStart?: unknown }, since: number | undefined): boolean {
-    const tenure = tenureStartOf(view)
-    return tenure !== null && since !== undefined && since < tenure
+/** CP-ctx-103 R5: the view is of another tenure than `lifetime`, the tenure an ICM lifetime (an entry, or a writer's
+ * composing read) began in: null when it began with none, undefined when unknown (no check). Only a takeover by a
+ * different owner starts a tenure, ICM's own retake included; a same-owner return, a rewind and a fork keep it. So
+ * equality, never an order against an enrollment or a revision: a fork child's revisions restart below its
+ * inherited tenure, and an accounting refresh advances the enrollment it copies (review r4 items 1 and 3). */
+export function tenureChanged(view: { readonly tenureStart?: unknown }, lifetime: number | null | undefined): boolean {
+    return lifetime !== undefined && tenureStartOf(view) !== lifetime
 }
+
+/** The refusal every not-managing path throws; the context hook returns without its fallback on it (review r4 item 3). */
+export const notManaging = (error: unknown): boolean => error instanceof Error && error.message === ICM_NOT_MANAGING
 
 /** Call only AFTER the unscoped K-8/high-water census. No durable data is removed.
  * Notes leave with the cut and also without one, as rows and as record targets; pair bodies
@@ -126,11 +130,20 @@ const handoverObservers = new WeakMap<object, {
     current(id: Session.ID): object | undefined
     setAside(id: Session.ID): void
 }>()
-export function captureHandoverRefusal(core: object, id: Session.ID): (() => void) | undefined {
+export function captureHandoverRefusal(core: object, id: Session.ID, existingOnly = false): (() => void) | undefined {
     const observer = handoverObservers.get(core)
     if (!observer) return
     const lifetime = observer.current(id)
+    // CP-ctx-103 R5: a writer that began with no entry (a cold restore's write) has no lifetime to set aside.
+    if (existingOnly && lifetime === undefined) return
     return () => { if (observer.current(id) === lifetime) observer.setAside(id) }
+}
+/** CP-ctx-103 R5 (review r4 item 2): set aside exactly the lifetime whose policy is `policy`, if it is still the
+ * current one. Code bound to one entry refuses through this, so a refusal found after an await never parks the
+ * successor a restore installed meanwhile. */
+export function refuseLifetime(core: object, id: Session.ID, policy: object | null | undefined): void {
+    const observer = handoverObservers.get(core)
+    if (observer && policy && observer.current(id) === policy) observer.setAside(id)
 }
 export function rejectHandedOver(view: Pick<CoreView, "enrolledSeq">, boundary: number | null, refuse: (() => void) | undefined): void {
     if (!isHandedOver(view, boundary)) return
