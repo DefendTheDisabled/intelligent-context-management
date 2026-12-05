@@ -606,6 +606,38 @@ test("CP-103 Revision 8 (review r7 finding 7): a floor's return warns only on it
     }
 })
 
+test("CP-103 R9 (review r8 finding S1): a floor that returns after its own request's prepared warns on no later request of the same entry", async () => {
+    for (const arm of ["control: the floor returns before its prepared", "the floor returns after its prepared"] as const) {
+        let release!: () => void
+        const gate = new Promise<void>((resolve) => { release = resolve })
+        const h = await harness({ floor: async (input) => {
+            await gate
+            return { commit: { base: input.revision, records: [{ id: "icm_r9_floor_proposal_record_identifier", kind: "omit", intervals: [{ lo: 1, hi: 1 }] }] } }
+        } })
+        const a = await h.run("msg_r9_floor_a", { deferPrepared: true })
+        h.entry.policy!.lastOverflowProjection = { outcome: "prevention-failed" } as any
+        const before = h.counts().warnings
+        // Request A's prepare floor proposes a batch; Core accepted nothing for it (it stopped waiting, or refused).
+        const floor = h.driver.hooks.floor({ sessionID: SESSION, revision: 31, projected: 9000, tailSeq: 7, mode: "prepare" })
+        if (arm.startsWith("control")) { release(); assert.ok((await floor).commit) }
+        await h.driver.hooks.prepared({ ...a.prepared, floor: { mode: "prepare", accepted: "none" } })
+        const atA = h.counts().warnings - before
+        if (!arm.startsWith("control")) { release(); assert.ok((await floor).commit, "A's floor returned its proposal after A's prepared") }
+        // Request B on the same entry: its own floor proposed nothing, and Core accepted nothing.
+        const b = await h.run("msg_r9_floor_b", { deferPrepared: true })
+        h.entry.policy!.lastOverflowProjection = { outcome: "prevention-failed" } as any
+        await h.driver.hooks.prepared({ ...b.prepared, floor: { mode: "prepare", accepted: "none" } })
+        const atB = h.counts().warnings - before - atA
+        if (arm.startsWith("control")) {
+            assert.equal(atA, 1, "control: A's own unaccepted proposal warns at A")
+            assert.equal(atB, 0, "control: and not again at B")
+        } else {
+            assert.equal(atA, 0, "A's proposal had not returned at A's prepared")
+            assert.equal(atB, 0, "A's late return warns on no later request")
+        }
+    }
+})
+
 test("M2b CP077: an unexpected failure and warning rejection are isolated from peer work", async () => {
     for (const synchronous of [true, false]) {
         const activation = new Activation(), failures: unknown[] = []

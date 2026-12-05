@@ -49,6 +49,9 @@ export interface IcmV2SessionState<
     policy: SessionState | null
     /** C-11: ICM's own revision-gated commit/carrier authority, never history bodies. */
     accounting: AccountingFacts | null
+    /** CP-ctx-103 R9: the state-only commit this entry's restoration made (`base` to `revision`), which changed no
+     * presentation; the entry's first accounting read at `revision` counts a request rendered at `base` as current. */
+    ownStateOnly?: { readonly base: number; readonly revision: number } | null
     floor: FloorState | null
     /** R-83 source coordinates for old region records; never raw or rendered bodies. */
     forkRegionLaunches: Map<string, ForkRegionLaunch>

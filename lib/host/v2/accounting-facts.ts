@@ -57,6 +57,7 @@ export interface AccountingFacts {
 export interface AccountingSlot {
     accounting: AccountingFacts | null
     policy: SessionState | null
+    ownStateOnly?: { readonly base: number; readonly revision: number } | null
 }
 export type AccountingCore = Pick<ContextDomain, "view" | "readings" | "bodies">
 // fix4: ICM's own timing, never a failure (superseded.ts); re-exported for accounting's existing imports.
@@ -110,10 +111,14 @@ export function refreshAccountingFacts(slot: AccountingSlot, view: View): void {
         ...(unchanged && old.valuations ? { valuations: old.valuations } : {}),
         })
     }
+    // CP-ctx-103 R9: a restoration's own state-only commit changed no presentation, so a request Core rendered just before
+    // it (a restoration during project, review r8 B1/B2) is still this presentation. Only at that commit's own revision.
+    const stateOnly = slot.ownStateOnly
+    slot.ownStateOnly = null
     slot.accounting = {
         expectedRevision: view.revision,
         enrolledSeq: view.enrolledSeq,
-        presentationRevision: view.revision,
+        presentationRevision: stateOnly && stateOnly.revision === view.revision ? stateOnly.base : view.revision,
         recordRevision: view.revision,
         recordChangeRevision: view.records.reduce((latest, record) => Math.max(latest, record.createdSeq, record.retired?.rev ?? 0), 0),
         fork: view.fork,
@@ -170,7 +175,7 @@ export async function ensureAccountingFacts(
         if (onEnded === "report") return view
         throw new IcmV2Superseded("ICM accounting preparation was superseded")
     }
-    const draft = { accounting: old, policy: slot.policy }
+    const draft: AccountingSlot = { accounting: old, policy: slot.policy, ownStateOnly: slot.ownStateOnly }
     const scoped = scopeToHandover(view, await readHandoverBoundary(core, facts.sessionID, view))
     refreshAccountingFacts(draft, scoped)
     draft.accounting!.reasoning = old?.reasoning
@@ -186,6 +191,7 @@ export async function ensureAccountingFacts(
     }
     if (current && !current()) throw new IcmV2Superseded("ICM accounting preparation was superseded")
     slot.accounting = draft.accounting
+    slot.ownStateOnly = null
     return view
 }
 /** The caller supplies its known author/anchor facts from the invocation's own read.

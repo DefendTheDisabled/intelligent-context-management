@@ -281,6 +281,7 @@ export function createIcmV2Lifecycle<
         let derived = first
         let current = view
         let resetOwed = first.loaded.resetOwed
+        let stateOnly: { base: number; revision: number } | undefined
         const policy = previous?.policy
         const outcome = await commitIcmV2StateRebased(context, sessionID, {
             base: view.revision,
@@ -290,6 +291,7 @@ export function createIcmV2Lifecycle<
             ownsReset: true,
             check: () => assertOwned(sessionID, previous),
             accepted: (receipt, _state, _delta, base) => {
+                if (receipt.ok) stateOnly = { base, revision: receipt.revision }
                 if (previous && options.active?.() !== false && sessions.get(sessionID) === previous &&
                     previous.policy === policy)
                     observeStateOnlyAccountingCommit(previous, base, receipt)
@@ -314,6 +316,7 @@ export function createIcmV2Lifecycle<
             revision: outcome.revision,
             wrote: outcome.status === "committed",
             rebased: outcome.rebased,
+            stateOnly,
         }
     }
     const findDeadQueue = async (sessionID: Session.ID, entry: Entry, view: View) => {
@@ -458,6 +461,7 @@ export function createIcmV2Lifecycle<
         let current = view
         let revision = view.revision
         let resetOwed = loaded.resetOwed
+        let stateOnly: { base: number; revision: number } | undefined
         if (resetOwed) {
             const written = await writeOwned(
                 sessionID,
@@ -467,12 +471,13 @@ export function createIcmV2Lifecycle<
                 previous,
             )
             // The rebase may have adopted a fresher read; the entry restores from that one.
-            ;({ view: current, revision, resetOwed } = written)
+            ;({ view: current, revision, resetOwed, stateOnly } = written)
             state = written.derived.loaded.state
         }
         // Do not publish a half-restored cold entry. A rejected first preRender
         // can retry this same load path next time, without relying on a Core flag.
         const entry = await newEntry(sessionID, current, state, revision, resetOwed)
+        if (stateOnly) entry.ownStateOnly = stateOnly
         const publishObservation = await options.observe?.(sessionID, entry, current)
         const head = await context.view(sessionID, { presented: false, boundary: "latest" })
         assertPublication(sessionID, previous, entry, revision, head)

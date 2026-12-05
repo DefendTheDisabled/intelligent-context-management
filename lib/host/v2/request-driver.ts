@@ -241,6 +241,12 @@ export function createIcmV2RequestDriver(options: {
     // with none). It is kept only while that entry is still the session's when the floor returns, and only that entry's
     // prepared consumes it, so a floor an earlier lifetime started never warns on a later request.
     const floorReturns = new Map<Session.ID, { mode: "prepare" | "late"; proposed: boolean; entry: object | undefined }[]>()
+    // CP-ctx-103 R9 (review r8 finding S1): each entry's prepared rounds, counted at prepared. A floor's return is kept only
+    // while its entry's round is the one the floor began in: a floor Core stopped waiting for, which returns after its own
+    // request's prepared, warns on no later request. A late round begins after the prepared it follows, so the late and
+    // prepare floors of one recovery still pair at the next prepared.
+    const preparedRounds = new WeakMap<object, number>()
+    const roundOf = (entry: object | undefined) => entry ? preparedRounds.get(entry) ?? 0 : 0
     const entryFor = (id: Session.ID) => {
         if (!options.active()) return undefined
         const entry = options.getSlot(id)
@@ -815,11 +821,11 @@ export function createIcmV2RequestDriver(options: {
             return projected
         },
         async floor(input) {
-            const entry = entryFor(input.sessionID), policy = entry?.policy
+            const entry = entryFor(input.sessionID), policy = entry?.policy, round = roundOf(entry)
             const queued = policy?.stagedOps.length ?? 0
             const result = await options.accounting.floor(input)
             const returned = { mode: input.mode, proposed: !!(result.commit || result.fallback), entry }
-            if (entryFor(input.sessionID) === entry)
+            if (entryFor(input.sessionID) === entry && roundOf(entry) === round)
                 floorReturns.set(input.sessionID, [...(floorReturns.get(input.sessionID) ?? []), returned].slice(-2))
             // The one debug line at the floor's return; the floor runs only above its trigger.
             logger(input.sessionID).debug("ICM floor returned", { floorReturn: JSON.stringify({ mode: input.mode,
@@ -848,6 +854,7 @@ export function createIcmV2RequestDriver(options: {
             const entry = entryFor(input.sessionID)
             const ownFloorReturns = (floorReturns.get(input.sessionID) ?? []).filter((returned) => returned.entry === entry)
             floorReturns.delete(input.sessionID)
+            if (entry) preparedRounds.set(entry, roundOf(entry) + 1)
             const frame = entry && drafts.get(entry)
             const draft = frame?.id === input.assistantMessageID ? frame.captured : undefined
             const snapshots = options.config.snapshots
