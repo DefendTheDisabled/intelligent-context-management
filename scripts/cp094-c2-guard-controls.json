@@ -2,27 +2,33 @@
   {
     "id": "CP094-C2-execute-never-withdraws",
     "file": "lib/tools/execute.ts",
-    "from": "if (applied.opCount > 0 && ctx.withdrawStaleStatus)",
-    "to": "if (false && ctx.withdrawStaleStatus)",
-    "tests": ["tests/host-v2-cp094-c2-stale-status.test.ts"],
+    "from": "if (applied.opCount > 0 && withdrawStale)",
+    "to": "if (false && withdrawStale)",
+    "tests": [
+      "tests/host-v2-cp094-c2-stale-status.test.ts"
+    ],
     "pattern": "^(POSITIVE:|PREFIX:|OPCOUNT exact)",
     "expect": "killed"
   },
   {
     "id": "CP094-C2-execute-no-opcount-gate",
     "file": "lib/tools/execute.ts",
-    "from": "if (applied.opCount > 0 && ctx.withdrawStaleStatus)",
-    "to": "if (ctx.withdrawStaleStatus)",
-    "tests": ["tests/host-v2-cp094-c2-stale-status.test.ts"],
+    "from": "if (applied.opCount > 0 && withdrawStale)",
+    "to": "if (withdrawStale)",
+    "tests": [
+      "tests/host-v2-cp094-c2-stale-status.test.ts"
+    ],
     "pattern": "^OPCOUNT degraded",
     "expect": "killed"
   },
   {
     "id": "CP094-C2-execute-no-containment",
     "file": "lib/tools/execute.ts",
-    "from": "await ctx.withdrawStaleStatus(sessionId, toolCtx.messageID).catch((error) =>",
-    "to": "await ctx.withdrawStaleStatus(sessionId, toolCtx.messageID).then((error) =>",
-    "tests": ["tests/host-v2-cp094-c2-stale-status.test.ts"],
+    "from": "await withdrawStale(toolCtx.messageID).catch((error) =>",
+    "to": "await withdrawStale(toolCtx.messageID).then((error) =>",
+    "tests": [
+      "tests/host-v2-cp094-c2-stale-status.test.ts"
+    ],
     "pattern": "^CONTAINMENT:",
     "expect": "killed"
   },
@@ -31,7 +37,9 @@
     "file": "lib/host/v2/stale-status.ts",
     "from": "if (typeof seam !== \"function\") return undefined",
     "to": "if (false) return undefined",
-    "tests": ["tests/host-v2-cp094-c2-stale-status.test.ts"],
+    "tests": [
+      "tests/host-v2-cp094-c2-stale-status.test.ts"
+    ],
     "pattern": "^(NO SEAM:|SEAM:)",
     "expect": "killed"
   },
@@ -40,7 +48,9 @@
     "file": "lib/host/v2/stale-status.ts",
     "from": "if (typeof seam !== \"function\") return undefined",
     "to": "if (!seam) return undefined",
-    "tests": ["tests/host-v2-cp094-c2-stale-status.test.ts"],
+    "tests": [
+      "tests/host-v2-cp094-c2-stale-status.test.ts"
+    ],
     "pattern": "^SEAM:",
     "expect": "killed"
   },
@@ -49,7 +59,9 @@
     "file": "lib/host/v2/stale-status.ts",
     "from": "logger.forSession(input.sessionID).warn(\"ICM notice withdrawal failed; the notice is left as it was\", {",
     "to": "throw error; logger.forSession(input.sessionID).warn(\"ICM notice withdrawal failed; the notice is left as it was\", {",
-    "tests": ["tests/host-v2-cp094-c2-stale-status.test.ts"],
+    "tests": [
+      "tests/host-v2-cp094-c2-stale-status.test.ts"
+    ],
     "pattern": "^(OUTCOMES:|SEAM:)",
     "expect": "killed"
   },
@@ -58,7 +70,9 @@
     "file": "lib/host/v2/stale-status.ts",
     "from": "if (OUTCOMES.has(result?.status)) return",
     "to": "if (result?.status !== undefined) return",
-    "tests": ["tests/host-v2-cp094-c2-stale-status.test.ts"],
+    "tests": [
+      "tests/host-v2-cp094-c2-stale-status.test.ts"
+    ],
     "pattern": "^(OUTCOMES:|SEAM:)",
     "expect": "killed"
   },
@@ -67,52 +81,64 @@
     "file": "lib/host/v2/stale-status.ts",
     "from": "return typeof text === \"string\" && BARE_STATUS.test(text.trim()) && !text.trim().includes(\"\\n\")",
     "to": "return typeof text === \"string\" && text.includes(\"[context: \")",
-    "tests": ["tests/host-v2-cp094-c2-stale-status.test.ts"],
+    "tests": [
+      "tests/host-v2-cp094-c2-stale-status.test.ts"
+    ],
     "pattern": "^(MIXED:|BARE:|RETURNED TEXT DECIDES:)",
     "expect": "killed"
   },
   {
     "id": "CP094-C2-driver-skips-bare-test",
     "file": "lib/host/v2/request-driver.ts",
-    "from": "if (!isBareContextStatus(notice.text)) continue",
-    "to": "if (false) continue",
-    "tests": ["tests/host-v2-cp094-c2-stale-status.test.ts"],
+    "from": "if (!isBareContextStatus(notice.text)) return true",
+    "to": "if (false) return true",
+    "tests": [
+      "tests/host-v2-cp094-c2-stale-status.test.ts"
+    ],
     "pattern": "^(MIXED:|RETURNED TEXT DECIDES:)",
     "expect": "killed"
   },
   {
     "id": "CP094-C2-driver-any-row",
     "file": "lib/host/v2/request-driver.ts",
-    "from": "if (held?.row !== row) return",
-    "to": "if (!held) return",
-    "tests": ["tests/host-v2-cp094-c2-stale-status.test.ts"],
+    "from": "const notice = held?.row === applied.row ? held.notices.get(key) : undefined",
+    "to": "const notice = held?.notices.get(key)",
+    "tests": [
+      "tests/host-v2-cp094-c2-stale-status.test.ts"
+    ],
     "pattern": "^CONFUSABLE:",
     "expect": "killed"
   },
   {
     "id": "CP094-C2-driver-judges-draft",
     "file": "lib/host/v2/request-driver.ts",
-    "from": "text: typeof receipt.payload?.text === \"string\" ? receipt.payload.text : undefined })",
-    "to": "text: input.text })",
-    "tests": ["tests/host-v2-cp094-c2-stale-status.test.ts"],
+    "from": "text: typeof receipt.payload?.text === \"string\" ? receipt.payload.text : undefined, read })",
+    "to": "text: input.text, read })",
+    "tests": [
+      "tests/host-v2-cp094-c2-stale-status.test.ts"
+    ],
     "pattern": "^RETURNED TEXT DECIDES:",
     "expect": "killed"
   },
   {
     "id": "CP094-C2-driver-decides-twice",
     "file": "lib/host/v2/request-driver.ts",
-    "from": "held.notices.delete(key)",
-    "to": "held.notices.get(key)",
-    "tests": ["tests/host-v2-cp094-c2-stale-status.test.ts"],
+    "from": "held!.notices.delete(key)",
+    "to": "held!.notices.get(key)",
+    "tests": [
+      "tests/host-v2-cp094-c2-stale-status.test.ts"
+    ],
     "pattern": "^ONCE:",
     "expect": "killed"
   },
   {
     "id": "CP094-C2-row-never-marked",
     "file": "lib/host/v2/request-driver.ts",
-    "from": "appliedRow.set(entry, { row, begun: icmApplicationsBegun(entry) })",
-    "to": "void row",
-    "tests": ["tests/host-v2-cp094-c2-stale-status.test.ts"],
+    "from": "appliedRow.set(entry, applied)",
+    "to": "void applied",
+    "tests": [
+      "tests/host-v2-cp094-c2-stale-status.test.ts"
+    ],
     "pattern": "^RE-STORE:",
     "expect": "killed"
   },
@@ -121,7 +147,9 @@
     "file": "lib/host/v2/request-driver.ts",
     "from": "if (applied !== undefined && applied.row === row && isBareContextStatus(input.text) &&",
     "to": "if (false && applied !== undefined && applied.row === row && isBareContextStatus(input.text) &&",
-    "tests": ["tests/host-v2-cp094-c2-stale-status.test.ts"],
+    "tests": [
+      "tests/host-v2-cp094-c2-stale-status.test.ts"
+    ],
     "pattern": "^RE-STORE:",
     "expect": "killed"
   },
@@ -130,7 +158,9 @@
     "file": "lib/host/v2/request-driver.ts",
     "from": "applied.row === row && isBareContextStatus(input.text) &&",
     "to": "applied.row === row && true &&",
-    "tests": ["tests/host-v2-cp094-c2-stale-status.test.ts"],
+    "tests": [
+      "tests/host-v2-cp094-c2-stale-status.test.ts"
+    ],
     "pattern": "^RE-STORE:",
     "expect": "killed"
   },
@@ -139,7 +169,9 @@
     "file": "lib/host/v2/request-driver.ts",
     "from": "applied !== undefined && applied.row === row &&",
     "to": "applied !== undefined && true &&",
-    "tests": ["tests/host-v2-cp094-c2-stale-status.test.ts"],
+    "tests": [
+      "tests/host-v2-cp094-c2-stale-status.test.ts"
+    ],
     "pattern": "^RE-STORE:",
     "expect": "killed"
   },
@@ -148,7 +180,9 @@
     "file": "lib/messages/stored-notices.ts",
     "from": "if (result === \"stored\" || result === \"existing\") {",
     "to": "if (result === \"stored\" || result === \"existing\" || result === \"withheld\") {",
-    "tests": ["tests/host-v2-cp094-c2-stale-status.test.ts"],
+    "tests": [
+      "tests/host-v2-cp094-c2-stale-status.test.ts"
+    ],
     "pattern": "^WITHHELD:",
     "expect": "killed"
   },
@@ -157,35 +191,109 @@
     "file": "lib/host/v2/stale-status.ts",
     "from": "return /^prep:([^:]+)(?::floor)?$/.exec(key)?.[1]",
     "to": "return /^prep:([^:]+)/.exec(key)?.[1]",
-    "tests": ["tests/host-v2-cp094-c2-stale-status.test.ts"],
+    "tests": [
+      "tests/host-v2-cp094-c2-stale-status.test.ts"
+    ],
     "pattern": "^KEY:",
     "expect": "killed"
   },
   {
     "id": "CP094-C2-driver-ignores-lifetime",
     "file": "lib/host/v2/request-driver.ts",
-    "from": "if (noticeDependencyKeys(policy.noticeDelivery).has(key)) {",
+    "from": "if (noticeDependencyKeys(applied.policy.noticeDelivery).has(key)) {",
     "to": "if (false) {",
-    "tests": ["tests/host-v2-cp094-c2-stale-status.test.ts"],
+    "tests": [
+      "tests/host-v2-cp094-c2-stale-status.test.ts"
+    ],
     "pattern": "^LIFETIME:",
-    "expect": "killed"
-  },
-  {
-    "id": "CP094-C2-store-withholds-composed-after",
-    "file": "lib/host/v2/request-driver.ts",
-    "from": "(stamp === undefined || stamp < applied.begun))",
-    "to": "(true))",
-    "tests": ["tests/host-v2-cp094-c2-stale-status.test.ts"],
-    "pattern": "^COMPOSED AFTER:",
     "expect": "killed"
   },
   {
     "id": "CP094-C2-driver-no-entry-recheck",
     "file": "lib/host/v2/request-driver.ts",
-    "from": "if (!current(sessionID, entry, policy)) {",
-    "to": "if (false) {",
-    "tests": ["tests/host-v2-cp094-c2-stale-status.test.ts"],
+    "from": "if (!current(sessionID, entry, applied.policy)) return false",
+    "to": "if (false) return false",
+    "tests": [
+      "tests/host-v2-cp094-c2-stale-status.test.ts"
+    ],
     "pattern": "^ENTRY:",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-read-before-render",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "        const rendered = await (afterFloor ? options.reconcileAfterFloor!(event, facts, entry) : options.reconcile(event, facts, entry, terminalAt))\n        // F1-R1: a receipt decision begun across that await re-arms notices before injection reads them.\n        const settling = settleIcmReceiptDecision(entry)\n        if (settling) await settling\n        if (!current(event.sessionID, entry, state))\n            throw new Error(\"ICM row capture was superseded\")\n        // C-2 (review r14 B1): taken after the capture's last await, in the same synchronous step that reads the figure\n        // from live state and formats it (insertManagementContext below), so an application begun before the read counts.\n        const read = icmApplicationsBegun(entry)",
+    "to": "        const read = icmApplicationsBegun(entry)\n        const rendered = await (afterFloor ? options.reconcileAfterFloor!(event, facts, entry) : options.reconcile(event, facts, entry, terminalAt))\n        // F1-R1: a receipt decision begun across that await re-arms notices before injection reads them.\n        const settling = settleIcmReceiptDecision(entry)\n        if (settling) await settling\n        if (!current(event.sessionID, entry, state))\n            throw new Error(\"ICM row capture was superseded\")",
+    "tests": [
+      "tests/host-v2-cp094-c2-stale-status.test.ts"
+    ],
+    "pattern": "^(OVERLAP:|IN MAP:)",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-pass-ignores-read",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "if (!predates(notice.read, applied)) {",
+    "to": "if (false) {",
+    "tests": [
+      "tests/host-v2-cp094-c2-stale-status.test.ts"
+    ],
+    "pattern": "^(IN MAP:|OVERLAP:|COMPOSED AFTER:)",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-store-ignores-read",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "predates(read, applied))",
+    "to": "true)",
+    "tests": [
+      "tests/host-v2-cp094-c2-stale-status.test.ts"
+    ],
+    "pattern": "^(OVERLAP:|COMPOSED AFTER:)",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-predates-counts-own-begin",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "read !== undefined && read <= applied.before",
+    "to": "read !== undefined && read <= applied.before + 1",
+    "tests": [
+      "tests/host-v2-cp094-c2-stale-status.test.ts"
+    ],
+    "pattern": "^(OVERLAP:|IN MAP:)",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-no-late-decision",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "if (notice?.key && applied) await decideStale(id, entry, applied, notice.key)",
+    "to": "if (false) await decideStale(id, entry, applied!, notice!.key)",
+    "tests": [
+      "tests/host-v2-cp094-c2-stale-status.test.ts"
+    ],
+    "pattern": "^LATE ACKNOWLEDGEMENT:",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-policy-looked-up-late",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "return async (row) => {",
+    "to": "return async (row) => { policy = entry.policy!;",
+    "tests": [
+      "tests/host-v2-cp094-c2-stale-status.test.ts"
+    ],
+    "pattern": "^BOUND:",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-bind-any-policy",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "if (!entry || entry.policy !== policy) return undefined",
+    "to": "if (!entry) return undefined",
+    "tests": [
+      "tests/host-v2-cp094-c2-stale-status.test.ts"
+    ],
+    "pattern": "^BIND:",
     "expect": "killed"
   }
 ]

@@ -72,11 +72,14 @@ const advisoryDue = (h: Fixture) => { h.state().contextAwareness.advisoryShown =
  */
 async function applyScene(options: { withdraw?: Withdraw | false; carrier?: "refuse" | "allow"; turn?: boolean
     change?: Options["change"]; receipt?: (receipt: any) => any; captureWaitMs?: number
+    reconcileGate?: Options["reconcileGate"]; acknowledge?: NonNullable<Options["noticeInbox"]>["acknowledge"]
     before?: (h: Fixture) => unknown; execute?: (h: Fixture) => Promise<string> } = {}) {
     const calls: Array<{ input: any; waiting: ReturnType<typeof waiting> }> = []
     const h = await createA3Fixture({ carrier: options.carrier ?? "refuse", change: options.change,
         ...(options.captureWaitMs === undefined ? {} : { captureWaitMs: options.captureWaitMs }),
+        ...(options.reconcileGate ? { reconcileGate: options.reconcileGate } : {}),
         noticeInbox: { ...(options.receipt ? { receipt: options.receipt } : {}),
+            ...(options.acknowledge ? { acknowledge: options.acknowledge } : {}),
             ...(options.withdraw === false ? {} : { withdraw: async (input: any, real: (input: any) => Promise<any>) => {
                 calls.push({ input, waiting: waiting(h) })
                 return options.withdraw ? options.withdraw(input, real, h) : real(input)
@@ -91,6 +94,41 @@ async function applyScene(options: { withdraw?: Withdraw | false; carrier?: "ref
     const result = options.execute ? await options.execute(h) : String(await h.execute())
     return { h, calls, result }
 }
+/** What execute-management does, outside it: bind now (before any application this call is to follow), then withdraw. */
+async function withdrawNow(h: Fixture, row: string) {
+    await h.toolContext.bindStaleStatus!(h.sid, h.state())?.(row)
+}
+/** The executing response's row, with its running execute-management call. */
+const executeRow = (h: Fixture) => h.append({ id: "msg_execute", type: "assistant", agent: "build", model: CLAUDE,
+    content: [{ type: "tool", id: "call_execute", name: "execute-management", state: { status: "running", input: {}, metadata: {} },
+        time: { created: (h.core.drive.snapshot().clock + 1) * 100 } }] })
+/** Prepare the executing response while ICM's own application runs, so its capture is deferred to a management tool. */
+async function deferCapture(h: Fixture) {
+    const active = beginIcmApplication(h.context, h.sid, h.entry())
+    try { await h.prepare("msg_execute") } finally { active.finish() }
+    assert.deepEqual(written(h, "prep:msg_execute"), [], "deferred: nothing captured while the application runs")
+    executeRow(h)
+}
+/** A promise the test settles, and whether anything waited on it. */
+function latch() {
+    let open!: () => void
+    const state = { reached: false, promise: new Promise<void>((done) => { open = done }), open: () => open() }
+    return state
+}
+/** Yield to the event loop until `test` holds (bounded). */
+async function until(test: () => boolean, label: string) {
+    for (let turn = 0; turn < 200 && !test(); turn++) await new Promise((done) => setImmediate(done))
+    assert.ok(test(), `reached ${label}`)
+}
+/** As in COMPOSED AFTER: reach the bare form after the application (the applied trigger already consumed, the figure
+ * carried by a threshold-band change alone, the reset offer already shown), so the decision turns on timing, not on
+ * mixed text. */
+const consumeAppliedTrigger = (h: Fixture) => {
+    h.state().managementAppliedSinceNotice = false
+    h.state().noticeDelivery.thresholdBand = null
+    h.state().resetNoticeShown = true
+}
+const KEPT_LATE = "ICM stale status kept: its figure was read after the application began"
 /** The next request after the executing response (its own preparation first promotes what waits). */
 async function next(h: Fixture, result: string, id = "msg_after") {
     await h.complete("msg_execute", 40500, [tool("call_execute", result, "execute-management", {})])
@@ -133,7 +171,7 @@ describe("CP-ctx-094 C-2 — the bare status an applying execute made stale is w
         const seam = await applyScene()
         const none = await applyScene({ withdraw: false })
         try {
-            assert.equal(none.h.toolContext.withdrawStaleStatus, undefined, "no seam, no withdrawal path")
+            assert.equal(none.h.toolContext.bindStaleStatus, undefined, "no seam, no withdrawal path")
             assert.equal(none.calls.length, 0)
             assert.equal(none.result, seam.result, "the agent's execute result is the same text with or without the seam")
             assert.deepEqual(none.h.writes.map((write) => [write.key, write.text]), seam.h.writes.map((write) => [write.key, write.text]),
@@ -353,11 +391,163 @@ describe("CP-ctx-094 C-2 — the bare status an applying execute made stale is w
             assert.ok(after && isBareContextStatus(after.text), `the deferred capture's own figure: ${after?.text}`)
             const [before] = written(control.h, "prep:msg_execute")
             assert.ok(figure(after.text) < figure(before.text), `post-application ${after.text} below the pre-application ${before.text}`)
-            assert.deepEqual(stale(h).map((log) => log.message), [], "not withheld")
+            assert.deepEqual(stale(h).map((log) => [log.level, log.message]),
+                [["debug", "ICM stale status kept: its figure was read after the application began"]], "not withheld, and kept")
             assert.ok(waiting(h).some((item) => item.key === "prep:msg_execute" && item.text === after.text), "stored, waiting")
             await next(h, result)
             assert.ok(rowFor(h, "prep:msg_execute"), "shown")
         } finally { await h.close(); await control.h.close() }
+    })
+
+    it("OVERLAP: a deferred capture that began before the application but read its figure after it is stored, never withheld", async () => {
+        // Review r14 B1. A sibling management tool's beforeTool takes the row's deferred capture; its render is held before
+        // it reads the figure while the execute (already past its own beforeTool) applies its queue. The capture began
+        // before the application, but its figure is read after it: it is the current figure and must reach the next request.
+        const control = await applyScene()
+        const gate = latch()
+        let holding = false
+        const { h, calls, result } = await applyScene({ captureWaitMs: 2,
+            reconcileGate: () => holding ? (gate.reached = true, gate.promise) : undefined,
+            execute: async (h) => {
+                h.window(48_000)
+                await deferCapture(h)
+                holding = true
+                const sibling = h.runtime.driver.beforeTool(h.sid)
+                await until(() => gate.reached, "the capture's held render")
+                const applied = String(await createExecuteTool(h.toolContext).execute({} as any, h.invocation("msg_execute", "call_execute")))
+                assert.deepEqual(written(h, "prep:msg_execute"), [], "the capture is still held when the execute returns")
+                consumeAppliedTrigger(h)
+                holding = false
+                gate.open()
+                await sibling
+                return applied
+            } })
+        try {
+            assert.match(result, /^Executed: 1 op, /)
+            const [after] = written(h, "prep:msg_execute")
+            assert.ok(after && isBareContextStatus(after.text), `the capture's own figure: ${after?.text}`)
+            const [before] = written(control.h, "prep:msg_execute")
+            assert.ok(figure(after.text) < figure(before.text), `post-application ${after.text} below the pre-application ${before.text}`)
+            assert.equal(calls.length, 0, "never withdrawn")
+            assert.deepEqual(stale(h).map((log) => [log.level, log.message]), [["debug", KEPT_LATE]], "not withheld; kept when acknowledged")
+            assert.ok(waiting(h).some((item) => item.key === "prep:msg_execute" && item.text === after.text), "stored, waiting")
+            await next(h, result)
+            assert.ok(rowFor(h, "prep:msg_execute"), "shown")
+        } finally { await h.close(); await control.h.close() }
+    })
+
+    it("IN MAP: a figure read after the application and stored before the pass is kept by the pass", async () => {
+        // Review r14 B1 (the pass's own check). The same held capture, released after the install and before the execute's
+        // withdrawal pass: it reads and stores the current figure, so the pass meets its receipt already recorded.
+        const control = await applyScene()
+        const gate = latch()
+        let holding = false
+        const { h, calls, result } = await applyScene({ captureWaitMs: 2,
+            reconcileGate: () => holding ? (gate.reached = true, gate.promise) : undefined,
+            execute: async (h) => {
+                h.window(48_000)
+                await deferCapture(h)
+                holding = true
+                const sibling = h.runtime.driver.beforeTool(h.sid)
+                await until(() => gate.reached, "the capture's held render")
+                const bind = h.toolContext.bindStaleStatus!
+                const tool = createExecuteTool({ ...h.toolContext, bindStaleStatus: (sessionID, policy) => {
+                    const pass = bind(sessionID, policy)
+                    return pass && (async (row) => {
+                        consumeAppliedTrigger(h)
+                        holding = false
+                        gate.open()
+                        await sibling
+                        assert.equal(written(h, "prep:msg_execute").length, 1, "the capture stored its figure before the pass")
+                        return pass(row)
+                    })
+                } })
+                return String(await tool.execute({} as any, h.invocation("msg_execute", "call_execute")))
+            } })
+        try {
+            assert.match(result, /^Executed: 1 op, /)
+            const [after] = written(h, "prep:msg_execute")
+            assert.ok(after && isBareContextStatus(after.text), `the capture's own figure: ${after?.text}`)
+            const [before] = written(control.h, "prep:msg_execute")
+            assert.ok(figure(after.text) < figure(before.text), `post-application ${after.text} below the pre-application ${before.text}`)
+            assert.equal(calls.length, 0, "the pass makes no call")
+            assert.deepEqual(stale(h).map((log) => [log.level, log.message]), [["debug", KEPT_LATE]])
+            await next(h, result)
+            assert.ok(rowFor(h, "prep:msg_execute"), "shown")
+        } finally { await h.close(); await control.h.close() }
+    })
+
+    it("LATE ACKNOWLEDGEMENT: a pre-application write Core admitted before the pass but acknowledged after it is withdrawn when acknowledged", async () => {
+        // Review r14 S1. The row's deferred capture reads its figure before the application and writes it; Core admits it,
+        // but ICM's receipt arrives only after the execute's pass, which therefore found nothing to decide. Control: the
+        // identical write acknowledged before the execute.
+        const scene = (hold: boolean) => {
+            const ack = latch()
+            return applyScene({ captureWaitMs: 2,
+                acknowledge: (key) => hold && key === "prep:msg_execute" ? (ack.reached = true, ack.promise) : undefined,
+                execute: async (h) => {
+                    await deferCapture(h)
+                    const sibling = h.runtime.driver.beforeTool(h.sid)
+                    if (hold) await until(() => ack.reached, "the held acknowledgement")
+                    else await sibling
+                    assert.ok(waiting(h).some((item) => item.key === "prep:msg_execute"), "Core admitted the write")
+                    const applied = String(await createExecuteTool(h.toolContext).execute({} as any, h.invocation("msg_execute", "call_execute")))
+                    ack.open()
+                    await sibling
+                    return applied
+                } })
+        }
+        const late = await scene(true), control = await scene(false)
+        try {
+            for (const [name, { h, calls, result }] of Object.entries({ late, control })) {
+                assert.match(result, /^Executed: 1 op, /, name)
+                const [draft] = written(h, "prep:msg_execute")
+                assert.ok(draft && isBareContextStatus(draft.text), `${name}: the deferred capture's pre-application figure`)
+                assert.deepEqual(calls.map((call) => call.input.key), ["prep:msg_execute"], `${name}: withdrawn once`)
+                assert.deepEqual(stale(h).map((log) => [log.message, log.data.outcome]), [["ICM stale status withdrawn", "withdrawn"]], name)
+                const k1 = await next(h, result)
+                assert.equal(rowFor(h, "prep:msg_execute"), undefined, `${name}: never stored`)
+                assert.equal(JSON.stringify(k1.request.messages).includes(JSON.stringify(draft.text).slice(1, -1)), false,
+                    `${name}: k+1 carries no pre-application figure`)
+            }
+        } finally { await late.h.close(); await control.h.close() }
+    })
+
+    it("BOUND: the policy is bound before the application; replaced while it installs, the pass withdraws nothing", async () => {
+        // Review r14 S2. The entry's policy is replaced in a microtask queued by the real install's completion callback, so
+        // between the application and the pass. Control: the identical microtask without the replacement.
+        for (const replace of [false, true]) {
+            const { h, calls, result } = await applyScene({ execute: async (h) => {
+                await h.prepare("msg_execute")
+                executeRow(h)
+                const commit = h.toolContext.commitPolicyGraph
+                const tool = createExecuteTool({ ...h.toolContext, commitPolicyGraph: async (input: any) => {
+                    const committed: any = await commit(input)
+                    const installed = committed?.installed
+                    if (committed) committed.installed = (applied: any) => {
+                        installed?.call(committed, applied)
+                        queueMicrotask(() => { if (replace) { const entry = h.entry(); entry.policy = { ...entry.policy! } } })
+                    }
+                    return committed
+                } })
+                return String(await tool.execute({} as any, h.invocation("msg_execute", "call_execute")))
+            } })
+            try {
+                assert.match(result, /^Executed: 1 op, /)
+                assert.equal(calls.length, replace ? 0 : 1, replace ? "no withdrawal under a replaced policy" : "control: withdrawn")
+                assert.equal(waiting(h).some((item) => item.key === "prep:msg_execute"), replace, "the notice is left as it was")
+                assert.equal(stale(h).some((log) => log.message === "ICM stale status withdrawal stopped: the session's entry changed"), replace)
+            } finally { await h.close() }
+        }
+    })
+
+    it("BIND: only the entry's own policy binds; another policy object, or no entry, binds nothing", async () => {
+        const { h } = await applyScene({ execute: async (h) => { await h.prepare("msg_execute"); return "" } })
+        try {
+            assert.equal(typeof h.toolContext.bindStaleStatus!(h.sid, h.state()), "function", "the entry's own policy binds")
+            assert.equal(h.toolContext.bindStaleStatus!(h.sid, { ...h.state() } as any), undefined, "another policy object binds nothing")
+            assert.equal(h.toolContext.bindStaleStatus!("ses_absent" as any, h.state()), undefined, "no entry binds nothing")
+        } finally { await h.close() }
     })
 
     it("ENTRY: each dispatch rechecks the session's entry; a set-aside, a replaced entry or a replaced policy between two stops the loop", async () => {
@@ -377,7 +567,7 @@ describe("CP-ctx-094 C-2 — the bare status an applying execute made stale is w
                     const [draft] = written(h, "prep:msg_execute")
                     assert.ok(draft && isBareContextStatus(draft.text))
                     assert.equal(await h.state().requestContext.store!({ producer: "icm", key: "prep:msg_execute:floor", text: draft.text, kind: "event" }), "stored")
-                    await h.toolContext.withdrawStaleStatus!(h.sid, "msg_execute")
+                    await withdrawNow(h, "msg_execute")
                     return ""
                 } })
             try {
@@ -450,7 +640,7 @@ describe("CP-ctx-094 C-2 — the bare status an applying execute made stale is w
     it("ONCE: each notice is decided once; a second call for the row makes no second withdrawal", async () => {
         const { h, calls } = await applyScene()
         try {
-            await h.toolContext.withdrawStaleStatus!(h.sid, "msg_execute")
+            await withdrawNow(h, "msg_execute")
             assert.equal(calls.length, 1)
         } finally { await h.close() }
     })
@@ -460,9 +650,12 @@ describe("CP-ctx-094 C-2 — the bare status an applying execute made stale is w
             const { h, calls } = await applyScene({ execute: async (h) => {
                 await h.prepare("msg_execute")
                 assert.ok(written(h, "prep:msg_execute").some((write) => isBareContextStatus(write.text)), "the row's bare status is stored")
+                // Bound as execute-management binds it, before its application; then parked during it.
+                const withdraw = h.toolContext.bindStaleStatus!(h.sid, h.state())
+                assert.ok(withdraw, "bound while the entry is owned")
                 // CP-ctx-103 M5: the same park a refused read, write or context hook performs.
                 if (parked) h.runtime.owner.setAside(h.sid, ICM_NOT_MANAGING)
-                await h.toolContext.withdrawStaleStatus!(h.sid, "msg_execute")
+                await withdraw("msg_execute")
                 return ""
             } })
             try {
@@ -499,7 +692,7 @@ describe("CP-ctx-094 C-2 — the bare status an applying execute made stale is w
             noticeInbox: { withdraw: async (input, real) => { calls.push(input); return real(input) } } })
         try {
             assert.ok(waiting(fresh).some((item) => item.key === "prep:msg_execute"))
-            await fresh.toolContext.withdrawStaleStatus!(fresh.sid, "msg_execute")
+            assert.equal(fresh.toolContext.bindStaleStatus!(fresh.sid, {} as any), undefined, "no entry here: nothing to bind")
             assert.equal(calls.length, 0)
             fresh.core.drive.deliverStepBoundary()
             assert.ok(rowFor(fresh, "prep:msg_execute"))
@@ -535,7 +728,7 @@ describe("CP-ctx-094 C-2 — the bare status an applying execute made stale is w
             h.append({ id: "msg_execute", type: "assistant", agent: "build", model: CLAUDE,
                 content: [{ type: "tool", id: "call_execute", name: "execute-management", state: { status: "running", input: {}, metadata: {} },
                     time: { created: (h.core.drive.snapshot().clock + 1) * 100 } }] })
-            return createExecuteTool({ ...h.toolContext, withdrawStaleStatus: async () => { throw new Error("rejected") } })
+            return createExecuteTool({ ...h.toolContext, bindStaleStatus: () => async () => { throw new Error("rejected") } })
                 .execute({} as any, h.invocation("msg_execute", "call_execute"))
                 .then(String, (error) => assert.fail(`execute-management threw: ${error}`))
         } })
@@ -578,7 +771,8 @@ describe("CP-ctx-094 C-2 — an application whose every operation was dropped ma
             const f = await region()
             const calls: Array<[string, string]> = []
             await f.own("execute-author")
-            const result = String(await kernelExecuteTool({ ...f.context, withdrawStaleStatus: async (sessionID: string, row: string) => { calls.push([sessionID, row]) } })
+            const result = String(await kernelExecuteTool({ ...f.context,
+                bindStaleStatus: (sessionID: string) => async (row: string) => { calls.push([sessionID, row]) } })
                 .execute({} as any, f.callContext("execute-author", route === "exact" ? "execute-call" : "absent-execute-call")))
             assert.match(result, route === "exact" ? /^Executed: 1 op,/ : /^Executed: 0 ops,/)
             assert.deepEqual(calls, route === "exact" ? [[f.state.sessionId, "execute-author"]] : [])

@@ -25,11 +25,14 @@ text of its notices and the configuration schema are unchanged from trial.2.
   and the withdrawn line is never shown; ICM's next status, composed after the application, follows one request
   later as before. Only a stored line holding the bare figure is withdrawn: a notice with anything else in it,
   such as a threshold sentence or the phase indicator, is kept whole, as is a line ICM still holds as evidence
-  for a notice's first sight. A status composed after the application is stored as usual. A staging step's
-  figure, a notice sent with the request rather than stored, and the overflow floor's notices are unchanged. On
-  a build without the call, nothing changes. If OpenCode stops after the application and before the withdrawal
-  is acknowledged, or the session is handed over or re-enrolled while ICM withdraws, the old line can still show
-  once.
+  for a notice's first sight. Only a figure read before the application began is withdrawn: one read once it had
+  begun may already describe it, so it is stored and shown as usual. A line OpenCode admitted before the
+  application but acknowledged to ICM only after the withdrawal is withdrawn when the acknowledgement arrives. A
+  staging step's figure, a notice sent with the request rather than stored, and the overflow floor's notices are
+  unchanged. On a build without the call, nothing changes. If OpenCode stops after the application and before
+  the withdrawal is acknowledged, if the session's ICM state is replaced between the application and the
+  withdrawal (a hand-over or re-enrollment), or if the old figure was read while the application was already
+  under way, the old line can still show once.
 
 ## [3.3.0-trial.2] - trial build, not released
 
