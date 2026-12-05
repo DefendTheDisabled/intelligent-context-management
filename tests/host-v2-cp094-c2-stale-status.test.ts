@@ -22,6 +22,8 @@ import { injectedModernRegistry } from "./cp058-injected-modern-registry.js"
 import { setContextCount } from "../lib/state/context-count.js"
 import { createDistillTool, createExecuteTool as kernelExecuteTool } from "./kernel-tool-context.js"
 import { callbackEnvelopePrefix, callbackEnvelopeSuffix } from "../lib/messages/async-task-return.js"
+import { rearmStoredNoticeKeys } from "../lib/state/notice-delivery.js"
+import { beginIcmApplication } from "../lib/host/v2/state-commit.js"
 
 const SUMMARY = "The primary evidence establishes the needed facts, with their rationale. ".repeat(20)
 const PEER = { pluginID: "peer-plugin", source: "peer-install" }
@@ -41,16 +43,38 @@ const figure = (text: string) => {
     return Number(match[1]) * (match[2] ? 1000 : 1)
 }
 const stale = (h: Fixture) => h.logs.filter((log) => /stale status|notice withheld/i.test(log.message))
+const MIXED = "ICM · MANAGEMENT PHASE · cycle 1\nICM · [context: ~44.0K/958.0K tokens (~5%)]"
+const BARE = "ICM · [context: ~44.0K/958.0K tokens (~5%) | ~914.0K before model input limit, ICM-derived estimate]"
+/** A copy admitted under the executing row's key through ICM's own writer identity, as an earlier write of it would be. */
+const admit = (h: Fixture, text: string) => h.core.asPlugin(ICM_WRITER).synthetic({ sessionID: h.sid, text,
+    metadata: { stored_notice: { producer: "icm", key: "prep:msg_execute", kind: "event" } } } as any)
+/** The executing row's own step-boundary promotion first, then a same-key copy admitted, so it waits through ICM's write
+ * of its draft (Core's dedupe returns the copy) and through the execute. */
+const executeWithCopy = (text: string, ready?: (h: Fixture) => unknown) => async (h: Fixture) => {
+    h.promote()
+    await admit(h, text)
+    await ready?.(h)
+    await h.prepare("msg_execute", 0, { promote: false })
+    assert.ok(waiting(h).some((item) => item.key === "prep:msg_execute" && item.text === text), "the admitted copy waits")
+    h.append({ id: "msg_execute", type: "assistant", agent: "build", model: CLAUDE,
+        content: [{ type: "tool", id: "call_execute", name: "execute-management", state: { status: "running", input: {}, metadata: {} },
+            time: { created: (h.core.drive.snapshot().clock + 1) * 100 } }] })
+    return String(await createExecuteTool(h.toolContext).execute({} as any, h.invocation("msg_execute", "call_execute")))
+}
+/** A threshold sentence inside the figure's bracket: mixed text that binds no lifetime or cadence slot. */
+const advisoryConfig: Options["change"] = (config) => { config.contextAwareness.thresholds = { advisory: 2, managementPhase: 80, critical: 0 } }
+const advisoryDue = (h: Fixture) => { h.state().contextAwareness.advisoryShown = false }
 
 /**
  * warm → management → a staged compress → a user turn (so the executing response's preparation stores a status) →
  * execute-management in `msg_execute`. `withdraw`: false = no seam (C0 inbox only); a function wraps Core's real call.
  */
 async function applyScene(options: { withdraw?: Withdraw | false; carrier?: "refuse" | "allow"; turn?: boolean
-    change?: Options["change"]; receipt?: (receipt: any) => any
+    change?: Options["change"]; receipt?: (receipt: any) => any; captureWaitMs?: number
     before?: (h: Fixture) => unknown; execute?: (h: Fixture) => Promise<string> } = {}) {
     const calls: Array<{ input: any; waiting: ReturnType<typeof waiting> }> = []
     const h = await createA3Fixture({ carrier: options.carrier ?? "refuse", change: options.change,
+        ...(options.captureWaitMs === undefined ? {} : { captureWaitMs: options.captureWaitMs }),
         noticeInbox: { ...(options.receipt ? { receipt: options.receipt } : {}),
             ...(options.withdraw === false ? {} : { withdraw: async (input: any, real: (input: any) => Promise<any>) => {
                 calls.push({ input, waiting: waiting(h) })
@@ -199,24 +223,91 @@ describe("CP-ctx-094 C-2 — the bare status an applying execute made stale is w
     })
 
     it("RETURNED TEXT DECIDES: Core's admitted copy is judged, not ICM's draft; no returned text, no withdrawal", async () => {
-        const MIXED = "ICM · MANAGEMENT PHASE · cycle 1\nICM · [context: ~44.0K/958.0K tokens (~5%)]"
-        const BARE = "ICM · [context: ~44.0K/958.0K tokens (~5%) | ~914.0K before model input limit, ICM-derived estimate]"
-        const admit = (text: string) => (h: Fixture) => h.core.asPlugin(ICM_WRITER).synthetic({ sessionID: h.sid, text,
-            metadata: { stored_notice: { producer: "icm", key: "prep:msg_execute", kind: "event" } } } as any)
-        // A same-key write returns the copy already admitted (CP-ocp-124 dedupe): mixed copy, bare draft.
-        const mixedCopy = await applyScene({ before: admit(MIXED) })
-        // The reverse: a bare copy waiting while ICM's own draft would have been mixed.
-        const bareCopy = await applyScene({ before: async (h) => { await admit(BARE)(h); h.state().noticeDelivery.phaseLine = null } })
+        // A same-key write returns the copy already admitted (CP-ocp-124 dedupe). Each copy is admitted after the new row's
+        // step-boundary promotion, so it is still waiting when ICM's draft is written and when the execute withdraws.
+        const mixedCopy = await applyScene({ execute: executeWithCopy(MIXED) })
+        // The reverse: a bare copy waiting while ICM's own draft is mixed (a threshold sentence, which no lifetime binds).
+        const bareCopy = await applyScene({ change: advisoryConfig, execute: executeWithCopy(BARE, advisoryDue) })
         // An older host's receipt: no payload.
         const noText = await applyScene({ receipt: (receipt) => ({ id: receipt.id }) })
         try {
             assert.ok(isBareContextStatus(written(mixedCopy.h, "prep:msg_execute")[0].text), "ICM's own draft was bare")
             assert.equal(mixedCopy.calls.length, 0, "the admitted mixed copy is kept")
-            assert.ok(!isBareContextStatus(written(bareCopy.h, "prep:msg_execute")[0].text), "ICM's own draft was mixed")
+            assert.deepEqual(waiting(mixedCopy.h).filter((item) => item.key === "prep:msg_execute").map((item) => item.text), [MIXED],
+                "still waiting, as admitted")
+            const [draft] = written(bareCopy.h, "prep:msg_execute")
+            assert.ok(!isBareContextStatus(draft.text) && draft.text.includes(" — "), `ICM's own draft was mixed: ${draft.text}`)
             assert.equal(bareCopy.calls.length, 1, "the admitted bare copy is withdrawn")
+            assert.deepEqual(bareCopy.calls[0].waiting.filter((item) => item.id === bareCopy.calls[0].input.noticeID).map((item) => item.text),
+                [BARE], "the call names the waiting bare copy")
+            assert.deepEqual(stale(bareCopy.h).map((log) => [log.message, log.data.outcome]), [["ICM stale status withdrawn", "withdrawn"]])
+            await next(bareCopy.h, bareCopy.result)
+            assert.equal(rowFor(bareCopy.h, "prep:msg_execute"), undefined, "never stored")
             assert.equal(noText.calls.length, 0, "no returned text, no withdrawal")
             assert.deepEqual(stale(noText.h).map((log) => log.message), ["ICM stale status kept: Core returned no notice text"])
         } finally { for (const scene of [mixedCopy, bareCopy, noText]) await scene.h.close() }
+    })
+
+    it("LIFETIME: a bare copy a management lifetime still names is kept; the phase closes on its first sight, as without the seam", async () => {
+        // Review r12 B1. A bare copy waits under the row's key; ICM's draft is a management restatement, so its stored
+        // callback binds the management lifetime to that key, and the copy's receipt is the lifetime's first-sight evidence.
+        const restate = (h: Fixture) => {
+            h.state().noticeDelivery.phaseLine = null
+            h.window(48_000)
+            h.state().phaseReason = "capacity-threshold"
+            const key = h.state().noticeDelivery.successfulKeys.management?.key
+            assert.ok(key, "the entry notice's key is remembered")
+            rearmStoredNoticeKeys(h.state(), new Set([key]))
+            assert.equal(h.state().noticeDelivery.managementRestatement, true)
+        }
+        const arms = { seam: await applyScene({ execute: executeWithCopy(BARE, restate) }),
+            none: await applyScene({ withdraw: false, execute: executeWithCopy(BARE, restate) }) }
+        try {
+            for (const [name, arm] of Object.entries(arms)) {
+                const [draft] = written(arm.h, "prep:msg_execute")
+                assert.ok(/MANAGEMENT PHASE · cycle/.test(draft.text) && !isBareContextStatus(draft.text), `${name}: a restatement draft`)
+                assert.match(arm.result, /^Executed: 1 op, /, name)
+                assert.equal(arm.h.state().noticeDelivery.management?.key, "prep:msg_execute", `${name}: the lifetime names the key`)
+                await next(arm.h, arm.result)
+                assert.ok(rowFor(arm.h, "prep:msg_execute"), `${name}: the copy is shown`)
+                assert.equal(arm.h.state().noticeDelivery.management?.firstResponseID, "msg_after", `${name}: first sight recorded`)
+                arm.h.window(1_000_000)
+                await arm.h.complete("msg_after", 40_600, [{ type: "text", text: "continuing" }], { finish: "stop" })
+                await arm.h.prepare("msg_after_sight")
+                assert.equal(arm.h.state().contextAwareness.managementPhaseActive, false, `${name}: the phase closes`)
+            }
+            assert.equal(arms.seam.calls.length, 0, "no withdrawal attempted")
+            assert.deepEqual(stale(arms.seam.h).map((log) => [log.level, log.message]),
+                [["debug", "ICM stale status kept: a notice lifetime depends on it"]])
+        } finally { await arms.seam.h.close(); await arms.none.h.close() }
+    })
+
+    it("CARRIER: the notice's actual carrier decides, not the route — a capture deferred on an allowing route is stored, then withdrawn", async () => {
+        // Review r12 S2. A capture deferred behind ICM's own running application is taken when the management tool starts
+        // (`beforeTool`), on the stored carrier, even though the request was prepared on an allowing (request-only) route.
+        let request: Awaited<ReturnType<Fixture["prepare"]>> | undefined
+        const { h, calls, result } = await applyScene({ captureWaitMs: 2, execute: async (h) => {
+            h.carrier("allow")
+            const active = beginIcmApplication(h.context, h.sid, h.entry())
+            try { request = await h.prepare("msg_execute") } finally { active.finish() }
+            assert.deepEqual(written(h, "prep:msg_execute"), [], "deferred: nothing captured while the application runs")
+            h.append({ id: "msg_execute", type: "assistant", agent: "build", model: CLAUDE,
+                content: [{ type: "tool", id: "call_execute", name: "execute-management", state: { status: "running", input: {}, metadata: {} },
+                    time: { created: (h.core.drive.snapshot().clock + 1) * 100 } }] })
+            await h.runtime.driver.beforeTool(h.sid)
+            return String(await createExecuteTool(h.toolContext).execute({} as any, h.invocation("msg_execute", "call_execute")))
+        } })
+        try {
+            assert.equal(request!.event.notices?.requestOnly, "allow", "the request's route allows request-only")
+            assert.deepEqual(request!.tail, [], "no request-only tail was added for the deferred capture")
+            const [draft] = written(h, "prep:msg_execute")
+            assert.ok(draft && isBareContextStatus(draft.text), `stored by the tool's deferred capture: ${draft?.text}`)
+            assert.match(result, /^Executed: 1 op, /)
+            assert.equal(calls.length, 1)
+            assert.deepEqual(stale(h).map((log) => [log.message, log.data.outcome]), [["ICM stale status withdrawn", "withdrawn"]])
+            await next(h, result)
+            assert.equal(rowFor(h, "prep:msg_execute"), undefined, "never stored")
+        } finally { await h.close() }
     })
 
     it("OUTCOMES: delivered, not-owner, failure and an unrecognized answer leave the notice as it was and never fail the execute", async () => {

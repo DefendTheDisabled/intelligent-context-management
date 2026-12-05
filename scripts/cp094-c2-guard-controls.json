@@ -160,5 +160,14 @@
     "tests": ["tests/host-v2-cp094-c2-stale-status.test.ts"],
     "pattern": "^KEY:",
     "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-driver-ignores-lifetime",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "if (entry.policy && noticeDependencyKeys(entry.policy.noticeDelivery).has(key)) {",
+    "to": "if (false) {",
+    "tests": ["tests/host-v2-cp094-c2-stale-status.test.ts"],
+    "pattern": "^LIFETIME:",
+    "expect": "killed"
   }
 ]

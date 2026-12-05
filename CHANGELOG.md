@@ -15,15 +15,16 @@ development session.
 - Under stored notice delivery (compact mode and every model whose route refuses request-only content) ICM writes
   its status line while preparing a request, and OpenCode first shows it after that request's response. When that
   response's own `execute-management` applied a queue, the line described the context before the application but
-  appeared after the execute result, where it read as what the application left: in the daily home 18 of 250
-  applications from December 3 to 4 showed such a figure, typically about 100K tokens too high. On an acf-opencode
-  build with `session.withdrawNotice` (CP-ocp-124), `execute-management` now withdraws that line, while it still
-  waits, before the tool returns. The next request carries no figure from before the application; ICM's next
-  status, composed after it, follows one request later as before. Only a line holding the bare figure is
-  withdrawn: a notice with anything else in it, such as a threshold sentence or the phase indicator, is kept
-  whole. A staging step's figure, request-only delivery and the overflow floor's own notice are unchanged. On a
-  build without the call, nothing changes. If OpenCode restarts after the application and before the withdrawal,
-  the old line can still show once.
+  appeared after the execute result, where it read as what the application left. In the daily home, 18 of 250
+  applications from December 3 to 4 were followed by such a figure; 14 of them were the bare figure alone, 12 of
+  those more than 5% too high (median about 74K tokens). On an acf-opencode build with `session.withdrawNotice`
+  (CP-ocp-124), `execute-management` now withdraws that bare line, while it still waits, before the tool returns,
+  and the withdrawn line is never shown; ICM's next status, composed after the application, follows one request
+  later as before. Only a stored line holding the bare figure is withdrawn: a notice with anything else in it,
+  such as a threshold sentence or the phase indicator, is kept whole, as is a line ICM still holds as evidence
+  for a notice's first sight. A staging step's figure, a notice sent with the request rather than stored, and the
+  overflow floor's notices are unchanged. On a build without the call, nothing changes. If OpenCode stops after
+  the application and before the withdrawal is acknowledged, the old line can still show once.
 
 ## [3.3.0-trial.2] - trial build, not released
 

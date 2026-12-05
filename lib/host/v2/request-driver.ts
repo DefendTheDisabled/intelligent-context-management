@@ -108,15 +108,20 @@ export interface NoticeReceipt {
      * so whether the row survives a revert IS whether `seq < boundary`: revert reads that presence. */
     rowSeen?: true
 }
-export function retainNoticeReceiptRows<T>(
-    rows: Map<string, T>,
-    notice: SessionState["noticeDelivery"],
-) {
-    const keep = new Set([
+/** The stored-notice keys a cadence slot or a checkpoint/management lifetime still names: their receipts are the evidence
+ * that slot's or lifetime's first sight and repair read. */
+export function noticeDependencyKeys(notice: SessionState["noticeDelivery"]): Set<string | null | undefined> {
+    return new Set([
         ...Object.values(notice.successfulKeys).map((item) => item.key),
         notice.checkpoint?.key,
         notice.management?.key,
     ])
+}
+export function retainNoticeReceiptRows<T>(
+    rows: Map<string, T>,
+    notice: SessionState["noticeDelivery"],
+) {
+    const keep = noticeDependencyKeys(notice)
     for (const key of rows.keys()) if (!keep.has(key)) rows.delete(key)
 }
 
@@ -1083,10 +1088,12 @@ export function createIcmV2RequestDriver(options: {
          * queue, before the tool returns, so before Core's next step boundary promotes what waits. Each notice ICM stored
          * while preparing `row` whose admitted text is the bare status figure describes the context before that
          * application: withdraw it by its exact receipt and key. A notice with anything else in it stays whole, as does
-         * one whose text Core did not return. Each notice is decided once; the row is remembered so a later write of its
-         * bare status is withheld (the store above). Never throws, retries or touches the applied queue: an outcome other
-         * than `withdrawn` leaves the notice as it was. Only a status-only notice is withdrawn, so no phase, lifetime or
-         * reset cadence depends on it; its receipt leaves pending tracking (CP-ocp-124 consumer note 2).
+         * one whose text Core did not return. So is a bare copy whose key a cadence slot or a checkpoint/management lifetime
+         * still names: Core's same-key dedupe can admit an earlier bare copy while ICM's draft (a phase restatement, say)
+         * bound that lifetime to the key, and the receipt is then its first-sight evidence, which gates the phase's exit
+         * (review r12 B1). Each notice is decided once; the row is remembered so a later write of its bare status is
+         * withheld (the store above). Never throws, retries or touches the applied queue: an outcome other than
+         * `withdrawn` leaves the notice as it was. A withdrawn receipt leaves pending tracking (CP-ocp-124 consumer note 2).
          */
         async withdrawStaleStatus(sessionID: Session.ID, row: string, withdraw: NoticeWithdraw): Promise<void> {
             const entry = entryFor(sessionID)
@@ -1101,6 +1108,10 @@ export function createIcmV2RequestDriver(options: {
                 }
                 if (!isBareContextStatus(notice.text)) continue
                 held.notices.delete(key)
+                if (entry.policy && noticeDependencyKeys(entry.policy.noticeDelivery).has(key)) {
+                    logger(sessionID).debug("ICM stale status kept: a notice lifetime depends on it", { key })
+                    continue
+                }
                 const started = Date.now()
                 const outcome = await withdraw({ sessionID, noticeID: notice.id, key })
                 const detail = { key, outcome, ms: Date.now() - started }
