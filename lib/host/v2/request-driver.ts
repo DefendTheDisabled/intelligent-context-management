@@ -120,9 +120,12 @@ export function noticeDependencyKeys(notice: SessionState["noticeDelivery"]): Se
 export function retainNoticeReceiptRows<T>(
     rows: Map<string, T>,
     notice: SessionState["noticeDelivery"],
+    storing?: { has(key: string): boolean },
 ) {
     const keep = noticeDependencyKeys(notice)
-    for (const key of rows.keys()) if (!keep.has(key)) rows.delete(key)
+    // A key another store is still writing keeps its receipt: that store's shown callbacks may yet bind a slot or
+    // lifetime to it (CP-ctx-094 review r16 S1).
+    for (const key of rows.keys()) if (!keep.has(key) && !storing?.has(key)) rows.delete(key)
 }
 
 /** Per-row policy and notice capture, not a second loader or presentation layer.
@@ -381,8 +384,14 @@ export function createIcmV2RequestDriver(options: {
             if (row !== undefined) {
                 let held = rowNotices.get(entry)
                 if (held?.row !== row) rowNotices.set(entry, held = { row, notices: new Map() })
+                // Two writes of one key share Core's one copy (its dedupe returns the copy admitted first), so the copy is
+                // dated by the later of their reads, and by none if either was not recorded: a copy any of them read after
+                // the application began is kept (review r16 B1).
+                const prior = held.notices.get(input.key)
+                const dated = prior?.id !== receipt.id ? read
+                    : prior.read === undefined || read === undefined ? undefined : Math.max(prior.read, read)
                 held.notices.set(input.key, { id: receipt.id,
-                    text: typeof receipt.payload?.text === "string" ? receipt.payload.text : undefined, read })
+                    text: typeof receipt.payload?.text === "string" ? receipt.payload.text : undefined, read: dated })
             }
             return existing ? "existing" : "stored"
         }
@@ -404,7 +413,7 @@ export function createIcmV2RequestDriver(options: {
         // At most five cadence dependencies, including the two open lifetimes.
         // Lifecycle's targeted deletion/re-arm wiring remains an assembly gate.
         const rows = noticeRows.get(entry)
-        if (rows) retainNoticeReceiptRows(rows, policy.noticeDelivery)
+        if (rows) retainNoticeReceiptRows(rows, policy.noticeDelivery, storing.get(entry))
     }
     const capture = async (
         event: IcmV2ContextEvent,

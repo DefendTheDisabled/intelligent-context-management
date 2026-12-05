@@ -112,8 +112,8 @@
   {
     "id": "CP094-C2-driver-judges-draft",
     "file": "lib/host/v2/request-driver.ts",
-    "from": "text: typeof receipt.payload?.text === \"string\" ? receipt.payload.text : undefined, read })",
-    "to": "text: input.text, read })",
+    "from": "text: typeof receipt.payload?.text === \"string\" ? receipt.payload.text : undefined, read: dated })",
+    "to": "text: input.text, read: dated })",
     "tests": [
       "tests/host-v2-cp094-c2-stale-status.test.ts"
     ],
@@ -349,6 +349,28 @@
       "tests/host-v2-cp094-c2-stale-status.test.ts"
     ],
     "pattern": "^MARK:",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-copy-dated-by-last-write",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "const dated = prior?.id !== receipt.id ? read",
+    "to": "const dated = true ? read",
+    "tests": [
+      "tests/host-v2-cp094-c2-stale-status.test.ts"
+    ],
+    "pattern": "^TWO STORES:",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-trim-drops-storing",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "if (!keep.has(key) && !storing?.has(key)) rows.delete(key)",
+    "to": "if (!keep.has(key)) rows.delete(key)",
+    "tests": [
+      "tests/host-v2-cp094-c2-stale-status.test.ts"
+    ],
+    "pattern": "^TRIM:",
     "expect": "killed"
   }
 ]

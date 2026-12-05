@@ -73,6 +73,7 @@ const advisoryDue = (h: Fixture) => { h.state().contextAwareness.advisoryShown =
 async function applyScene(options: { withdraw?: Withdraw | false; carrier?: "refuse" | "allow"; turn?: boolean
     change?: Options["change"]; receipt?: (receipt: any) => any; captureWaitMs?: number
     reconcileGate?: Options["reconcileGate"]; acknowledge?: NonNullable<Options["noticeInbox"]>["acknowledge"]
+    admit?: NonNullable<Options["noticeInbox"]>["admit"]
     before?: (h: Fixture) => unknown; execute?: (h: Fixture) => Promise<string> } = {}) {
     const calls: Array<{ input: any; waiting: ReturnType<typeof waiting> }> = []
     const h = await createA3Fixture({ carrier: options.carrier ?? "refuse", change: options.change,
@@ -80,6 +81,7 @@ async function applyScene(options: { withdraw?: Withdraw | false; carrier?: "ref
         ...(options.reconcileGate ? { reconcileGate: options.reconcileGate } : {}),
         noticeInbox: { ...(options.receipt ? { receipt: options.receipt } : {}),
             ...(options.acknowledge ? { acknowledge: options.acknowledge } : {}),
+            ...(options.admit ? { admit: options.admit } : {}),
             ...(options.withdraw === false ? {} : { withdraw: async (input: any, real: (input: any) => Promise<any>) => {
                 calls.push({ input, waiting: waiting(h) })
                 return options.withdraw ? options.withdraw(input, real, h) : real(input)
@@ -577,6 +579,117 @@ describe("CP-ctx-094 C-2 — the bare status an applying execute made stale is w
                 await next(plain.h, plain.result)
                 assert.equal(rowFor(plain.h, "prep:msg_execute"), undefined, `${at} (control): never stored`)
             } finally { await kept.h.close(); await plain.h.close() }
+        }
+    })
+
+    it("TWO STORES: two writes of one key whose figures straddle the application share Core's copy, which is kept whichever acknowledgement comes last", async () => {
+        // Review r16 B1. The row's deferred capture, taken by a sibling tool, reads its figure before the application; its
+        // write is held before Core admits it. After the application a second capture of the same row (prepared again
+        // after another row) reads the current figure; Core admits it first, then returns that copy to the held write too.
+        // Both receipts name one copy. Only the acknowledgement order differs between the arms. Before Revision 17 the last
+        // acknowledgement dated the copy, so the pre-application write acknowledged last withdrew the current figure.
+        for (const last of ["old", "new"] as const) {
+            const admitOld = latch(), ackNew = latch(), ackOld = latch()
+            let admissions = 0, acknowledgements = 0
+            let k1: Awaited<ReturnType<typeof next>> | undefined
+            const { h, calls, result } = await applyScene({ captureWaitMs: 2,
+                admit: (key) => key === "prep:msg_execute" && ++admissions === 1 ? (admitOld.reached = true, admitOld.promise) : undefined,
+                acknowledge: (key) => {
+                    if (key !== "prep:msg_execute") return undefined
+                    const held = ++acknowledgements === 1 ? ackNew : ackOld
+                    held.reached = true
+                    return held.promise
+                },
+                execute: async (h) => {
+                    h.window(48_000)
+                    await deferCapture(h)
+                    const old = h.runtime.driver.beforeTool(h.sid)
+                    await until(() => admitOld.reached, "the held pre-application write")
+                    const applied = String(await createExecuteTool(h.toolContext).execute({} as any, h.invocation("msg_execute", "call_execute")))
+                    consumeAppliedTrigger(h)
+                    await h.prepare("msg_between", 0, { promote: false })
+                    consumeAppliedTrigger(h)
+                    const fresh = h.prepare("msg_execute", 0, { promote: false })
+                    await until(() => ackNew.reached, "the current figure's write, admitted first")
+                    admitOld.open()
+                    await until(() => ackOld.reached, "the pre-application write, given the same copy")
+                    const [first, second] = last === "old" ? [ackNew, ackOld] : [ackOld, ackNew]
+                    first.open()
+                    await new Promise((done) => setImmediate(done))
+                    second.open()
+                    await old; await fresh
+                    return applied
+                } })
+            try {
+                const at = `${last} acknowledged last`
+                assert.match(result, /^Executed: 1 op, /, at)
+                const drafts = written(h, "prep:msg_execute")
+                assert.equal(drafts.length, 2, `${at}: two writes of the key`)
+                const [pre, post] = drafts
+                assert.ok(isBareContextStatus(pre.text) && isBareContextStatus(post.text), `${at}: both bare`)
+                assert.ok(figure(post.text) < figure(pre.text), `${at}: ${post.text} after the application, ${pre.text} before it`)
+                const copies = waiting(h).filter((item) => item.key === "prep:msg_execute")
+                assert.deepEqual(copies.map((item) => item.text), [post.text], `${at}: Core holds one copy, the current figure`)
+                assert.equal(calls.length, 0, `${at}: the current figure is never withdrawn`)
+                assert.deepEqual(stale(h).map((log) => [log.level, log.message]), [["debug", KEPT_LATE]], `${at}: decided once, kept`)
+                k1 = await next(h, result)
+                assert.ok(rowFor(h, "prep:msg_execute"), `${at}: the current figure is shown`)
+                assert.ok(JSON.stringify(k1.request.messages).includes(JSON.stringify(post.text).slice(1, -1)), `${at}: k+1 carries it`)
+            } finally { await h.close() }
+        }
+    })
+
+    it("TRIM: one store's receipt trim keeps a key another store is still writing; first sight is recorded and the phase closes", async () => {
+        // Review r16 S1 (present without the seam too). Two overlapping writes of the row's key: the row's own bare status,
+        // taken by a sibling tool's deferred capture, then a management restatement of the same row (prepared again after
+        // another row), whose shown callback binds the
+        // management lifetime to the key. Core returns the first copy to both. The restatement's acknowledgement is
+        // released 0 to 3 microtask hops after the bare one, so the bare store's trim of the receipt map can run between
+        // the restatement's recording and its callback. Before Revision 17 that trim dropped the receipt the lifetime then
+        // named, and first sight was never recorded.
+        for (const seam of [true, false]) for (let hops = 0; hops <= 3; hops++) {
+            const ackBare = latch(), ackRestated = latch()
+            let acknowledgements = 0
+            const { h, calls } = await applyScene({ captureWaitMs: 2, ...(seam ? {} : { withdraw: false as const }),
+                acknowledge: (key) => {
+                    if (key !== "prep:msg_execute") return undefined
+                    const held = ++acknowledgements === 1 ? ackBare : ackRestated
+                    held.reached = true
+                    return held.promise
+                },
+                execute: async (h) => {
+                    await deferCapture(h)
+                    const bare = h.runtime.driver.beforeTool(h.sid)
+                    await until(() => ackBare.reached, "the bare write's acknowledgement")
+                    await h.prepare("msg_between", 0, { promote: false })
+                    restateManagement(h)
+                    const restated = h.prepare("msg_execute", 0, { promote: false })
+                    await until(() => ackRestated.reached, "the restatement's acknowledgement")
+                    ackBare.open()
+                    let hop = 0
+                    await new Promise<void>((done) => {
+                        const release = () => { if (hop++ < hops) queueMicrotask(release); else { ackRestated.open(); done() } }
+                        release()
+                    })
+                    await bare; await restated
+                    return ""
+                } })
+            try {
+                const at = `${seam ? "seam" : "no seam"}, ${hops} hop(s)`
+                const [first, second] = written(h, "prep:msg_execute")
+                assert.ok(first && isBareContextStatus(first.text), `${at}: the bare status first`)
+                assert.ok(second && /MANAGEMENT PHASE · cycle/.test(second.text), `${at}: then a restatement`)
+                assert.equal(calls.length, 0, `${at}: nothing withdrawn`)
+                assert.equal(h.state().noticeDelivery.management?.key, "prep:msg_execute", `${at}: the lifetime names the key`)
+                const receipt = h.runtime.driver.receipts(h.sid)
+                assert.ok(receipt.length > 0 && waiting(h).some((item) => item.key === "prep:msg_execute" && receipt.some((r) => r.id === item.id)),
+                    `${at}: the receipt is kept`)
+                await h.complete("msg_execute", 40_500, [{ type: "text", text: "continuing" }], { finish: "stop" })
+                await h.prepare("msg_after")
+                assert.ok(rowFor(h, "prep:msg_execute"), `${at}: the copy is shown`)
+                assert.equal(h.state().noticeDelivery.management?.firstResponseID, "msg_after", `${at}: first sight recorded`)
+                assert.equal(await closesAfterSight(h), true, `${at}: the phase closes`)
+            } finally { await h.close() }
         }
     })
 

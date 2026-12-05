@@ -128,7 +128,9 @@ export async function createA3Fixture(options: {
         /** Reshape the receipt Core returns (an older host's `{ id }` alone, say). */
         receipt?: (receipt: any) => any
         /** Hold a write's acknowledgement: Core has admitted it, ICM awaits its receipt until the promise settles. */
-        acknowledge?: (key: string) => Promise<void> | undefined }
+        acknowledge?: (key: string) => Promise<void> | undefined
+        /** Hold a write before Core admits it, until the promise settles. */
+        admit?: (key: string) => Promise<void> | undefined }
     /** Hold a row capture's render before it starts (and so before its figure is read) until the promise settles. */
     reconcileGate?: () => Promise<void> | undefined
 } = {}) {
@@ -217,6 +219,8 @@ export async function createA3Fixture(options: {
             if (options.writeFault === "throw") throw new Error("injected synthetic writer failure")
             if (options.writeFault === "refuse") return { id: "" }
             if (c0Inbox) {
+                const admitting = options.noticeInbox!.admit?.(key)
+                if (admitting) await admitting
                 const receipt = await c0Inbox.synthetic({ sessionID: input.sessionID, text: input.text, metadata: input.metadata })
                 const held = options.noticeInbox!.acknowledge?.(key)
                 if (held) await held
