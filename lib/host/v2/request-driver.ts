@@ -226,6 +226,17 @@ export function createIcmV2RequestDriver(options: {
      * that execute's application began: it describes the context before it. Anything else is uncertain and kept: a
      * missed withdrawal shows the old figure once (R-1, R-6), a wrong one would lose the current figure. */
     const predates = (read: number | undefined, applied: AppliedRow) => read !== undefined && read <= applied.before
+    /** Keys whose store is still running, per entry (review r15 blocking): Core's receipt is recorded before the draft's
+     * shown callbacks run, and a callback can bind a cadence slot or lifetime to that key. Until those callbacks have run
+     * the receipt is the store's to decide, never the execute pass's. A count, since two stores can share a key. */
+    const storing = new WeakMap<IcmV2OwnerSession, Map<string, number>>()
+    const storingCount = (entry: IcmV2OwnerSession, key: string, delta: number) => {
+        const keys = storing.get(entry) ?? new Map<string, number>()
+        const count = (keys.get(key) ?? 0) + delta
+        if (count > 0) keys.set(key, count)
+        else keys.delete(key)
+        storing.set(entry, keys)
+    }
     /** A request's notice first-sight probe and (CP-ctx-081 C-2) Core's source map and `project` facts, kept from
      * `project` to the same preparation's `prepared`. Keyed by the request's MESSAGE LIST, not the request object:
      * when Core's max-tokens refit changes the output limit it hands `prepared` a new request object over the same
@@ -309,6 +320,8 @@ export function createIcmV2RequestDriver(options: {
         const held = rowNotices.get(entry)
         const notice = held?.row === applied.row ? held.notices.get(key) : undefined
         if (!notice) return true
+        // Its store is still running: the store decides it once its shown callbacks have run (review r15 blocking).
+        if (storing.get(entry)?.has(key)) return true
         held!.notices.delete(key)
         if (notice.text === undefined) {
             logger(sessionID).debug("ICM stale status kept: Core returned no notice text", { key })
@@ -347,7 +360,8 @@ export function createIcmV2RequestDriver(options: {
             const row = preparationNoticeRow(input.key)
             const applied = row === undefined ? undefined : appliedRow.get(entry)
             const read = notice === undefined ? undefined : readAt.get(notice)
-            if (applied !== undefined && applied.row === row && isBareContextStatus(input.text) &&
+            // Only a mark made under this same policy governs this store (review r15 should-fix).
+            if (applied !== undefined && applied.row === row && applied.policy === policy && isBareContextStatus(input.text) &&
                 predates(read, applied))
                 return "withheld"
             const receipt = await options.synthetic({
@@ -372,13 +386,21 @@ export function createIcmV2RequestDriver(options: {
             }
             return existing ? "existing" : "stored"
         }
-        await storePreparedNotice(policy, notice, logger(id))
+        // C-2 (review r15 blocking): the receipt this store records is not the execute pass's to decide until the draft's
+        // shown callbacks have run; until then a lifetime they bind to its key is not yet visible.
+        const key = notice?.key
+        if (key) storingCount(entry, key, 1)
+        try {
+            await storePreparedNotice(policy, notice, logger(id))
+        } finally {
+            if (key) storingCount(entry, key, -1)
+        }
         if (!current(id, entry, policy)) return
-        // C-2 (review r14 S1): a write dispatched before the row's application was marked can be acknowledged after the
-        // execute's withdrawal pass found no receipt for it. Decide it now, as that pass would have: after its shown
-        // callbacks ran, so a lifetime it binds is seen, and before this store returns, so before Core's next step boundary.
+        // C-2 (review r14 S1, r15 blocking): decide this store's receipt now, with no await since its shown callbacks ran,
+        // so a lifetime they bound is seen: when the execute's pass ran while this store was running, or before Core
+        // acknowledged the write, the pass left it here. Before this store returns, so before Core's next step boundary.
         const applied = appliedRow.get(entry)
-        if (notice?.key && applied) await decideStale(id, entry, applied, notice.key)
+        if (key && applied) await decideStale(id, entry, applied, key)
         // At most five cadence dependencies, including the two open lifetimes.
         // Lifecycle's targeted deletion/re-arm wiring remains an assembly gate.
         const rows = noticeRows.get(entry)
@@ -1169,6 +1191,11 @@ export function createIcmV2RequestDriver(options: {
             if (!entry || entry.policy !== policy) return undefined
             const before = icmApplicationsBegun(entry)
             return async (row) => {
+                // The mark is the binding's too: a replaced entry or policy marks nothing (review r15 should-fix).
+                if (!current(sessionID, entry, policy)) {
+                    logger(sessionID).debug("ICM stale status withdrawal stopped: the session's entry changed", { row })
+                    return
+                }
                 const applied: AppliedRow = { row, policy, before, withdraw }
                 appliedRow.set(entry, applied)
                 for (const key of [...rowNotices.get(entry)?.notices.keys() ?? []])

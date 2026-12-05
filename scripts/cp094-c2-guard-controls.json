@@ -145,8 +145,8 @@
   {
     "id": "CP094-C2-store-guard-off",
     "file": "lib/host/v2/request-driver.ts",
-    "from": "if (applied !== undefined && applied.row === row && isBareContextStatus(input.text) &&",
-    "to": "if (false && applied !== undefined && applied.row === row && isBareContextStatus(input.text) &&",
+    "from": "if (applied !== undefined && applied.row === row && applied.policy === policy && isBareContextStatus(input.text) &&",
+    "to": "if (false && applied !== undefined && applied.row === row && applied.policy === policy && isBareContextStatus(input.text) &&",
     "tests": [
       "tests/host-v2-cp094-c2-stale-status.test.ts"
     ],
@@ -156,8 +156,8 @@
   {
     "id": "CP094-C2-store-guard-any-text",
     "file": "lib/host/v2/request-driver.ts",
-    "from": "applied.row === row && isBareContextStatus(input.text) &&",
-    "to": "applied.row === row && true &&",
+    "from": "applied.policy === policy && isBareContextStatus(input.text) &&",
+    "to": "applied.policy === policy && true &&",
     "tests": [
       "tests/host-v2-cp094-c2-stale-status.test.ts"
     ],
@@ -266,8 +266,8 @@
   {
     "id": "CP094-C2-no-late-decision",
     "file": "lib/host/v2/request-driver.ts",
-    "from": "if (notice?.key && applied) await decideStale(id, entry, applied, notice.key)",
-    "to": "if (false) await decideStale(id, entry, applied!, notice!.key)",
+    "from": "if (key && applied) await decideStale(id, entry, applied, key)",
+    "to": "if (false) await decideStale(id, entry, applied!, key!)",
     "tests": [
       "tests/host-v2-cp094-c2-stale-status.test.ts"
     ],
@@ -294,6 +294,61 @@
       "tests/host-v2-cp094-c2-stale-status.test.ts"
     ],
     "pattern": "^BIND:",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-pass-claims-in-flight",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "if (storing.get(entry)?.has(key)) return true",
+    "to": "if (false) return true",
+    "tests": [
+      "tests/host-v2-cp094-c2-stale-status.test.ts"
+    ],
+    "pattern": "^AFTER ITS CALLBACKS:",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-store-never-in-flight",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "if (key) storingCount(entry, key, 1)",
+    "to": "if (false) storingCount(entry, key, 1)",
+    "tests": [
+      "tests/host-v2-cp094-c2-stale-status.test.ts"
+    ],
+    "pattern": "^AFTER ITS CALLBACKS:",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-in-flight-never-cleared",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "if (key) storingCount(entry, key, -1)",
+    "to": "if (false) storingCount(entry, key, -1)",
+    "tests": [
+      "tests/host-v2-cp094-c2-stale-status.test.ts"
+    ],
+    "pattern": "^(POSITIVE:|AFTER ITS CALLBACKS:)",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-mark-without-recheck",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "                if (!current(sessionID, entry, policy)) {\n                    logger(sessionID).debug(\"ICM stale status withdrawal stopped: the session's entry changed\", { row })",
+    "to": "                if (false) {\n                    logger(sessionID).debug(\"ICM stale status withdrawal stopped: the session's entry changed\", { row })",
+    "tests": [
+      "tests/host-v2-cp094-c2-stale-status.test.ts"
+    ],
+    "pattern": "^MARK:",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-store-any-policy-mark",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "applied.row === row && applied.policy === policy && isBareContextStatus",
+    "to": "applied.row === row && true && isBareContextStatus",
+    "tests": [
+      "tests/host-v2-cp094-c2-stale-status.test.ts"
+    ],
+    "pattern": "^MARK:",
     "expect": "killed"
   }
 ]

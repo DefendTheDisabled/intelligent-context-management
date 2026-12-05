@@ -129,6 +129,25 @@ const consumeAppliedTrigger = (h: Fixture) => {
     h.state().resetNoticeShown = true
 }
 const KEPT_LATE = "ICM stale status kept: its figure was read after the application began"
+const KEPT_LIFETIME = "ICM stale status kept: a notice lifetime depends on it"
+/** LIFETIME's set-up: ICM's next draft for the row is a management restatement, so its stored callback binds the
+ * management lifetime to the row's key, and the receipt Core returns is that lifetime's first-sight evidence. */
+const restateManagement = (h: Fixture) => {
+    h.state().noticeDelivery.phaseLine = null
+    h.window(48_000)
+    h.state().phaseReason = "capacity-threshold"
+    const key = h.state().noticeDelivery.successfulKeys.management?.key
+    assert.ok(key, "the entry notice's key is remembered")
+    rearmStoredNoticeKeys(h.state(), new Set([key]))
+    assert.equal(h.state().noticeDelivery.managementRestatement, true)
+}
+/** Whether the session's management phase closes once the response to the request after the execute is terminal. */
+async function closesAfterSight(h: Fixture) {
+    h.window(1_000_000)
+    await h.complete("msg_after", 40_600, [{ type: "text", text: "continuing" }], { finish: "stop" })
+    await h.prepare("msg_after_sight")
+    return h.state().contextAwareness.managementPhaseActive === false
+}
 /** The next request after the executing response (its own preparation first promotes what waits). */
 async function next(h: Fixture, result: string, id = "msg_after") {
     await h.complete("msg_execute", 40500, [tool("call_execute", result, "execute-management", {})])
@@ -299,17 +318,8 @@ describe("CP-ctx-094 C-2 — the bare status an applying execute made stale is w
     it("LIFETIME: a bare copy a management lifetime still names is kept; it records first sight, and the phase closes after the response to that request is terminal, as without the seam", async () => {
         // Review r12 B1. A bare copy waits under the row's key; ICM's draft is a management restatement, so its stored
         // callback binds the management lifetime to that key, and the copy's receipt is the lifetime's first-sight evidence.
-        const restate = (h: Fixture) => {
-            h.state().noticeDelivery.phaseLine = null
-            h.window(48_000)
-            h.state().phaseReason = "capacity-threshold"
-            const key = h.state().noticeDelivery.successfulKeys.management?.key
-            assert.ok(key, "the entry notice's key is remembered")
-            rearmStoredNoticeKeys(h.state(), new Set([key]))
-            assert.equal(h.state().noticeDelivery.managementRestatement, true)
-        }
-        const arms = { seam: await applyScene({ execute: executeWithCopy(BARE, restate) }),
-            none: await applyScene({ withdraw: false, execute: executeWithCopy(BARE, restate) }) }
+        const arms = { seam: await applyScene({ execute: executeWithCopy(BARE, restateManagement) }),
+            none: await applyScene({ withdraw: false, execute: executeWithCopy(BARE, restateManagement) }) }
         try {
             for (const [name, arm] of Object.entries(arms)) {
                 const [draft] = written(arm.h, "prep:msg_execute")
@@ -319,14 +329,10 @@ describe("CP-ctx-094 C-2 — the bare status an applying execute made stale is w
                 await next(arm.h, arm.result)
                 assert.ok(rowFor(arm.h, "prep:msg_execute"), `${name}: the copy is shown`)
                 assert.equal(arm.h.state().noticeDelivery.management?.firstResponseID, "msg_after", `${name}: first sight recorded`)
-                arm.h.window(1_000_000)
-                await arm.h.complete("msg_after", 40_600, [{ type: "text", text: "continuing" }], { finish: "stop" })
-                await arm.h.prepare("msg_after_sight")
-                assert.equal(arm.h.state().contextAwareness.managementPhaseActive, false, `${name}: the phase closes`)
+                assert.equal(await closesAfterSight(arm.h), true, `${name}: the phase closes`)
             }
             assert.equal(arms.seam.calls.length, 0, "no withdrawal attempted")
-            assert.deepEqual(stale(arms.seam.h).map((log) => [log.level, log.message]),
-                [["debug", "ICM stale status kept: a notice lifetime depends on it"]])
+            assert.deepEqual(stale(arms.seam.h).map((log) => [log.level, log.message]), [["debug", KEPT_LIFETIME]])
         } finally { await arms.seam.h.close(); await arms.none.h.close() }
     })
 
@@ -511,6 +517,103 @@ describe("CP-ctx-094 C-2 — the bare status an applying execute made stale is w
                     `${name}: k+1 carries no pre-application figure`)
             }
         } finally { await late.h.close(); await control.h.close() }
+    })
+
+    it("AFTER ITS CALLBACKS: a late receipt is decided only once its shown callbacks ran; a lifetime they bind keeps it at every interleaving", async () => {
+        // Review r15 blocking. LIFETIME's waiting bare copy and restatement draft, taken as a deferred capture by a sibling
+        // tool, with LATE ACKNOWLEDGEMENT's held receipt released from the real install's completion callback after 0 to 6
+        // microtask hops, so the execute's pass meets the receipt before Core acknowledges it, between its recording and
+        // its shown callbacks, and after its store. Control: the same sweep with an ordinary bare draft, which binds no
+        // lifetime, is withdrawn exactly once at every interleaving.
+        const scene = (hops: number, lifetime: boolean) => {
+            const ack = latch()
+            return applyScene({ captureWaitMs: 2,
+                acknowledge: (key) => key === "prep:msg_execute" && !ack.reached ? (ack.reached = true, ack.promise) : undefined,
+                execute: async (h) => {
+                    if (lifetime) { h.promote(); await admit(h, BARE); restateManagement(h) }
+                    const active = beginIcmApplication(h.context, h.sid, h.entry())
+                    try { await h.prepare("msg_execute", 0, { promote: false }) } finally { active.finish() }
+                    assert.deepEqual(written(h, "prep:msg_execute"), [], "deferred: nothing captured while the application runs")
+                    executeRow(h)
+                    const sibling = h.runtime.driver.beforeTool(h.sid)
+                    await until(() => ack.reached, "the held acknowledgement")
+                    const commit = h.toolContext.commitPolicyGraph
+                    const tool = createExecuteTool({ ...h.toolContext, commitPolicyGraph: async (input: any) => {
+                        const committed: any = await commit(input)
+                        const installed = committed?.installed
+                        if (committed) committed.installed = (applied: any) => {
+                            installed?.call(committed, applied)
+                            let hop = 0
+                            const release = () => { if (hop++ < hops) queueMicrotask(release); else ack.open() }
+                            release()
+                        }
+                        return committed
+                    } })
+                    const applied = String(await tool.execute({} as any, h.invocation("msg_execute", "call_execute")))
+                    await sibling
+                    return applied
+                } })
+        }
+        for (let hops = 0; hops <= 6; hops++) {
+            const kept = await scene(hops, true), plain = await scene(hops, false)
+            try {
+                const at = `${hops} hop(s)`
+                assert.match(kept.result, /^Executed: 1 op, /, at)
+                const [draft] = written(kept.h, "prep:msg_execute")
+                assert.ok(draft && /MANAGEMENT PHASE · cycle/.test(draft.text) && !isBareContextStatus(draft.text), `${at}: a restatement draft`)
+                assert.equal(kept.calls.length, 0, `${at}: no withdrawal under a bound lifetime`)
+                assert.deepEqual(stale(kept.h).map((log) => [log.level, log.message]), [["debug", KEPT_LIFETIME]], `${at}: decided once, kept`)
+                assert.equal(kept.h.state().noticeDelivery.management?.key, "prep:msg_execute", `${at}: the lifetime names the key`)
+                await next(kept.h, kept.result)
+                assert.ok(rowFor(kept.h, "prep:msg_execute"), `${at}: the copy is shown`)
+                assert.equal(kept.h.state().noticeDelivery.management?.firstResponseID, "msg_after", `${at}: first sight recorded`)
+                assert.equal(await closesAfterSight(kept.h), true, `${at}: the phase closes`)
+                // Control: no lifetime, the pre-application bare figure is withdrawn once, wherever the pass meets it.
+                assert.match(plain.result, /^Executed: 1 op, /, `${at} (control)`)
+                const [bare] = written(plain.h, "prep:msg_execute")
+                assert.ok(bare && isBareContextStatus(bare.text), `${at} (control): a bare draft`)
+                assert.deepEqual(plain.calls.map((call) => call.input.key), ["prep:msg_execute"], `${at} (control): withdrawn once`)
+                assert.deepEqual(stale(plain.h).map((log) => [log.message, log.data.outcome]), [["ICM stale status withdrawn", "withdrawn"]], `${at} (control)`)
+                await next(plain.h, plain.result)
+                assert.equal(rowFor(plain.h, "prep:msg_execute"), undefined, `${at} (control): never stored`)
+            } finally { await kept.h.close(); await plain.h.close() }
+        }
+    })
+
+    it("MARK: a replaced binding marks nothing; a mark governs only a store under the policy it was made under", async () => {
+        // Review r15 should-fix. The row's bare status is stored; its writer (the policy it was stored under) then writes it
+        // again, as a late store of its reused draft would. CONTROL: marked under that policy, the write is withheld.
+        // REPLACED BEFORE MARK: bound under the policy, called once it was replaced, then the policy restored: nothing was
+        // marked, so the write is not withheld. MARKED ELSEWHERE: marked under another policy object, then the original
+        // restored: that mark does not govern the original policy's writer.
+        const arm = (kind: "control" | "replacedBeforeMark" | "markedElsewhere") => applyScene({ execute: async (h) => {
+            await h.prepare("msg_execute")
+            const [draft] = written(h, "prep:msg_execute")
+            assert.ok(draft && isBareContextStatus(draft.text))
+            const entry = h.entry(), policy = h.state()
+            if (kind === "control") await h.toolContext.bindStaleStatus!(h.sid, policy)!("msg_execute")
+            if (kind === "replacedBeforeMark") {
+                const pass = h.toolContext.bindStaleStatus!(h.sid, policy)!
+                entry.policy = { ...policy }
+                await pass("msg_execute")
+            }
+            if (kind === "markedElsewhere") {
+                const other = entry.policy = { ...policy }
+                await h.toolContext.bindStaleStatus!(h.sid, other)!("msg_execute")
+            }
+            entry.policy = policy
+            return String(await policy.requestContext.store!({ producer: "icm", key: "prep:msg_execute", text: draft.text, kind: "event" }))
+        } })
+        const control = await arm("control"), replaced = await arm("replacedBeforeMark"), elsewhere = await arm("markedElsewhere")
+        try {
+            assert.equal(control.result, "withheld", "CONTROL: marked under the writer's own policy")
+            assert.equal(control.calls.length, 1)
+            assert.notEqual(replaced.result, "withheld", "a binding called after its policy was replaced marks nothing")
+            assert.equal(replaced.calls.length, 0)
+            assert.ok(stale(replaced.h).some((log) => log.message === "ICM stale status withdrawal stopped: the session's entry changed"))
+            assert.equal(elsewhere.result, "stored", "a mark made under another policy object does not govern this writer")
+            assert.equal(elsewhere.calls.length, 1, "that binding withdrew under its own, then current, policy")
+        } finally { for (const scene of [control, replaced, elsewhere]) await scene.h.close() }
     })
 
     it("BOUND: the policy is bound before the application; replaced while it installs, the pass withdraws nothing", async () => {
