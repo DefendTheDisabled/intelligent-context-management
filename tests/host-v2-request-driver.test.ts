@@ -576,6 +576,36 @@ test("M2b CP077: the real contained restore defect leaves its input but never ve
     await Promise.all(h.tracked)
 })
 
+test("CP-103 Revision 8 (review r7 finding 7): a floor's return warns only on its own entry's prepared request", async () => {
+    for (const arm of ["control: the same entry", "the entry was replaced while its floor ran"] as const) {
+        let release!: () => void
+        const gate = new Promise<void>((resolve) => { release = resolve })
+        const h = await harness({ floor: async (input) => {
+            await gate
+            return { commit: { base: input.revision, records: [{ id: "icm_r8_floor_proposal_record_identifier", kind: "omit", intervals: [{ lo: 1, hi: 1 }] }] } }
+        } })
+        const a = await h.run("msg_r8_floor", { deferPrepared: true })
+        h.entry.policy!.lastOverflowProjection = { outcome: "prevention-failed" } as any
+        const before = h.counts().warnings
+        // The earlier lifetime's floor proposes a batch; only its completion is late.
+        const floor = h.driver.hooks.floor({ sessionID: SESSION, revision: 31, projected: 9000, tailSeq: 7, mode: "prepare" })
+        if (arm === "the entry was replaced while its floor ran") {
+            setAside(h)
+            const successor = createIcmV2SessionState() as IcmV2OwnerSession
+            successor.policy = createSessionState()
+            successor.policy.sessionId = SESSION
+            successor.policy.lastOverflowProjection = { outcome: "prevention-failed" } as any
+            h.slots.set(SESSION, successor)
+        }
+        release()
+        assert.ok((await floor).commit, "the floor proposed a batch")
+        // Core accepted nothing for the request now being prepared (its own floor proposed nothing).
+        await h.driver.hooks.prepared({ ...a.prepared, floor: { mode: "prepare", accepted: "none" } })
+        assert.equal(h.counts().warnings - before, arm === "control: the same entry" ? 1 : 0,
+            arm === "control: the same entry" ? "control: its own proposal, accepted by nothing, warns" : "the earlier lifetime's return warns no later request")
+    }
+})
+
 test("M2b CP077: an unexpected failure and warning rejection are isolated from peer work", async () => {
     for (const synchronous of [true, false]) {
         const activation = new Activation(), failures: unknown[] = []

@@ -1,11 +1,15 @@
 /**
- * CP-ctx-103 A2 gate: every long-lived mutable holder in lib/host/v2 is classified.
+ * CP-ctx-103 gate: every holder in lib/host/v2 that this lexical scan recognizes is classified.
  *
- * A long-lived holder is a Map, Set, WeakMap, WeakSet, LifetimeCells or `let` declared at module scope, or directly in the
- * body of a factory (a top-level function named create…/assemble…/make…/compose…/register…/start…/open…) or a class.
- * Each must appear in tests/fixtures/icm3-lifetime-holders.json with its disposition (CP-ctx-103 section 1's inventory),
- * so a new one cannot land without someone deciding how work that outlives its lifetime treats it. The scan is lexical:
- * a holder declared deeper inside a factory (in a nested closure) is outside it, as are function-local values.
+ * The scan recognizes a Map, Set, WeakMap, WeakSet, LifetimeCells or `let` declared at module scope, or directly in the
+ * body of a top-level function named create./assemble./make./compose./register./start./open. or of a class. Each must
+ * appear in tests/fixtures/icm3-lifetime-holders.json with its disposition (CP-ctx-103 section 1's inventory), so a new
+ * one of those shapes cannot land without someone deciding how work that outlives its lifetime treats it.
+ *
+ * What it does not see (Revision 8, reviews r7): holders in nested closures, mutable object fields (a module object's map
+ * members), holders a factory returns as fields, and holders in factories with other names (records/tool-bridge.ts,
+ * activation-services.ts). Those are classified by review in CP-ctx-103 section 1, not by this gate; it is a tripwire
+ * for the common shapes, not a proof of isolation.
  */
 import assert from "node:assert/strict"
 import { test } from "node:test"
@@ -57,7 +61,7 @@ test("CP-103 A2 gate: the holder scan finds a new factory-scope session map and 
     assert.deepEqual(scanHolders("sample.ts", sample).map((holder) => holder.name), ["late", "flag", "PROCESS"])
 })
 
-test("CP-103 A2 gate: every long-lived mutable holder in lib/host/v2 is classified in CP-ctx-103's inventory", () => {
+test("CP-103 gate: every holder the lexical scan recognizes in lib/host/v2 is classified in CP-ctx-103's inventory", () => {
     const listed = JSON.parse(readFileSync(join(import.meta.dirname, "fixtures", "icm3-lifetime-holders.json"), "utf8")).holders as
         { file: string; name: string; kind: string; disposition: string; reason: string }[]
     const key = (holder: { file: string; name: string; kind: string }) => `${holder.file} ${holder.kind} ${holder.name}`

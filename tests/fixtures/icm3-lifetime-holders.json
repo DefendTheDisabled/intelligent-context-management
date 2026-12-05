@@ -1,5 +1,5 @@
 {
- "note": "CP-ctx-103 A2: every long-lived mutable holder in lib/host/v2 (module scope, or directly in a factory or class), with its disposition. tests/host-v2-cp103-holders.test.ts fails on an unlisted or stale holder. Regenerate with the builder's holders-allowlist.py after classifying a new holder in CP-ctx-103's inventory.",
+ "note": "CP-ctx-103: every holder in lib/host/v2 that the gate's lexical scan recognizes (a Map, Set, WeakMap, WeakSet, LifetimeCells or let declared at module scope, or directly in a create/assemble/make/compose/register/start/open factory or a class), with its disposition. tests/host-v2-cp103-holders.test.ts fails on an unlisted or stale one. Holders the scan cannot see (nested closures, object fields, factory returns, other factory names) are classified by review in CP-ctx-103 section 1. Regenerate with the builder's holders-allowlist.py.",
  "holders": [
   {
    "file": "accounting.ts",
@@ -256,14 +256,6 @@
    "scope": "module",
    "disposition": "test-seam",
    "reason": "test switch"
-  },
-  {
-   "file": "driver-services.ts",
-   "name": "survival",
-   "kind": "Map",
-   "scope": "createIcmV2DriverServices",
-   "disposition": "request-keyed",
-   "reason": "A2 (r6 finding 2): one request's survival binding, written only by the projection that discovered a same-owner return; cleared at the next preparation, a set-aside and dispose"
   },
   {
    "file": "driver-services.ts",
@@ -694,8 +686,8 @@
    "name": "floorReturns",
    "kind": "Map",
    "scope": "createIcmV2RequestDriver",
-   "disposition": "request-keyed",
-   "reason": "one load's floor returns, appended by Core's floor call and consumed by the same load's prepared (Core calls them in order)"
+   "disposition": "entry-matched",
+   "reason": "R8 (r7 finding 7): each floor return names the entry its floor ran for; appended only while that entry is still the session's, consumed only by that entry's prepared"
   },
   {
    "file": "request-driver.ts",

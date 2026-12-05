@@ -71,8 +71,6 @@ export function createIcmV2Owner(
         /** Request-driver assembly supplies its synchronous observer here, so a
          * cold restore/label timeout cannot leave context with stale facts. */
         observeFacts?: (facts: PreRenderFacts) => void
-        /** CP-ctx-103 A2: a preparation of the session began (synchronously, before its first await). */
-        beginPreparation?: (facts: PreRenderFacts) => void
         /** R-77: before cold publication, product readers and labels.
          * Restoring record commits need no policy entry or K-8 write. */
         restoreAppliedCalls?: (facts: PreRenderFacts, cold: boolean) => Promise<void>
@@ -287,7 +285,6 @@ export function createIcmV2Owner(
                 ready()
                 currentFacts.set(facts.sessionID, facts)
                 contextPreparations.set(facts, started)
-                options.beginPreparation?.(facts)
                 // This preparation can fail at the early revision gate, before
                 // the accounting kernel's own invalidation. Never retain old N.
                 if (existing?.policy) existing.policy.nextRequestEstimate = null

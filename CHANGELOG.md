@@ -36,15 +36,16 @@ configuration schema are unchanged from trial.3.
   ICM continues that new enrollment from what it saved: its records and block numbering continue, while an open
   management phase, its staged queue and promotions do not carry over, as when a phase closes. This now holds
   however the return is first noticed, including when another ICM process handled it first.
-- **Work under way when ICM's hold on a session ends.** A return or takeover can arrive while ICM is still working
-  on the session: a preparation, a state write, an accounting or recovery step. Such work now changes nothing
-  that belongs to what follows: it publishes no request facts over a newer request's (which could choose the wrong
-  mode for that request), sends no notifications about its write to ICM's next state for the session, removes no
-  recovery check made after it, and pairs no saved correction with a later enrollment's state. A request whose
-  own figure first shows that OpenCode handed the session back to ICM still gets its figure and its overflow
-  floor, from the state it began with, without applying that state's staged queue; the next preparation starts
-  afresh. ICM keeps a list of the places it holds state per session, and its tests fail on any it has not
-  classified.
+- **Work under way when ICM's hold on a session ends.** OpenCode settles which plugin holds a session only as it
+  starts preparing one of the session's requests, and ICM's answer does not change while it runs. So the hold
+  changes under ICM's running work only when ICM in another project handled the session meanwhile, for example
+  after the session was moved to a project whose context-management configuration differs, and back. Such work now
+  changes nothing that belongs to what follows: it publishes no request facts over a newer request's (which could
+  choose the wrong mode for that request), sends no notifications about its write to ICM's next state for the
+  session, removes no recovery check made after it, pairs no saved correction with a later enrollment's state, and
+  its overflow floor's result warns no later request. A request whose own figure first shows the change gets no
+  figure from ICM, so OpenCode's own estimate applies to it, and the next preparation starts afresh. ICM's tests
+  fail on a new per-session holder of the common kinds that ICM's inventory has not classified.
 - **After a failed preparation.** ICM adds its fallback system text only while OpenCode shows ICM managing the
   session and the plugin is still running; for a session handed over or taken over, it adds nothing.
 - **Block numbers.** ICM's new block numbers continue after the highest number on any record the session keeps,

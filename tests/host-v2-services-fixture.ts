@@ -226,7 +226,6 @@ export async function harness(change?: (config: ReturnType<typeof deepCloneConfi
             return (async () => { await services.prepareRestoreSelection(f); await restore() })()
         },
         observeFacts: (inputs.wrapObserveFacts ?? ((observe) => observe))(driver.observeFacts), observe: observation.seed, enrollmentReady: () => true,
-        beginPreparation: (f) => services.beginPreparation?.(f), // mirrors assembly.ts (CP-ctx-103 A2)
         // Mirrors assembly.ts: owner.setAside (a Core handover the host reacted to, or a
         // refused handed-over write) drops the lifetime and then forgets its activation-local
         // work, so a returned entry never inherits the old lifetime's AP, driver or observation state.

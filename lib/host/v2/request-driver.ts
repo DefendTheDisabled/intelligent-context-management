@@ -237,7 +237,10 @@ export function createIcmV2RequestDriver(options: {
         batch && { base: batch.base, records: batch.records.map((record) => record.id), retired: [...(batch.retire ?? [])] }
     // XR-5: proposals, never acceptance evidence. Only whether each of the last two returns
     // since prepared (late + prepare) proposed a batch, for v1's prevention-failed warning.
-    const floorReturns = new Map<Session.ID, { mode: "prepare" | "late"; proposed: boolean }[]>()
+    // CP-ctx-103 Revision 8 (review r7 finding 7): each return carries the entry its floor ran for (`entry`, undefined
+    // with none). It is kept only while that entry is still the session's when the floor returns, and only that entry's
+    // prepared consumes it, so a floor an earlier lifetime started never warns on a later request.
+    const floorReturns = new Map<Session.ID, { mode: "prepare" | "late"; proposed: boolean; entry: object | undefined }[]>()
     const entryFor = (id: Session.ID) => {
         if (!options.active()) return undefined
         const entry = options.getSlot(id)
@@ -815,8 +818,9 @@ export function createIcmV2RequestDriver(options: {
             const entry = entryFor(input.sessionID), policy = entry?.policy
             const queued = policy?.stagedOps.length ?? 0
             const result = await options.accounting.floor(input)
-            const returned = { mode: input.mode, proposed: !!(result.commit || result.fallback) }
-            floorReturns.set(input.sessionID, [...(floorReturns.get(input.sessionID) ?? []), returned].slice(-2))
+            const returned = { mode: input.mode, proposed: !!(result.commit || result.fallback), entry }
+            if (entryFor(input.sessionID) === entry)
+                floorReturns.set(input.sessionID, [...(floorReturns.get(input.sessionID) ?? []), returned].slice(-2))
             // The one debug line at the floor's return; the floor runs only above its trigger.
             logger(input.sessionID).debug("ICM floor returned", { floorReturn: JSON.stringify({ mode: input.mode,
                 revision: input.revision, commit: floorProposal(result.commit), fallback: floorProposal(result.fallback) }) })
@@ -841,9 +845,9 @@ export function createIcmV2RequestDriver(options: {
             // R-77 also observes a timed-out cold restoration before any policy
             // entry exists. Accepted writes are not evidence about this load.
             options.appliedCalls.observePrepared?.(input)
-            const ownFloorReturns = floorReturns.get(input.sessionID) ?? []
-            floorReturns.delete(input.sessionID)
             const entry = entryFor(input.sessionID)
+            const ownFloorReturns = (floorReturns.get(input.sessionID) ?? []).filter((returned) => returned.entry === entry)
+            floorReturns.delete(input.sessionID)
             const frame = entry && drafts.get(entry)
             const draft = frame?.id === input.assistantMessageID ? frame.captured : undefined
             const snapshots = options.config.snapshots

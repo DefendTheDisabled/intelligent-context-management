@@ -63,8 +63,6 @@ export interface IcmV2DriverServices {
     dropColdRead?: (sessionID: Session.ID) => void
     /** Recheck R3.1: a context hook began for this event (driver-services releases the held recovery read). */
     beginContext?: (event: IcmV2ContextEvent) => void
-    /** CP-ctx-103 A2: a preparation began (driver-services ends a survival binding). */
-    beginPreparation?: (facts: PreRenderFacts) => void
     dispose?: () => void
 }
 
@@ -184,7 +182,6 @@ export async function assembleIcmV2Driver(
     owner = createIcmV2Owner({ context }, {
         config, reader: services.reader, isSubagent: options.isSubagent,
         hooks: driver.hooks, observeFacts: driver.observeFacts,
-        beginPreparation: (facts) => services.beginPreparation?.(facts),
         beforeRestoreAppliedCalls: services.settle,
         // Cost fix D2: one process-wide first-come queue for cold restorations; the release also drops any
         // shared cold read the lifecycle restore did not take. A tiny history takes no slot (cold-admission.ts).

@@ -55,7 +55,7 @@ import { enrollColdPolicy, restorePolicyHistory, restoreSavedCurrency } from "./
 import { assertIcmReady, icmApplication, IcmV2ReadinessDeclined, icmHookWaitRemaining, settledWithin, type IcmV2Application } from "./state-commit"
 import { stableCanonicalJson } from "../../state/fingerprints"
 import type { WithholdingPlan } from "./withholding"
-import { lifetimeEnded, readHandoverBoundary, scopeToHandover } from "./handover"
+import { readHandoverBoundary, scopeToHandover } from "./handover"
 
 type Cut = Pick<Reading, "assistantMessageID" | "revision">
 interface Preparation {
@@ -223,9 +223,6 @@ export function createIcmV2Accounting(options: {
     ordinaryCounters?: OrdinaryCounterRegistry
     /** Cost fix S2: serves the restart-continuity guard's v1 domain from the stored-row index. */
     rows?: RowSource
-    /** CP-ctx-103 A2 (review r6 finding 2): binds `survivor` as the session's slot for this one request (its revision),
-     * when its projection's own read showed that Core enrolled the session for ICM again. */
-    survive?: (sessionID: string, survivor: RecordsSession, revision: number) => void
 }): IcmV2Accounting {
     const { context, getSlot, config, logger } = options, now = options.now ?? (() => performance.now())
     const preparations = new WeakMap<RecordsSession, Preparation>()
@@ -689,8 +686,8 @@ export function createIcmV2Accounting(options: {
      * serving model and no bound transaction or counter, so nothing of an earlier request's currency or window, and
      * nothing of a selection its continuity evidence may still veto. On a valuation: the live policy is the
      * preparation's to publish when it completes. */
-    const unestablished = (slot: RecordsSession, input: Parameters<OwnerHooks["project"]>[0], held: SessionState = policy(slot)) => {
-        const valuation = cloneStateForValuation(held), model = { providerID: input.model.providerID, modelID: input.model.id }
+    const unestablished = (slot: RecordsSession, input: Parameters<OwnerHooks["project"]>[0]) => {
+        const valuation = cloneStateForValuation(policy(slot)), model = { providerID: input.model.providerID, modelID: input.model.id }
         bindCapacity(valuation, input.capacity)
         // The tuple that produced these limits is this request's, API identity included, as `prepare` binds it: an
         // earlier request's cached identity would hide an API-only identity (a DeepSeek gateway alias, or an `anthropic`
@@ -756,22 +753,6 @@ export function createIcmV2Accounting(options: {
      * sent, from its own window and serving model, as the survival path counts it (`unestablished`), so the answer never
      * hides overflow. On a valuation: nothing is published for a request that does not own its preparation. */
     const whole = (slot: RecordsSession, input: Parameters<OwnerHooks["project"]>[0]) => answer(unestablished(slot, input).result, input)
-    /** CP-ctx-103 A2 (review r6 finding 2; director's ruling): the projection's own read ended the lifetime of `slot`. On a
-     * same-owner return (Core enrolled the session for ICM again) this one request keeps its figure and its floor: it
-     * survives on a copy of the old entry holding the policy captured before its first await, bound as the session's
-     * slot for this request only (the driver clears the binding at the next preparation, a set-aside and dispose). The
-     * copy is never published: the entry stays set aside, nothing of its phase, queue, grants or notices reaches the
-     * successor the next preparation restores, and its frame applies no staged queue (`whole` below). Any other end (a
-     * takeover) is no binding: the request is counted whole and ICM proposes no floor on the old entry. */
-    const survive = (slot: RecordsSession, held: SessionState, prep: Preparation, view: View | undefined,
-        input: Parameters<OwnerHooks["project"]>[0]): RecordsSession => {
-        if (!view || !options.survive || lifetimeEnded(view, slot.enrollment) !== "returned")
-            throw new IcmV2Superseded("ICM projection's lifetime ended; the request is counted whole")
-        const survivor = { ...slot, policy: held } as RecordsSession
-        preparations.set(survivor, prep)
-        options.survive(input.sessionID, survivor, input.revision)
-        return survivor
-    }
     const project: OwnerHooks["project"] = async (input) => {
         const slot = getSlot(input.sessionID), prep = preparations.get(slot)
         await observeRequest(slot, input)
@@ -789,6 +770,12 @@ export function createIcmV2Accounting(options: {
         if (prep.settling) await settledWithin(prep.settling, icmHookWaitRemaining("project", input))
         try { return await projectRequest(slot, prep, input) }
         catch (error) {
+            // CP-ctx-103 Revision 8: a view this projection read showed Core enrolling the session for ICM again, or another
+            // owner, and the observer set its entry aside. The request gets no ICM figure and Core's own estimate and late
+            // floor apply. Native Core cannot produce this order: it resolves ownership only in the session's serialized
+            // runner, before preRender (session/runner/llm.ts:426, :631, :181), and ICM's answer is fixed within an
+            // activation (owner.ts icmOwnsSession). Only another activation's work reaches it (CP section 3, residual R-1).
+            if (!slot.policy) throw new IcmV2Superseded("ICM's hold on this session ended during the projection; Core's own estimate applies to this request")
             // F2: an own application that began across one of this projection's awaits declines it alike.
             if (error instanceof IcmV2ReadinessDeclined && preparations.get(slot) === prep) {
                 prep.frame = undefined; prep.request = undefined; prep.declined = input
@@ -801,10 +788,6 @@ export function createIcmV2Accounting(options: {
         // Project's waits can let a newer preparation replace this one, or an own application begin: fence both before
         // the first write, so a superseded projection never clears the request that replaced it.
         check(() => preparations.get(slot) === prep && ownReady(input.sessionID, slot))
-        // CP-ctx-103 A2 (review r6 finding 2): the policy this request counts and floors with, captured before its first
-        // await. A projection whose own read ends the lifetime still answers, and survives on `target` (below).
-        const held = policy(slot)
-        let target = slot, survived = false
         const established = prep.established === true
         // Unestablished, the figure ignores the reading (`unestablished`). The floor still anchors its accounting record
         // on the frame's reading, so a withheld output's relief is credited against the reading it precedes: the reading
@@ -817,18 +800,18 @@ export function createIcmV2Accounting(options: {
             queueQualified: false,
             canWithhold: (id: string) => {
                 const address = data.view?.addresses.get(id)
-                return sameAccountingPresentation(target.accounting, data.revision) && address?.addressable === true &&
-                    ![...target.accounting.effects?.values() ?? []].some(({ target }) => target.messageID === address.row &&
+                return sameAccountingPresentation(slot.accounting, data.revision) && address?.addressable === true &&
+                    ![...slot.accounting.effects?.values() ?? []].some(({ target }) => target.messageID === address.row &&
                         (target.callID === undefined || target.callID === address.callID))
             } }
-        prep.request = data; prep.frame = undefined; held.nextRequestEstimate = null
+        prep.request = data; prep.frame = undefined; policy(slot).nextRequestEstimate = null
         const ownsRequest = () => preparations.get(slot) === prep && prep.request === data
         // fix4 review B3: the established branch below awaits real reads (a revision refresh, shell evidence, applied-call
         // operands, a counter repair). They share project's one waiting share with the waits above; past it the request
         // is counted whole within Core's budget, and the abandoned work stops at its next fence without publishing.
         let expired = false
         const live = () => !expired && ownsRequest()
-        const current = () => live() && sameAccountingPresentation(target.accounting, data.revision) && ownReady(input.sessionID, target)
+        const current = () => live() && sameAccountingPresentation(slot.accounting, data.revision) && ownReady(input.sessionID, slot)
         let view!: CountingView, result!: Awaited<ReturnType<typeof kernel>>
         // Counted whole: unestablished, or (fix4) established but ICM's accounting moved past this request's
         // presentation across an await. Either way the reading is not this figure's basis.
@@ -845,24 +828,11 @@ export function createIcmV2Accounting(options: {
                 // A floor commit may move the revision; refresh facts and CP-077 authority
                 // before the second projection, even if its preRender was skipped by a host.
                 let refreshed = false
-                if (!sameAccountingPresentation(target.accounting, input.revision) || prep.facts.revision !== input.revision) {
-                    const debug = (message: string, detail?: unknown) => logger.debug(message, detail)
-                    let facts = await ensureAccountingFacts(context, target, input, debug, live, "report")
+                if (!sameAccountingPresentation(slot.accounting, input.revision) || prep.facts.revision !== input.revision) {
+                    const facts = await ensureAccountingFacts(context, slot, input, (message, detail) => logger.debug(message, detail), live)
                     check(live)
-                    if (target.policy !== held) {
-                        // This read ended the lifetime (the observer set the entry aside). On a same-owner return this one
-                        // request survives on the old entry and its captured policy; any other end answers whole, unbound.
-                        target = survive(slot, held, prep, facts, input); survived = true
-                        facts = await ensureAccountingFacts(context, target, input, debug, live)
-                        check(live)
-                        if (facts?.population) target.population = facts.population
-                        // Its reading belongs to the earlier enrollment, so, as R-88 counts a request with no admitted
-                        // reading, the request is counted whole (below), on the survivor's refreshed presentation.
-                        prep.facts = { ...input, reading: undefined }; data.reading = undefined
-                        return { view: undefined, result: undefined, survived: true as const }
-                    }
-                    if (facts?.population) target.population = facts.population
-                    prep.facts = { ...input, reading: usableReading(target, input.reading) }; data.reading = prep.facts.reading
+                    if (facts?.population) slot.population = facts.population
+                    prep.facts = { ...input, reading: usableReading(slot, input.reading) }; data.reading = prep.facts.reading
                     refreshed = true
                 }
                 check(current)
@@ -872,22 +842,22 @@ export function createIcmV2Accounting(options: {
                 // would rebuild the same view from the same inputs: `bind` writes policy state only, never the view, and
                 // none of `adapt`'s inputs. A pending shell row binds on its user form, as before; every binding output is
                 // the same for its counted form (host-v2-ordpath2-counting-view.test.ts).
-                const counted = refreshed || unseenShellRows(prep, input.request, input.sources, true, target.shellResultSpans).length
-                    ? await counting(target, prep, input.request, input.sources, true, current) : bound
+                const counted = refreshed || unseenShellRows(prep, input.request, input.sources, true, slot.shellResultSpans).length
+                    ? await counting(slot, prep, input.request, input.sources, true, current) : bound
                 check(current); data.view = counted
                 // Anchor-absent: the kernel counts this request whole, in the serving route's whole-request currency
                 // (F-3). The request's own counter names that currency too, so every later reader of it (the late
                 // counts-only token quote among them) quotes in the figure's currency, never the step's bound P (a legacy
                 // HOLD's, for one).
                 if (prep.selected && prep.facts.reading && counted.anchorIndex < 0 && !wholeRequests.has(data.counter!))
-                    data.counter = wholeRequestCounter(held, ownModel(prep.facts))
+                    data.counter = wholeRequestCounter(policy(slot), ownModel(prep.facts))
                 // F-3 review 3: with no reading selected the kernel counts the request whole and awaits nothing. That
                 // synchronous count runs after the race below, so the waiting share bounds this projection's reads and
                 // never sends a count it has already finished to be counted whole again (`unestablished`).
-                if (!prep.selected || !prep.facts.reading) return { view: counted, result: undefined, survived: false as const }
-                const priced = await kernel(target, prep, counted, current, data.counter)
+                if (!prep.selected || !prep.facts.reading) return { view: counted, result: undefined }
+                const priced = await kernel(slot, prep, counted, current, data.counter)
                 check(current)
-                return { view: counted, result: priced, survived: false as const }
+                return { view: counted, result: priced }
             })()
             if (!await settledWithin(work, icmHookWaitRemaining("project", input))) {
                 expired = true
@@ -896,24 +866,19 @@ export function createIcmV2Accounting(options: {
                 throw new IcmV2Superseded("ICM projection ran past its waiting share")
             }
             const read = await work
-            if (read.survived) {
-                ;({ view, result } = unestablished(target, input, held))
-                data.view = view; data.counter = result.counter; whole = true
-            } else {
-                view = read.view
-                if (read.result) result = read.result
-                else { result = await kernel(target, prep, view, current, data.counter); check(current) }
-            }
+            view = read.view
+            if (read.result) result = read.result
+            else { result = await kernel(slot, prep, view, current, data.counter); check(current) }
         } catch (error) {
             // fix4 (the 100-session burst's 38 throws): this request still owns its preparation; only ICM's own commit
             // moved its accounting past the presentation Core rendered, a repair basis moved, or (review B3) its reads ran
             // past the waiting share. Core still sends this request, so it is counted whole as sent and published, as the
             // survival path does; its frame admits no queue, nor withholding at a presentation it no longer has.
-            if (!icmOwnTiming(error) || !ownsRequest()) throw error
-            ;({ view, result } = unestablished(target, input, held))
+            if (!icmOwnTiming(error) || !ownsRequest() || !slot.policy) throw error
+            ;({ view, result } = unestablished(slot, input))
             data.view = view; data.counter = result.counter; whole = true
         }
-        const state = held
+        const state = policy(slot)
         // R5: only the floor reads these (classify/resolveActive), so derive them at its first use
         // for this attempt instead of on every projection. The frame is dropped on the next attempt.
         let snapshot: ReturnType<typeof deriveCurrentCompressionSnapshot> | undefined
@@ -932,8 +897,7 @@ export function createIcmV2Accounting(options: {
         // ignores the reading, so installing on it would overstate the next request's figure.
         // Anchor-absent, the figure is a whole count that ignores the reading too, so no queue applies on it either.
         const absent = !whole && !!prep.selected && !!prep.facts.reading && view.anchorIndex < 0
-        // A survivor applies no staged queue: the old phase's queue is never executed after a return.
-        data.queueQualified = !survived && !whole && !absent && !!prep.selected && !!prep.facts.reading
+        data.queueQualified = !whole && !absent && !!prep.selected && !!prep.facts.reading
         prep.frame = { ...data, ...result,
             view,
             classify: async () => {
@@ -955,7 +919,7 @@ export function createIcmV2Accounting(options: {
                 // cannot certify an in-place co-tenant edit or a managed representation.
                 const outcomes = new Map(classifyAsyncCallbacks([...evidence.values()]))
                 const { stripIcmMessageIdTags } = await import("../../messages/utils")
-                const clean = target.accounting?.template?.template ? stripIcmMessageIdTags : (text: string) => text
+                const clean = slot.accounting?.template?.template ? stripIcmMessageIdTags : (text: string) => text
                 const shown = new Map(outcomes.size ? correlated().map((message) => [message.info.id, message]) : [])
                 for (const [id, outcome] of outcomes) {
                     if (outcome.kind !== "classified") continue
