@@ -212,7 +212,11 @@ export function createIcmV2RequestDriver(options: {
      * that receipt holds, and the row whose own execute-management applied a queue. Process memory only: a restart
      * forgets both, and the stale status then shows once, as before C-2. */
     const rowNotices = new WeakMap<IcmV2OwnerSession, { row: string; notices: Map<string, { id: string; text: string | undefined }> }>()
-    const appliedRow = new WeakMap<IcmV2OwnerSession, string>()
+    /** With the row, how many ICM applications the entry had begun when its execute-management's application had
+     * completed: a notice composed before then predates it (DeepSeek F3). */
+    const appliedRow = new WeakMap<IcmV2OwnerSession, { row: string; begun: number }>()
+    /** How many ICM applications the entry had begun when each captured notice's composition started. */
+    const composedAt = new WeakMap<PreparedIcmNotice, number>()
     /** A request's notice first-sight probe and (CP-ctx-081 C-2) Core's source map and `project` facts, kept from
      * `project` to the same preparation's `prepared`. Keyed by the request's MESSAGE LIST, not the request object:
      * when Core's max-tokens refit changes the output limit it hands `prepared` a new request object over the same
@@ -288,11 +292,17 @@ export function createIcmV2RequestDriver(options: {
         if (!current(id, entry, policy)) return
         policy.requestContext.store = async (input) => {
             if (!current(id, entry, policy)) throw new Error("ICM notice delivery lost its entry authority")
-            // CP-ctx-094 C-2: a bare status for a row whose own execute-management already applied a queue predates that
-            // application (a draft a retry reuses, or one a carrier change stores late). Never admit it: Core admits a
-            // withdrawn key anew (CP-ocp-124 P-9), and the next row composes the current figure.
+            // CP-ctx-094 C-2: a bare status composed before its row's own execute-management applied a queue predates
+            // that application (a draft a retry reuses, or one a carrier change stores late). Never admit it: Core admits
+            // a withdrawn key anew (CP-ocp-124 P-9), and the next row composes the current figure. A capture composed
+            // after the application (a deferred take a later management tool runs, a floor suffix on a retry) is current
+            // and is stored as usual (DeepSeek F3); a write with no captured notice counts as composed before.
             const row = preparationNoticeRow(input.key)
-            if (row !== undefined && appliedRow.get(entry) === row && isBareContextStatus(input.text)) return "withheld"
+            const applied = row === undefined ? undefined : appliedRow.get(entry)
+            const stamp = notice === undefined ? undefined : composedAt.get(notice)
+            if (applied !== undefined && applied.row === row && isBareContextStatus(input.text) &&
+                (stamp === undefined || stamp < applied.begun))
+                return "withheld"
             const receipt = await options.synthetic({
                 sessionID: id,
                 text: input.text,
@@ -332,6 +342,8 @@ export function createIcmV2RequestDriver(options: {
         terminalAt?: IcmV2TerminalAt,
     ) => {
         const state = entry.policy!
+        // C-2 (DeepSeek F3): taken before the render, so an application begun during it counts as later.
+        const begunAtCapture = icmApplicationsBegun(entry)
         const rendered = await (afterFloor ? options.reconcileAfterFloor!(event, facts, entry) : options.reconcile(event, facts, entry, terminalAt))
         // F1-R1: a receipt decision begun across that await re-arms notices before injection reads them.
         const settling = settleIcmReceiptDecision(entry)
@@ -420,6 +432,7 @@ export function createIcmV2RequestDriver(options: {
                       shown: [],
                   }
                 : undefined)
+        if (captured) composedAt.set(captured, begunAtCapture)
         state.noticeDelivery.firstPreparation = false
         state.noticeDelivery.restartPhaseDue = false
         state.managementAppliedSinceNotice = false
@@ -1094,21 +1107,29 @@ export function createIcmV2RequestDriver(options: {
          * (review r12 B1). Each notice is decided once; the row is remembered so a later write of its bare status is
          * withheld (the store above). Never throws, retries or touches the applied queue: an outcome other than
          * `withdrawn` leaves the notice as it was. A withdrawn receipt leaves pending tracking (CP-ocp-124 consumer note 2).
+         * Each dispatch first rechecks that the session's entry and its policy lifetime are still the ones this call began
+         * with (Astra item 6): a lifecycle reset, a re-enrollment or a set-aside between dispatches stops the loop, and
+         * what remains is left as it was.
          */
         async withdrawStaleStatus(sessionID: Session.ID, row: string, withdraw: NoticeWithdraw): Promise<void> {
             const entry = entryFor(sessionID)
             if (!entry) return
-            appliedRow.set(entry, row)
+            const policy = entry.policy!
+            appliedRow.set(entry, { row, begun: icmApplicationsBegun(entry) })
             const held = rowNotices.get(entry)
             if (held?.row !== row) return
             for (const [key, notice] of [...held.notices]) {
+                if (!current(sessionID, entry, policy)) {
+                    logger(sessionID).debug("ICM stale status withdrawal stopped: the session's entry changed", { key })
+                    return
+                }
                 if (notice.text === undefined) {
                     logger(sessionID).debug("ICM stale status kept: Core returned no notice text", { key })
                     continue
                 }
                 if (!isBareContextStatus(notice.text)) continue
                 held.notices.delete(key)
-                if (entry.policy && noticeDependencyKeys(entry.policy.noticeDelivery).has(key)) {
+                if (noticeDependencyKeys(policy.noticeDelivery).has(key)) {
                     logger(sessionID).debug("ICM stale status kept: a notice lifetime depends on it", { key })
                     continue
                 }

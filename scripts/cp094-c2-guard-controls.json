@@ -110,7 +110,7 @@
   {
     "id": "CP094-C2-row-never-marked",
     "file": "lib/host/v2/request-driver.ts",
-    "from": "appliedRow.set(entry, row)",
+    "from": "appliedRow.set(entry, { row, begun: icmApplicationsBegun(entry) })",
     "to": "void row",
     "tests": ["tests/host-v2-cp094-c2-stale-status.test.ts"],
     "pattern": "^RE-STORE:",
@@ -119,8 +119,8 @@
   {
     "id": "CP094-C2-store-guard-off",
     "file": "lib/host/v2/request-driver.ts",
-    "from": "if (row !== undefined && appliedRow.get(entry) === row && isBareContextStatus(input.text)) return \"withheld\"",
-    "to": "if (false) return \"withheld\"",
+    "from": "if (applied !== undefined && applied.row === row && isBareContextStatus(input.text) &&",
+    "to": "if (false && applied !== undefined && applied.row === row && isBareContextStatus(input.text) &&",
     "tests": ["tests/host-v2-cp094-c2-stale-status.test.ts"],
     "pattern": "^RE-STORE:",
     "expect": "killed"
@@ -128,8 +128,8 @@
   {
     "id": "CP094-C2-store-guard-any-text",
     "file": "lib/host/v2/request-driver.ts",
-    "from": "if (row !== undefined && appliedRow.get(entry) === row && isBareContextStatus(input.text)) return \"withheld\"",
-    "to": "if (row !== undefined && appliedRow.get(entry) === row) return \"withheld\"",
+    "from": "applied.row === row && isBareContextStatus(input.text) &&",
+    "to": "applied.row === row && true &&",
     "tests": ["tests/host-v2-cp094-c2-stale-status.test.ts"],
     "pattern": "^RE-STORE:",
     "expect": "killed"
@@ -137,8 +137,8 @@
   {
     "id": "CP094-C2-store-guard-any-row",
     "file": "lib/host/v2/request-driver.ts",
-    "from": "if (row !== undefined && appliedRow.get(entry) === row && isBareContextStatus(input.text)) return \"withheld\"",
-    "to": "if (row !== undefined && appliedRow.has(entry) && isBareContextStatus(input.text)) return \"withheld\"",
+    "from": "applied !== undefined && applied.row === row &&",
+    "to": "applied !== undefined && true &&",
     "tests": ["tests/host-v2-cp094-c2-stale-status.test.ts"],
     "pattern": "^RE-STORE:",
     "expect": "killed"
@@ -164,10 +164,28 @@
   {
     "id": "CP094-C2-driver-ignores-lifetime",
     "file": "lib/host/v2/request-driver.ts",
-    "from": "if (entry.policy && noticeDependencyKeys(entry.policy.noticeDelivery).has(key)) {",
+    "from": "if (noticeDependencyKeys(policy.noticeDelivery).has(key)) {",
     "to": "if (false) {",
     "tests": ["tests/host-v2-cp094-c2-stale-status.test.ts"],
     "pattern": "^LIFETIME:",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-store-withholds-composed-after",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "(stamp === undefined || stamp < applied.begun))",
+    "to": "(true))",
+    "tests": ["tests/host-v2-cp094-c2-stale-status.test.ts"],
+    "pattern": "^COMPOSED AFTER:",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-driver-no-entry-recheck",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "if (!current(sessionID, entry, policy)) {",
+    "to": "if (false) {",
+    "tests": ["tests/host-v2-cp094-c2-stale-status.test.ts"],
+    "pattern": "^ENTRY:",
     "expect": "killed"
   }
 ]

@@ -24,6 +24,7 @@ import { createDistillTool, createExecuteTool as kernelExecuteTool } from "./ker
 import { callbackEnvelopePrefix, callbackEnvelopeSuffix } from "../lib/messages/async-task-return.js"
 import { rearmStoredNoticeKeys } from "../lib/state/notice-delivery.js"
 import { beginIcmApplication } from "../lib/host/v2/state-commit.js"
+import { ICM_NOT_MANAGING } from "../lib/host/v2/handover.js"
 
 const SUMMARY = "The primary evidence establishes the needed facts, with their rationale. ".repeat(20)
 const PEER = { pluginID: "peer-plugin", source: "peer-install" }
@@ -310,6 +311,74 @@ describe("CP-ctx-094 C-2 — the bare status an applying execute made stale is w
         } finally { await h.close() }
     })
 
+    it("COMPOSED AFTER: the row's capture composed after its application is current and stored, never withheld", async () => {
+        // DeepSeek F3. A capture deferred behind ICM's own application that the execute did not run first (the tool
+        // proceeds, F11) is taken by a later management tool's `beforeTool` in the same response, after the application.
+        // Its figure is the post-application one: the store's hold-back must not withhold it.
+        const control = await applyScene()
+        const { h, calls, result } = await applyScene({ captureWaitMs: 2, execute: async (h) => {
+            // Above the capacity threshold, so management stays open after the application and the capture's status is
+            // the bare figure (below it the phase closes and the capture is the mixed phase-close notice).
+            h.window(48_000)
+            const active = beginIcmApplication(h.context, h.sid, h.entry())
+            try { await h.prepare("msg_execute") } finally { active.finish() }
+            assert.deepEqual(written(h, "prep:msg_execute"), [], "deferred: nothing captured before the application")
+            h.append({ id: "msg_execute", type: "assistant", agent: "build", model: CLAUDE,
+                content: [{ type: "tool", id: "call_execute", name: "execute-management", state: { status: "running", input: {}, metadata: {} },
+                    time: { created: (h.core.drive.snapshot().clock + 1) * 100 } }] })
+            const applied = String(await createExecuteTool(h.toolContext).execute({} as any, h.invocation("msg_execute", "call_execute")))
+            assert.deepEqual(written(h, "prep:msg_execute"), [], "still deferred when the application ends")
+            // Ordinarily the applied-transformation trigger brings the topology with the figure (management continuing)
+            // or the phase close brings its indicator, so a post-application capture is mixed and the hold-back cannot
+            // reach it. Reach the bare form: the trigger already consumed (by a capture of the row taken in between, a
+            // floor suffix on a retry say) and the status carried by a threshold-band change alone.
+            h.state().managementAppliedSinceNotice = false
+            h.state().noticeDelivery.thresholdBand = null
+            await h.runtime.driver.beforeTool(h.sid)
+            return applied
+        } })
+        try {
+            assert.match(result, /^Executed: 1 op, /)
+            assert.equal(calls.length, 0, "nothing was stored for the row when the execute withdrew")
+            const [after] = written(h, "prep:msg_execute")
+            assert.ok(after && isBareContextStatus(after.text), `the deferred capture's own figure: ${after?.text}`)
+            const [before] = written(control.h, "prep:msg_execute")
+            assert.ok(figure(after.text) < figure(before.text), `post-application ${after.text} below the pre-application ${before.text}`)
+            assert.deepEqual(stale(h).map((log) => log.message), [], "not withheld")
+            assert.ok(waiting(h).some((item) => item.key === "prep:msg_execute" && item.text === after.text), "stored, waiting")
+            await next(h, result)
+            assert.ok(rowFor(h, "prep:msg_execute"), "shown")
+        } finally { await h.close(); await control.h.close() }
+    })
+
+    it("ENTRY: each dispatch rechecks the session's entry; a set-aside, a replaced entry or a replaced policy between two stops the loop", async () => {
+        // Astra item 6. Two bare notices of the row: the row's own and a planted floor-suffix copy, dispatched in turn.
+        const changes: Record<string, ((h: Fixture) => void) | undefined> = {
+            control: undefined,
+            setAside: (h) => h.runtime.owner.setAside(h.sid, "test: set aside between dispatches"),
+            entryReplaced: (h) => { h.runtime.owner.sessions.set(h.sid, { ...h.entry() }) },
+            policyReplaced: (h) => { const entry = h.entry(); entry.policy = { ...entry.policy! } },
+        }
+        for (const [name, change] of Object.entries(changes)) {
+            let dispatched = 0
+            const { h, calls } = await applyScene({
+                withdraw: async (input, real, h) => { const outcome = await real(input); if (++dispatched === 1) change?.(h); return outcome },
+                execute: async (h) => {
+                    await h.prepare("msg_execute")
+                    const [draft] = written(h, "prep:msg_execute")
+                    assert.ok(draft && isBareContextStatus(draft.text))
+                    assert.equal(await h.state().requestContext.store!({ producer: "icm", key: "prep:msg_execute:floor", text: draft.text, kind: "event" }), "stored")
+                    await h.toolContext.withdrawStaleStatus!(h.sid, "msg_execute")
+                    return ""
+                } })
+            try {
+                assert.deepEqual(calls.map((call) => call.input.key), change ? ["prep:msg_execute"] : ["prep:msg_execute", "prep:msg_execute:floor"], name)
+                assert.equal(waiting(h).some((item) => item.key === "prep:msg_execute:floor"), !!change, `${name}: the second notice is left as it was`)
+                assert.equal(stale(h).some((log) => log.message === "ICM stale status withdrawal stopped: the session's entry changed"), !!change, name)
+            } finally { await h.close() }
+        }
+    })
+
     it("OUTCOMES: delivered, not-owner, failure and an unrecognized answer leave the notice as it was and never fail the execute", async () => {
         const scenes = {
             delivered: await applyScene({ withdraw: async (input, real, h) => { h.core.drive.deliverStepBoundary(); return real(input) } }),
@@ -375,6 +444,23 @@ describe("CP-ctx-094 C-2 — the bare status an applying execute made stale is w
             await h.toolContext.withdrawStaleStatus!(h.sid, "msg_execute")
             assert.equal(calls.length, 1)
         } finally { await h.close() }
+    })
+
+    it("PARKED (CP-ctx-103): an entry set aside for another owner's takeover makes no withdrawal call", async () => {
+        for (const parked of [false, true]) {
+            const { h, calls } = await applyScene({ execute: async (h) => {
+                await h.prepare("msg_execute")
+                assert.ok(written(h, "prep:msg_execute").some((write) => isBareContextStatus(write.text)), "the row's bare status is stored")
+                // CP-ctx-103 M5: the same park a refused read, write or context hook performs.
+                if (parked) h.runtime.owner.setAside(h.sid, ICM_NOT_MANAGING)
+                await h.toolContext.withdrawStaleStatus!(h.sid, "msg_execute")
+                return ""
+            } })
+            try {
+                assert.equal(calls.length, parked ? 0 : 1, parked ? "no call for a parked entry" : "control: the owned entry withdraws")
+                assert.equal(waiting(h).some((item) => item.key === "prep:msg_execute"), parked, "a parked entry leaves the notice as it was")
+            } finally { await h.close() }
+        }
     })
 
     it("PENDING TRACKING: a bare status's receipt is not among ICM's retained receipts, so its withdrawal leaves no pending dependency", async () => {
