@@ -126,7 +126,13 @@ export async function createA3Fixture(options: {
     noticeInbox?: { writer?: { pluginID: string; source: string }
         withdraw?: true | ((input: any, real: (input: any) => Promise<any>) => Promise<unknown>)
         /** Reshape the receipt Core returns (an older host's `{ id }` alone, say). */
-        receipt?: (receipt: any) => any }
+        receipt?: (receipt: any) => any
+        /** Hold a write's acknowledgement: Core has admitted it, ICM awaits its receipt until the promise settles. */
+        acknowledge?: (key: string) => Promise<void> | undefined
+        /** Hold a write before Core admits it, until the promise settles. */
+        admit?: (key: string) => Promise<void> | undefined }
+    /** Hold a row capture's render before it starts (and so before its figure is read) until the promise settles. */
+    reconcileGate?: () => Promise<void> | undefined
 } = {}) {
     const model = options.model ?? facts().model
     const config = deepCloneConfig(defaultConfig), sid = options.sessionID ?? SESSION
@@ -213,7 +219,11 @@ export async function createA3Fixture(options: {
             if (options.writeFault === "throw") throw new Error("injected synthetic writer failure")
             if (options.writeFault === "refuse") return { id: "" }
             if (c0Inbox) {
+                const admitting = options.noticeInbox!.admit?.(key)
+                if (admitting) await admitting
                 const receipt = await c0Inbox.synthetic({ sessionID: input.sessionID, text: input.text, metadata: input.metadata })
+                const held = options.noticeInbox!.acknowledge?.(key)
+                if (held) await held
                 return options.noticeInbox!.receipt ? options.noticeInbox!.receipt(receipt) : receipt
             }
             const prior = inbox.get(key)
@@ -242,7 +252,11 @@ export async function createA3Fixture(options: {
                     const before = calls.view
                     try { return await services.prepareRestoreSelection(...args) } finally { selectionViews.push(calls.view - before) }
                 },
-                reconcile: (...args) => { calls.reconcile++; return services.reconcile(...args) },
+                reconcile: (...args) => {
+                    calls.reconcile++
+                    const held = options.reconcileGate?.()
+                    return held ? held.then(() => services.reconcile(...args)) : services.reconcile(...args)
+                },
                 renderAfterFloor: (...args) => { calls.afterFloor++; return services.renderAfterFloor(...args) } }
         },
     }))!
@@ -361,7 +375,7 @@ export async function createA3Fixture(options: {
         client: { session: { messages: async () => { throw new Error("A3 forbids the v1 SDK on the actual side") } },
             tui: { showToast: async () => {} } } as any,
         readPolicyView: services.toolBridge.readPolicyView, commitPolicyGraph: services.toolBridge.commitPolicyGraph,
-        ...(runtime.staleStatus ? { withdrawStaleStatus: runtime.staleStatus } : {}) }
+        ...(runtime.staleStatus ? { bindStaleStatus: runtime.staleStatus } : {}) }
     /** Cold fix: publish the lazily built stored-row index through its production path. */
     const primeIndex = () => primeRowIndex(services.rowIndex, sid, (boundary) => core.domain.view(sid, { presented: false, boundary: boundary as never, bodies: true }),
         () => core.domain.bodies(sid, undefined, { presented: false }))

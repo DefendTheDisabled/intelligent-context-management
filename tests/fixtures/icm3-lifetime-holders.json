@@ -643,19 +643,19 @@
   },
   {
    "file": "request-driver.ts",
-   "name": "appliedRow",
+   "name": "writes",
    "kind": "WeakMap",
    "scope": "createIcmV2RequestDriver",
    "disposition": "entry-keyed",
-   "reason": "WeakMap<entry>"
+   "reason": "CP-ctx-094 C-2 r19 (merged in trial.4): a WeakMap by entry of per-key store counts; a set-aside entry's counts are unreachable from its successor"
   },
   {
    "file": "request-driver.ts",
-   "name": "composedAt",
+   "name": "withdrawing",
    "kind": "WeakMap",
    "scope": "createIcmV2RequestDriver",
-   "disposition": "object-keyed",
-   "reason": "WeakMap<notice>"
+   "disposition": "entry-keyed",
+   "reason": "CP-ctx-094 C-2 r19 (merged in trial.4): a WeakMap by entry of the withdrawal in flight per key; a successor's stores never wait on an ended entry's withdrawal"
   },
   {
    "file": "request-driver.ts",

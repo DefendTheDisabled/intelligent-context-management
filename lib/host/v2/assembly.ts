@@ -343,6 +343,6 @@ export async function assembleIcmV2Driver(
         throw error
     }
     const staleStatus = noticeWithdraw &&
-        ((sessionID: string, row: string) => driver.withdrawStaleStatus(sessionID as Session.ID, row, noticeWithdraw))
+        ((sessionID: string, policy: SessionState, row: string) => driver.bindStaleStatus(sessionID as Session.ID, policy, row, noticeWithdraw))
     return { owner, driver, appliedCalls, observation, dispose, instructionRefresh, staleStatus }
 }

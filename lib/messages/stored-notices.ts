@@ -64,9 +64,6 @@ export async function storePreparedNotice(
         if (result === "stored" || result === "existing") {
             for (const shown of notice.shown) shown()
             logger.debug("ICM notice stored", { key: notice.key, result })
-        } else if (result === "withheld") {
-            // CP-ctx-094 C-2: never shown, so no first-sight or latch callback runs.
-            logger.debug("ICM notice withheld", { key: notice.key })
         } else {
             logger.error("ICM notice storage refused", { key: notice.key, result })
         }

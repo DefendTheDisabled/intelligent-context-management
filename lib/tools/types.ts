@@ -35,9 +35,11 @@ export interface ManageToolContext {
      */
     refreshInstructions?: import("../host/v2/instruction-refresh").InstructionRefresh
     /**
-     * CP-ctx-094 C-2: present only on a host with Core's `session.withdrawNotice` (CP-ocp-124). After its own accepted
-     * application of a non-empty queue, execute-management withdraws the bare status ICM stored while preparing this
-     * response, while it still waits. Total: never throws.
+     * CP-ctx-094 C-2: present only on a host with Core's `session.withdrawNotice` (CP-ocp-124). execute-management binds
+     * it synchronously before its application begins, with the policy it applies to and its own row (messageID); after
+     * its own accepted application of a non-empty queue it calls the returned function, which withdraws the bare status
+     * ICM stored and settled while preparing this response, while it still waits. Undefined: nothing to withdraw. The
+     * returned function never throws.
      */
-    withdrawStaleStatus?: (sessionID: string, messageID: string) => Promise<void>
+    bindStaleStatus?: (sessionID: string, policy: SessionState, messageID: string) => (() => Promise<void>) | undefined
 }

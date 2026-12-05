@@ -120,9 +120,12 @@ export function noticeDependencyKeys(notice: SessionState["noticeDelivery"]): Se
 export function retainNoticeReceiptRows<T>(
     rows: Map<string, T>,
     notice: SessionState["noticeDelivery"],
+    storing?: { has(key: string): boolean },
 ) {
     const keep = noticeDependencyKeys(notice)
-    for (const key of rows.keys()) if (!keep.has(key)) rows.delete(key)
+    // A key another store is still writing keeps its receipt: that store's shown callbacks may yet bind a slot or
+    // lifetime to it (CP-ctx-094 review r16 S1).
+    for (const key of rows.keys()) if (!keep.has(key) && !storing?.has(key)) rows.delete(key)
 }
 
 /** Per-row policy and notice capture, not a second loader or presentation layer.
@@ -208,15 +211,29 @@ export function createIcmV2RequestDriver(options: {
     >()
     const zeroings = new WeakMap<IcmV2OwnerSession, number>()
     const noticeRows = new WeakMap<IcmV2OwnerSession, Map<string, NoticeReceipt>>()
-    /** CP-ctx-094 C-2: the preparation notices stored for the latest row, each with the receipt Core returned and the text
-     * that receipt holds, and the row whose own execute-management applied a queue. Process memory only: a restart
-     * forgets both, and the stale status then shows once, as before C-2. */
-    const rowNotices = new WeakMap<IcmV2OwnerSession, { row: string; notices: Map<string, { id: string; text: string | undefined }> }>()
-    /** With the row, how many ICM applications the entry had begun when its execute-management's application had
-     * completed: a notice composed before then predates it (DeepSeek F3). */
-    const appliedRow = new WeakMap<IcmV2OwnerSession, { row: string; begun: number }>()
-    /** How many ICM applications the entry had begun when each captured notice's composition started. */
-    const composedAt = new WeakMap<PreparedIcmNotice, number>()
+    /** CP-ctx-094 C-2: the preparation notices stored for the latest row, each with the receipt Core returned and the
+     * text that receipt holds. Process memory only: a restart forgets it, and the stale status then shows once, as before
+     * C-2. */
+    type RowNotice = { id: string; text: string | undefined }
+    /** A notice `bindStaleStatus` found settled, with how many writes of its key had begun then. */
+    type SettledNotice = { key: string; record: RowNotice; begun: number }
+    const rowNotices = new WeakMap<IcmV2OwnerSession, { row: string; notices: Map<string, RowNotice> }>()
+    /** Per entry and notice key: how many stores are running (`running`; Core's receipt is recorded before the draft's
+     * shown callbacks run, and a callback can bind a cadence slot or lifetime to that key: CP-ctx-094 reviews r15, r16
+     * S1) and how many have begun (`begun`, monotone, so a write that starts and ends between two looks is still seen).
+     * Kept for the latest row's keys and any key still being written. */
+    type KeyWrites = { running: number; begun: number }
+    const writes = new WeakMap<IcmV2OwnerSession, Map<string, KeyWrites>>()
+    const writesOf = (entry: IcmV2OwnerSession) => {
+        let keys = writes.get(entry)
+        if (!keys) writes.set(entry, keys = new Map())
+        return keys
+    }
+    /** A key being written, for the receipt trim: it keeps a receipt another store's callbacks may yet bind. */
+    const beingWritten = (entry: IcmV2OwnerSession) => ({ has: (key: string) => (writes.get(entry)?.get(key)?.running ?? 0) > 0 })
+    /** The withdrawal in flight for a key, per entry: a store of that key waits for it, so Core sees the withdrawal first and
+     * admits the new write as a new copy, never handing it the copy being withdrawn (review r17). */
+    const withdrawing = new WeakMap<IcmV2OwnerSession, Map<string, Promise<unknown>>>()
     /** A request's notice first-sight probe and (CP-ctx-081 C-2) Core's source map and `project` facts, kept from
      * `project` to the same preparation's `prepared`. Keyed by the request's MESSAGE LIST, not the request object:
      * when Core's max-tokens refit changes the output limit it hands `prepared` a new request object over the same
@@ -290,22 +307,69 @@ export function createIcmV2RequestDriver(options: {
             }
         }
     }
+    /**
+     * CP-ctx-094 C-2: decides, once, one notice of the execute's own row that `bindStaleStatus` found settled before that
+     * execute's application began. Withdraws it, by its exact receipt and key, only while it is still that same record of
+     * that row, no write of its key has begun since the binding (one running or finished, recorded or not), Core's admitted
+     * text is the bare figure, and no cadence slot or checkpoint/management lifetime names its key (its receipt is then that slot's or lifetime's
+     * first-sight evidence: review r12 B1). Anything else stays as it was: in every overlap the figure is kept, and shows
+     * once at most. False, deciding nothing, once the entry or the policy the execute bound is no longer current (a
+     * replacement: set-aside, re-enrollment, cold restore).
+     */
+    const decideStale = async (sessionID: Session.ID, entry: IcmV2OwnerSession, policy: SessionState, withdraw: NoticeWithdraw,
+        row: string, candidate: SettledNotice): Promise<boolean> => {
+        if (!current(sessionID, entry, policy)) return false
+        const { key, record, begun } = candidate
+        const held = rowNotices.get(entry)
+        if (held?.notices.get(key) !== record || (writes.get(entry)?.get(key)?.begun ?? 0) !== begun) {
+            logger(sessionID).debug("ICM stale status kept: its notice changed after the execute began", { key })
+            return true
+        }
+        held.notices.delete(key)
+        if (record.text === undefined) {
+            logger(sessionID).debug("ICM stale status kept: Core returned no notice text", { key })
+            return true
+        }
+        if (!isBareContextStatus(record.text)) return true
+        if (noticeDependencyKeys(policy.noticeDelivery).has(key)) {
+            logger(sessionID).debug("ICM stale status kept: a notice lifetime depends on it", { key })
+            return true
+        }
+        const started = Date.now()
+        const inflight = withdraw({ sessionID, noticeID: record.id, key })
+        const pending = withdrawing.get(entry) ?? new Map<string, Promise<unknown>>()
+        withdrawing.set(entry, pending)
+        pending.set(key, inflight)
+        let outcome: Awaited<typeof inflight>
+        try { outcome = await inflight } finally { pending.delete(key) }
+        const detail = { key, outcome, ms: Date.now() - started }
+        if (outcome === "withdrawn") {
+            const rows = noticeRows.get(entry)
+            for (const [stored, receipt] of [...rows ?? []]) if (receipt.id === record.id) rows!.delete(stored)
+            logger(sessionID).info("ICM stale status withdrawn", detail)
+        } else if (outcome === "delivered" || outcome === "absent") logger(sessionID).debug("ICM stale status not withdrawn", detail)
+        else if (outcome === "not-owner") logger(sessionID).warn("ICM stale status not withdrawn", detail)
+        // No result, or an error: Core may or may not have withdrawn it (CP-ocp-124 P-8; review r18 M1).
+        else logger(sessionID).warn("ICM stale status withdrawal not confirmed", detail)
+        return true
+    }
     const store = async (id: Session.ID, entry: IcmV2OwnerSession, notice?: PreparedIcmNotice) => {
         const policy = entry.policy!
         if (!current(id, entry, policy)) return
+        const key = notice?.key
+        // C-2 (review r17): a write of a key being withdrawn waits for that withdrawal, so Core never hands it the copy
+        // being withdrawn; Core then admits it anew (CP-ocp-124 P-9). The draft keeps the policy it was composed under:
+        // replaced meanwhile, it is dropped, as a store of a replaced policy always is (review r18). Native Core never
+        // stores a key twice while its execute runs (CP-ctx-094 section 8.13), so this is a cheap guard, not a path the
+        // runner produces.
+        const inflight = key ? withdrawing.get(entry)?.get(key) : undefined
+        if (inflight) {
+            logger(id).debug("ICM notice store waits for its key's withdrawal", { key })
+            await inflight.catch(() => undefined)
+            if (!current(id, entry, policy)) return
+        }
         policy.requestContext.store = async (input) => {
             if (!current(id, entry, policy)) throw new Error("ICM notice delivery lost its entry authority")
-            // CP-ctx-094 C-2: a bare status composed before its row's own execute-management applied a queue predates
-            // that application (a draft a retry reuses, or one a carrier change stores late). Never admit it: Core admits
-            // a withdrawn key anew (CP-ocp-124 P-9), and the next row composes the current figure. A capture composed
-            // after the application (a deferred take a later management tool runs, a floor suffix on a retry) is current
-            // and is stored as usual (DeepSeek F3); a write with no captured notice counts as composed before.
-            const row = preparationNoticeRow(input.key)
-            const applied = row === undefined ? undefined : appliedRow.get(entry)
-            const stamp = notice === undefined ? undefined : composedAt.get(notice)
-            if (applied !== undefined && applied.row === row && isBareContextStatus(input.text) &&
-                (stamp === undefined || stamp < applied.begun))
-                return "withheld"
             const receipt = await options.synthetic({
                 sessionID: id,
                 text: input.text,
@@ -320,20 +384,38 @@ export function createIcmV2RequestDriver(options: {
             rows.set(input.key, { id: receipt.id, kind: receipt.kind ?? "unknown" })
             noticeRows.set(entry, rows)
             // C-2: taken here, before `retainNoticeReceiptRows` trims the receipt map below (CP-ocp-124 consumer note 1).
+            const row = preparationNoticeRow(input.key)
             if (row !== undefined) {
                 let held = rowNotices.get(entry)
-                if (held?.row !== row) rowNotices.set(entry, held = { row, notices: new Map() })
+                if (held?.row !== row) {
+                    rowNotices.set(entry, held = { row, notices: new Map() })
+                    const keys = writes.get(entry)
+                    for (const [written, count] of [...keys ?? []])
+                        if (count.running === 0 && preparationNoticeRow(written) !== row) keys!.delete(written)
+                }
                 held.notices.set(input.key, { id: receipt.id,
                     text: typeof receipt.payload?.text === "string" ? receipt.payload.text : undefined })
             }
             return existing ? "existing" : "stored"
         }
-        await storePreparedNotice(policy, notice, logger(id))
+        // C-2: while this store runs, its key's receipt is not settled: its shown callbacks may still bind a slot or
+        // lifetime to it. An execute binding meanwhile leaves it, and it is kept (review r15).
+        const count = key ? writesOf(entry).get(key) ?? { running: 0, begun: 0 } : undefined
+        if (key && count) {
+            count.running++
+            count.begun++
+            writesOf(entry).set(key, count)
+        }
+        try {
+            await storePreparedNotice(policy, notice, logger(id))
+        } finally {
+            if (count) count.running--
+        }
         if (!current(id, entry, policy)) return
         // At most five cadence dependencies, including the two open lifetimes.
         // Lifecycle's targeted deletion/re-arm wiring remains an assembly gate.
         const rows = noticeRows.get(entry)
-        if (rows) retainNoticeReceiptRows(rows, policy.noticeDelivery)
+        if (rows) retainNoticeReceiptRows(rows, policy.noticeDelivery, beingWritten(entry))
     }
     const capture = async (
         event: IcmV2ContextEvent,
@@ -345,8 +427,6 @@ export function createIcmV2RequestDriver(options: {
         terminalAt?: IcmV2TerminalAt,
     ) => {
         const state = entry.policy!
-        // C-2 (DeepSeek F3): taken before the render, so an application begun during it counts as later.
-        const begunAtCapture = icmApplicationsBegun(entry)
         const rendered = await (afterFloor ? options.reconcileAfterFloor!(event, facts, entry) : options.reconcile(event, facts, entry, terminalAt))
         // F1-R1: a receipt decision begun across that await re-arms notices before injection reads them.
         const settling = settleIcmReceiptDecision(entry)
@@ -435,7 +515,6 @@ export function createIcmV2RequestDriver(options: {
                       shown: [],
                   }
                 : undefined)
-        if (captured) composedAt.set(captured, begunAtCapture)
         state.noticeDelivery.firstPreparation = false
         state.noticeDelivery.restartPhaseDue = false
         state.managementAppliedSinceNotice = false
@@ -1101,51 +1180,37 @@ export function createIcmV2RequestDriver(options: {
             }
         },
         /**
-         * CP-ctx-094 C-2 (Sean's DD-1). execute-management calls this after its own accepted application of a non-empty
-         * queue, before the tool returns, so before Core's next step boundary promotes what waits. Each notice ICM stored
-         * while preparing `row` whose admitted text is the bare status figure describes the context before that
-         * application: withdraw it by its exact receipt and key. A notice with anything else in it stays whole, as does
-         * one whose text Core did not return. So is a bare copy whose key a cadence slot or a checkpoint/management lifetime
-         * still names: Core's same-key dedupe can admit an earlier bare copy while ICM's draft (a phase restatement, say)
-         * bound that lifetime to the key, and the receipt is then its first-sight evidence, which gates the phase's exit
-         * (review r12 B1). Each notice is decided once; the row is remembered so a later write of its bare status is
-         * withheld (the store above). Never throws, retries or touches the applied queue: an outcome other than
-         * `withdrawn` leaves the notice as it was. A withdrawn receipt leaves pending tracking (CP-ocp-124 consumer note 2).
-         * Each dispatch first rechecks that the session's entry and its policy lifetime are still the ones this call began
-         * with (Astra item 6): a lifecycle reset, a re-enrollment or a set-aside between dispatches stops the loop, and
-         * what remains is left as it was.
+         * CP-ctx-094 C-2 (Sean's DD-1): bound by execute-management synchronously before its application begins, with the
+         * policy it applies to and its own row. Undefined, so nothing is withdrawn, when the session has no entry or its
+         * policy is not the one execute applies to. It takes, now, the notices ICM stored while preparing `row` that are
+         * settled: its store completed (Core acknowledged the write and its shown callbacks ran), no store of its key is
+         * running, and no second write of its key has begun. Each was composed before this binding, so before the
+         * application.
+         * The function returned is called after that execute's own accepted application of a non-empty queue, before the
+         * tool returns, so before Core's next step boundary promotes what waits; it decides each of those notices once
+         * (`decideStale`). Anything stored or written again after the binding, still being written, or written twice is
+         * kept: the simple-case rule withdraws only where that is provably right, since a figure kept shows once
+         * while a figure wrongly withdrawn is lost. Never throws, retries or touches the applied queue. A replaced entry or
+         * policy stops it before any dispatch; an in-place reset of the same policy does not.
          */
-        async withdrawStaleStatus(sessionID: Session.ID, row: string, withdraw: NoticeWithdraw): Promise<void> {
+        bindStaleStatus(sessionID: Session.ID, policy: SessionState, row: string, withdraw: NoticeWithdraw): (() => Promise<void>) | undefined {
             const entry = entryFor(sessionID)
-            if (!entry) return
-            const policy = entry.policy!
-            appliedRow.set(entry, { row, begun: icmApplicationsBegun(entry) })
+            if (!entry || entry.policy !== policy) return undefined
             const held = rowNotices.get(entry)
-            if (held?.row !== row) return
-            for (const [key, notice] of [...held.notices]) {
-                if (!current(sessionID, entry, policy)) {
-                    logger(sessionID).debug("ICM stale status withdrawal stopped: the session's entry changed", { key })
-                    return
-                }
-                if (notice.text === undefined) {
-                    logger(sessionID).debug("ICM stale status kept: Core returned no notice text", { key })
-                    continue
-                }
-                if (!isBareContextStatus(notice.text)) continue
-                held.notices.delete(key)
-                if (noticeDependencyKeys(policy.noticeDelivery).has(key)) {
-                    logger(sessionID).debug("ICM stale status kept: a notice lifetime depends on it", { key })
-                    continue
-                }
-                const started = Date.now()
-                const outcome = await withdraw({ sessionID, noticeID: notice.id, key })
-                const detail = { key, outcome, ms: Date.now() - started }
-                if (outcome === "withdrawn") {
-                    const rows = noticeRows.get(entry)
-                    for (const [stored, receipt] of [...rows ?? []]) if (receipt.id === notice.id) rows!.delete(stored)
-                    logger(sessionID).info("ICM stale status withdrawn", detail)
-                } else if (outcome === "delivered" || outcome === "absent") logger(sessionID).debug("ICM stale status not withdrawn", detail)
-                else logger(sessionID).warn("ICM stale status not withdrawn", detail)
+            const counts = writes.get(entry)
+            const settled: SettledNotice[] = held?.row === row
+                ? [...held.notices].flatMap(([key, record]) => {
+                    const count = counts?.get(key)
+                    return (count?.running ?? 0) > 0 || (count?.begun ?? 0) > 1 ? []
+                        : [{ key, record, begun: count?.begun ?? 0 }]
+                })
+                : []
+            return async () => {
+                for (const candidate of settled)
+                    if (!await decideStale(sessionID, entry, policy, withdraw, row, candidate)) {
+                        logger(sessionID).debug("ICM stale status withdrawal stopped: the session's entry changed", { key: candidate.key })
+                        return
+                    }
             }
         },
         /** Bounded metadata only; no captured text is exposed. */
