@@ -259,6 +259,9 @@ export async function assembleIcmV2Driver(
                 // CP-ctx-103 review F1: an aged receipt may be an interrupted request's, not this one's; admit it
                 // as an unpaired event is admitted before contributing, and keep it paired if Core still agrees.
                 if (!paired || claim === "aged") {
+                    // An aged receipt can be its own cold preparation's, still publishing the entry: wait for it,
+                    // as the fresh path below does, before admitting (review r3 R-A). A failed one admits nothing.
+                    if (paired) await owner.waitForCold(event.sessionID).catch(() => {})
                     const entry = getSlot(event.sessionID), policy = entry?.policy
                     if (!entry || !policy) return // never owned, or already parked
                     // A warm slot without this request's owned preparation can be

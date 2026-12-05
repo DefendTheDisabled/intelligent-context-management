@@ -24,8 +24,8 @@ trial.2.
   the session was taken over since ICM's state began, ICM's own taking-back elsewhere included. It adds nothing
   to the session's requests; its management tools answer that ICM is not managing the session; a state write
   already under way, which OpenCode refuses because its base is out of date, writes nothing rather than reading
-  the other plugin's state; and `icm-cmd context-status` and `enumerate` answer that ICM has no state for the
-  session. Before, only a handover to native compaction was recognized, and an owner that had taken the session
+  the other plugin's state; an `icm-cmd init-management` or `reset` begun before writes nothing in the later
+  tenure; and `icm-cmd context-status` and `enumerate` answer that ICM has no state for the session. Before, only a handover to native compaction was recognized, and an owner that had taken the session
   over after the handover was not.
 - **A session ICM took over.** ICM starts afresh from the takeover. The earlier owner's records and accounting
   stay in the session's history and are left out of ICM's management and accounting, also after an undo that

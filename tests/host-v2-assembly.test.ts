@@ -260,6 +260,30 @@ test("CP-103 review F1: an aged preparation receipt is re-admitted against Core 
     } finally { setContextReceiptTrustForTests() }
 })
 
+test("CP-103 review r3 R-A: an aged receipt waits for its own cold preparation, as a fresh one does", async () => {
+    for (const trust of [undefined, 0] as const) {
+        // undefined: the ordinary 30 s window (control); 0: every receipt is aged.
+        setContextReceiptTrustForTests(trust)
+        try {
+            const held = deferred()
+            const h = await harness({ restore: () => held.promise }), runtime = (await h.setup())!
+            try {
+                await h.core.drive.enroll(facts())
+                const preparing = runtime.owner.registration.hooks.preRender(facts()) // cold: its restore is held
+                await new Promise((done) => setTimeout(done, 10))
+                assert.equal(runtime.owner.sessions.get(SESSION)?.policy ?? undefined, undefined, "the entry is not yet published")
+                const event = h.makeEvent("msg_ra_cold")
+                const contributing = h.context(event)
+                await new Promise((done) => setTimeout(done, 10))
+                held.resolve()
+                await preparing
+                await contributing
+                assert.equal(event.system.length, 2, `trust ${trust ?? "default"}: the receipt waits and ICM contributes`)
+            } finally { held.resolve(); await runtime.dispose() }
+        } finally { setContextReceiptTrustForTests() }
+    }
+})
+
 test("P2 admission: paired owned retries cost no admission read and preserve the row clock", async () => {
     const h = await harness(), runtime = (await h.setup())!
     try {

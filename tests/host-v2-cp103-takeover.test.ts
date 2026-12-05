@@ -21,7 +21,7 @@ import { createIcmV2CommandServices } from "../lib/host/v2/command-services"
 import { decodeIcmV2State, encodeIcmV2State } from "../lib/host/v2/state"
 import { createShellEnvironment, shellMayReceiveIpc } from "../lib/host/v2/shell"
 import { createIcmIpcServer } from "../lib/ipc-server"
-import { harness, id, initialRows } from "./host-v2-services-fixture"
+import { harness, id, initialRows, row as storedRow } from "./host-v2-services-fixture"
 
 // One session's history after ICM -> (same-owner handover at 2, return) -> ICM's commit and block at 4 ->
 // ICM handover at 9 -> F takes over at 10, hands over at 11 -> ICM takes over at 12 -> a rewind removed
@@ -404,6 +404,47 @@ test("CP-103 review F2: a command's policy read after ICM took the session back 
         await assert.rejects(commands.readMessages(SESSION), /superseded/)
         assert.equal(h.owner.sessions.has(SESSION), false, "the earlier tenure's entry, open phase included, is set aside")
     } finally { for (const handle of handles) await handle.dispose(); await h.close() }
+})
+
+test("CP-103 review r3 R-B: a command authorized in an earlier lifetime writes nothing into a later tenure, marks undone or not", async () => {
+    for (const arm of ["owned", "retaken, marks undone"] as const) {
+        const h = await harness()
+        let handles: { dispose(): Promise<void> }[] = []
+        try {
+            const call = "call_cp103_rb"
+            h.core.drive.append(storedRow(h.core.drive.snapshot().clock + 1, "cp103_rb", "assistant", { content: [{
+                type: "tool", id: call, name: "shell", state: { status: "running", input: { command: "icm-cmd init-management" }, metadata: {} },
+                time: { created: 1000, ran: 1000 } }] }))
+            await h.prepare()
+            const commands = commandsFor(h)
+            await commands.readMessages(SESSION)
+            const authority = await commands.authorize({ command: "init-management", args: [], sessionId: SESSION,
+                shellSource: "tool", messageID: id("cp103_rb"), invokerCallId: call })
+            if (arm !== "owned") {
+                const first = await h.core.drive.handover()
+                assert.ok(first)
+                await h.releaseOwnerPlace()
+                const z = await otherOwner(h.core, "fixture-z")
+                assert.equal(await h.core.drive.enroll(facts()), true)
+                assert.ok(await h.core.drive.handover())
+                await z.dispose()
+                handles = [await otherOwner(h.core, "icm")] // ICM's new tenure, elsewhere
+                assert.equal(await h.core.drive.enroll(facts()), true)
+                await h.core.drive.revert(first!.boundary.seq) // the undo removes both marks; the tenure stays
+                const view = await raw(h.core)
+                assert.equal(view.rows.some((item) => item.type === "compaction"), false, "no mark survives")
+                assert.equal(view.owner, "icm")
+            }
+            const before = (await raw(h.core)).state
+            const persisted = await authority.persistCandidate("init-management", { session: { contextAwareness: { activated: true } } } as any)
+            if (arm === "owned") assert.equal(persisted, true, "control: the same lifetime's command lands")
+            else {
+                assert.equal(persisted, false, "the earlier lifetime's command is refused")
+                assert.deepEqual((await raw(h.core)).state, before, "nothing written into the new tenure")
+                assert.equal(h.owner.sessions.has(SESSION), false, "the earlier lifetime is set aside")
+            }
+        } finally { for (const handle of handles) await handle.dispose(); await h.close() }
+    }
 })
 
 test("CP-103 review F3: a read-only command answers only while Core shows this lifetime managing the session", async () => {

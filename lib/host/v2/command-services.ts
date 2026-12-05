@@ -232,6 +232,9 @@ export function createIcmV2CommandServices(options: {
                         const view = await context.view(sessionID, { presented: false, boundary: "latest" })
                         check()
                         if (view.owner !== "icm") return false
+                        // CP-ctx-103 review r3 R-B: as the event writer (C11), an earlier lifetime's command composes
+                        // nothing into a later tenure; the invoker proof alone cannot tell once an undo removed the marks.
+                        if (takenOverSince(view, entry.accounting?.enrolledSeq)) { captureHandoverRefusal(context, sessionID)?.(); return false }
                         const loaded = await loadIcmV2State(context, sessionID, view)
                         check()
                         if (loaded.resetOwed || loaded.normalizations.length) return false // lifecycle/settlement owns the owed repair
