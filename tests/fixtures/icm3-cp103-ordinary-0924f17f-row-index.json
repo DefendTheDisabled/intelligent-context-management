@@ -1,0 +1,612 @@
+{
+ "provenance": "Recorded by tests/host-v2-cp103-ordinary.test.ts run at ICM 0924f17f (git archive, its own fixture and code) on C0 21e32117e2 with ICM_TEST_ROW_INDEX=1 (the stored-row index on, the full index's second mode), Dec 5 2026, Partner-Opus ses_dc1a1d107ffe",
+ "allow": [
+  {
+   "name": "seed",
+   "reads": {
+    "view": 2,
+    "bodies": 2,
+    "allBodies": 1,
+    "readings": 0,
+    "reconcile": 1,
+    "afterFloor": 0
+   },
+   "commits": [
+    {
+     "author": "preparation",
+     "kinds": [],
+     "state": true,
+     "template": false
+    }
+   ],
+   "figure": 11919,
+   "overTrigger": true,
+   "system": 2,
+   "tail": "9ed342d3915101a99101a6943e131df29c9e6286ad0cf8692cc12345c5961905",
+   "messages": 8,
+   "records": [],
+   "revision": 7,
+   "notices": [],
+   "writes": 0,
+   "phase": true,
+   "staged": 0
+  },
+  {
+   "name": "stage",
+   "reads": {
+    "view": 2,
+    "bodies": 4,
+    "allBodies": 1,
+    "readings": 0,
+    "reconcile": 1,
+    "afterFloor": 0
+   },
+   "commits": [],
+   "records": [],
+   "revision": 7,
+   "notices": [],
+   "writes": 0,
+   "phase": true,
+   "staged": 1
+  },
+  {
+   "name": "project",
+   "reads": {
+    "view": 1,
+    "bodies": 4,
+    "allBodies": 0,
+    "readings": 0,
+    "reconcile": 1,
+    "afterFloor": 0
+   },
+   "commits": [],
+   "figure": 11058,
+   "overTrigger": true,
+   "system": 2,
+   "tail": "793d4f705e011363a25ecacbcf6f8099f975abcc03fafae0a2e728459dcad8b9",
+   "messages": 9,
+   "records": [],
+   "revision": 7,
+   "notices": [],
+   "writes": 0,
+   "phase": true,
+   "staged": 1
+  },
+  {
+   "name": "floor",
+   "reads": {
+    "view": 0,
+    "bodies": 0,
+    "allBodies": 0,
+    "readings": 0,
+    "reconcile": 0,
+    "afterFloor": 0
+   },
+   "commits": [],
+   "floor": "commit",
+   "records": [
+    "{\"kind\":\"carrier\",\"anchor\":\"msg_body\",\"text\":106,\"meta\":{\"kind\":\"exact-compress\",\"blockId\":1},\"retired\":null,\"createdSeq\":9}",
+    "{\"kind\":\"omit\",\"intervals\":[{\"lo\":2,\"hi\":2}],\"meta\":{\"kind\":\"exact-compress\"},\"retired\":null,\"createdSeq\":9}",
+    "{\"kind\":\"replace\",\"field\":\"tool.output\",\"target\":{\"messageID\":\"msg_spare\",\"callID\":\"call_spare\"},\"value\":464,\"meta\":{\"kind\":\"withholding\",\"tier\":\"rerun-safe\",\"withheldTokens\":18600},\"retired\":null,\"createdSeq\":9}"
+   ],
+   "revision": 9,
+   "notices": [],
+   "writes": 0,
+   "phase": true,
+   "staged": 1
+  },
+  {
+   "name": "rerender",
+   "reads": {
+    "view": 5,
+    "bodies": 3,
+    "allBodies": 0,
+    "readings": 0,
+    "reconcile": 0,
+    "afterFloor": 1
+   },
+   "commits": [
+    {
+     "author": "preparation",
+     "kinds": [],
+     "state": true,
+     "template": false
+    }
+   ],
+   "figure": 6748,
+   "overTrigger": true,
+   "system": 2,
+   "tail": "e5e6d5eb87b77e8b9b73d0daac0cf7ab895ba53c34289c2fc568fc69e2216d85",
+   "messages": 10,
+   "records": [
+    "{\"kind\":\"carrier\",\"anchor\":\"msg_body\",\"text\":106,\"meta\":{\"kind\":\"exact-compress\",\"blockId\":1},\"retired\":null,\"createdSeq\":9}",
+    "{\"kind\":\"omit\",\"intervals\":[{\"lo\":2,\"hi\":2}],\"meta\":{\"kind\":\"exact-compress\"},\"retired\":null,\"createdSeq\":9}",
+    "{\"kind\":\"replace\",\"field\":\"tool.output\",\"target\":{\"messageID\":\"msg_spare\",\"callID\":\"call_spare\"},\"value\":464,\"meta\":{\"kind\":\"withholding\",\"tier\":\"rerun-safe\",\"withheldTokens\":18600},\"retired\":null,\"createdSeq\":9}"
+   ],
+   "revision": 10,
+   "notices": [],
+   "writes": 0,
+   "phase": true,
+   "staged": 0
+  },
+  {
+   "name": "retry",
+   "reads": {
+    "view": 0,
+    "bodies": 1,
+    "allBodies": 0,
+    "readings": 0,
+    "reconcile": 0,
+    "afterFloor": 0
+   },
+   "commits": [],
+   "figure": 6748,
+   "overTrigger": true,
+   "system": 2,
+   "tail": "e5e6d5eb87b77e8b9b73d0daac0cf7ab895ba53c34289c2fc568fc69e2216d85",
+   "messages": 10,
+   "records": [
+    "{\"kind\":\"carrier\",\"anchor\":\"msg_body\",\"text\":106,\"meta\":{\"kind\":\"exact-compress\",\"blockId\":1},\"retired\":null,\"createdSeq\":9}",
+    "{\"kind\":\"omit\",\"intervals\":[{\"lo\":2,\"hi\":2}],\"meta\":{\"kind\":\"exact-compress\"},\"retired\":null,\"createdSeq\":9}",
+    "{\"kind\":\"replace\",\"field\":\"tool.output\",\"target\":{\"messageID\":\"msg_spare\",\"callID\":\"call_spare\"},\"value\":464,\"meta\":{\"kind\":\"withholding\",\"tier\":\"rerun-safe\",\"withheldTokens\":18600},\"retired\":null,\"createdSeq\":9}"
+   ],
+   "revision": 10,
+   "notices": [],
+   "writes": 0,
+   "phase": true,
+   "staged": 0
+  },
+  {
+   "name": "next",
+   "reads": {
+    "view": 1,
+    "bodies": 3,
+    "allBodies": 0,
+    "readings": 0,
+    "reconcile": 1,
+    "afterFloor": 0
+   },
+   "commits": [],
+   "figure": 6006,
+   "overTrigger": true,
+   "system": 2,
+   "tail": "4ecb3de538015d0d9e72b8d5151ed17747ceb427e49351606100688050922d60",
+   "messages": 8,
+   "records": [
+    "{\"kind\":\"carrier\",\"anchor\":\"msg_body\",\"text\":106,\"meta\":{\"kind\":\"exact-compress\",\"blockId\":1},\"retired\":null,\"createdSeq\":9}",
+    "{\"kind\":\"omit\",\"intervals\":[{\"lo\":2,\"hi\":2}],\"meta\":{\"kind\":\"exact-compress\"},\"retired\":null,\"createdSeq\":9}",
+    "{\"kind\":\"replace\",\"field\":\"tool.output\",\"target\":{\"messageID\":\"msg_spare\",\"callID\":\"call_spare\"},\"value\":464,\"meta\":{\"kind\":\"withholding\",\"tier\":\"rerun-safe\",\"withheldTokens\":18600},\"retired\":null,\"createdSeq\":9}"
+   ],
+   "revision": 10,
+   "notices": [],
+   "writes": 0,
+   "phase": true,
+   "staged": 0
+  },
+  {
+   "name": "after-response",
+   "reads": {
+    "view": 1,
+    "bodies": 4,
+    "allBodies": 0,
+    "readings": 0,
+    "reconcile": 1,
+    "afterFloor": 0
+   },
+   "commits": [],
+   "figure": 12358,
+   "overTrigger": true,
+   "system": 2,
+   "tail": "f034b88f6c1cf8a1103906b38951b44cc6932abb25e1211354ce2c75ed149b64",
+   "messages": 9,
+   "records": [
+    "{\"kind\":\"carrier\",\"anchor\":\"msg_body\",\"text\":106,\"meta\":{\"kind\":\"exact-compress\",\"blockId\":1},\"retired\":null,\"createdSeq\":9}",
+    "{\"kind\":\"omit\",\"intervals\":[{\"lo\":2,\"hi\":2}],\"meta\":{\"kind\":\"exact-compress\"},\"retired\":null,\"createdSeq\":9}",
+    "{\"kind\":\"replace\",\"field\":\"tool.output\",\"target\":{\"messageID\":\"msg_spare\",\"callID\":\"call_spare\"},\"value\":464,\"meta\":{\"kind\":\"withholding\",\"tier\":\"rerun-safe\",\"withheldTokens\":18600},\"retired\":null,\"createdSeq\":9}"
+   ],
+   "revision": 10,
+   "notices": [],
+   "writes": 0,
+   "phase": true,
+   "staged": 0
+  },
+  {
+   "name": "late-project",
+   "reads": {
+    "view": 1,
+    "bodies": 3,
+    "allBodies": 0,
+    "readings": 0,
+    "reconcile": 1,
+    "afterFloor": 0
+   },
+   "commits": [],
+   "figure": 12358,
+   "overTrigger": true,
+   "system": 2,
+   "tail": "f034b88f6c1cf8a1103906b38951b44cc6932abb25e1211354ce2c75ed149b64",
+   "messages": 9,
+   "records": [
+    "{\"kind\":\"carrier\",\"anchor\":\"msg_body\",\"text\":106,\"meta\":{\"kind\":\"exact-compress\",\"blockId\":1},\"retired\":null,\"createdSeq\":9}",
+    "{\"kind\":\"omit\",\"intervals\":[{\"lo\":2,\"hi\":2}],\"meta\":{\"kind\":\"exact-compress\"},\"retired\":null,\"createdSeq\":9}",
+    "{\"kind\":\"replace\",\"field\":\"tool.output\",\"target\":{\"messageID\":\"msg_spare\",\"callID\":\"call_spare\"},\"value\":464,\"meta\":{\"kind\":\"withholding\",\"tier\":\"rerun-safe\",\"withheldTokens\":18600},\"retired\":null,\"createdSeq\":9}"
+   ],
+   "revision": 10,
+   "notices": [],
+   "writes": 0,
+   "phase": true,
+   "staged": 0
+  },
+  {
+   "name": "late-floor",
+   "reads": {
+    "view": 0,
+    "bodies": 0,
+    "allBodies": 0,
+    "readings": 0,
+    "reconcile": 0,
+    "afterFloor": 0
+   },
+   "commits": [],
+   "floor": "none",
+   "records": [
+    "{\"kind\":\"carrier\",\"anchor\":\"msg_body\",\"text\":106,\"meta\":{\"kind\":\"exact-compress\",\"blockId\":1},\"retired\":null,\"createdSeq\":9}",
+    "{\"kind\":\"omit\",\"intervals\":[{\"lo\":2,\"hi\":2}],\"meta\":{\"kind\":\"exact-compress\"},\"retired\":null,\"createdSeq\":9}",
+    "{\"kind\":\"replace\",\"field\":\"tool.output\",\"target\":{\"messageID\":\"msg_spare\",\"callID\":\"call_spare\"},\"value\":464,\"meta\":{\"kind\":\"withholding\",\"tier\":\"rerun-safe\",\"withheldTokens\":18600},\"retired\":null,\"createdSeq\":9}"
+   ],
+   "revision": 10,
+   "notices": [],
+   "writes": 0,
+   "phase": true,
+   "staged": 0
+  },
+  {
+   "name": "recovery",
+   "reads": {
+    "view": 1,
+    "bodies": 3,
+    "allBodies": 0,
+    "readings": 0,
+    "reconcile": 1,
+    "afterFloor": 0
+   },
+   "commits": [],
+   "figure": 12358,
+   "overTrigger": true,
+   "system": 2,
+   "tail": "f034b88f6c1cf8a1103906b38951b44cc6932abb25e1211354ce2c75ed149b64",
+   "messages": 9,
+   "records": [
+    "{\"kind\":\"carrier\",\"anchor\":\"msg_body\",\"text\":106,\"meta\":{\"kind\":\"exact-compress\",\"blockId\":1},\"retired\":null,\"createdSeq\":9}",
+    "{\"kind\":\"omit\",\"intervals\":[{\"lo\":2,\"hi\":2}],\"meta\":{\"kind\":\"exact-compress\"},\"retired\":null,\"createdSeq\":9}",
+    "{\"kind\":\"replace\",\"field\":\"tool.output\",\"target\":{\"messageID\":\"msg_spare\",\"callID\":\"call_spare\"},\"value\":464,\"meta\":{\"kind\":\"withholding\",\"tier\":\"rerun-safe\",\"withheldTokens\":18600},\"retired\":null,\"createdSeq\":9}"
+   ],
+   "revision": 10,
+   "notices": [],
+   "writes": 0,
+   "phase": true,
+   "staged": 0
+  }
+ ],
+ "refuse": [
+  {
+   "name": "seed",
+   "reads": {
+    "view": 2,
+    "bodies": 2,
+    "allBodies": 1,
+    "readings": 0,
+    "reconcile": 1,
+    "afterFloor": 0
+   },
+   "commits": [
+    {
+     "author": "preparation",
+     "kinds": [],
+     "state": true,
+     "template": false
+    }
+   ],
+   "figure": 10025,
+   "overTrigger": true,
+   "system": 2,
+   "tail": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+   "messages": 6,
+   "records": [],
+   "revision": 7,
+   "notices": [
+    "prep:msg_ord_seed"
+   ],
+   "writes": 1,
+   "phase": true,
+   "staged": 0
+  },
+  {
+   "name": "stage",
+   "reads": {
+    "view": 2,
+    "bodies": 6,
+    "allBodies": 1,
+    "readings": 0,
+    "reconcile": 1,
+    "afterFloor": 0
+   },
+   "commits": [],
+   "records": [],
+   "revision": 7,
+   "notices": [
+    "prep:msg_ord_seed"
+   ],
+   "writes": 1,
+   "phase": true,
+   "staged": 1
+  },
+  {
+   "name": "project",
+   "reads": {
+    "view": 1,
+    "bodies": 4,
+    "allBodies": 0,
+    "readings": 0,
+    "reconcile": 1,
+    "afterFloor": 0
+   },
+   "commits": [],
+   "figure": 12252,
+   "overTrigger": true,
+   "system": 2,
+   "tail": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+   "messages": 9,
+   "records": [],
+   "revision": 7,
+   "notices": [
+    "prep:msg_ord_seed"
+   ],
+   "writes": 1,
+   "phase": true,
+   "staged": 1
+  },
+  {
+   "name": "floor",
+   "reads": {
+    "view": 0,
+    "bodies": 0,
+    "allBodies": 0,
+    "readings": 0,
+    "reconcile": 0,
+    "afterFloor": 0
+   },
+   "commits": [],
+   "floor": "commit",
+   "records": [
+    "{\"kind\":\"carrier\",\"anchor\":\"msg_body\",\"text\":106,\"meta\":{\"kind\":\"exact-compress\",\"blockId\":1},\"retired\":null,\"createdSeq\":10}",
+    "{\"kind\":\"omit\",\"intervals\":[{\"lo\":2,\"hi\":2}],\"meta\":{\"kind\":\"exact-compress\"},\"retired\":null,\"createdSeq\":10}",
+    "{\"kind\":\"replace\",\"field\":\"tool.output\",\"target\":{\"messageID\":\"msg_spare\",\"callID\":\"call_spare\"},\"value\":464,\"meta\":{\"kind\":\"withholding\",\"tier\":\"rerun-safe\",\"withheldTokens\":18600},\"retired\":null,\"createdSeq\":10}"
+   ],
+   "revision": 10,
+   "notices": [
+    "prep:msg_ord_seed"
+   ],
+   "writes": 1,
+   "phase": true,
+   "staged": 1
+  },
+  {
+   "name": "rerender",
+   "reads": {
+    "view": 5,
+    "bodies": 3,
+    "allBodies": 0,
+    "readings": 0,
+    "reconcile": 0,
+    "afterFloor": 1
+   },
+   "commits": [
+    {
+     "author": "preparation",
+     "kinds": [],
+     "state": true,
+     "template": false
+    }
+   ],
+   "figure": 6244,
+   "overTrigger": true,
+   "system": 2,
+   "tail": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+   "messages": 8,
+   "records": [
+    "{\"kind\":\"carrier\",\"anchor\":\"msg_body\",\"text\":106,\"meta\":{\"kind\":\"exact-compress\",\"blockId\":1},\"retired\":null,\"createdSeq\":10}",
+    "{\"kind\":\"omit\",\"intervals\":[{\"lo\":2,\"hi\":2}],\"meta\":{\"kind\":\"exact-compress\"},\"retired\":null,\"createdSeq\":10}",
+    "{\"kind\":\"replace\",\"field\":\"tool.output\",\"target\":{\"messageID\":\"msg_spare\",\"callID\":\"call_spare\"},\"value\":464,\"meta\":{\"kind\":\"withholding\",\"tier\":\"rerun-safe\",\"withheldTokens\":18600},\"retired\":null,\"createdSeq\":10}"
+   ],
+   "revision": 11,
+   "notices": [
+    "prep:msg_ord_floor:floor",
+    "prep:msg_ord_seed"
+   ],
+   "writes": 2,
+   "phase": true,
+   "staged": 0
+  },
+  {
+   "name": "retry",
+   "reads": {
+    "view": 0,
+    "bodies": 1,
+    "allBodies": 0,
+    "readings": 0,
+    "reconcile": 0,
+    "afterFloor": 0
+   },
+   "commits": [],
+   "figure": 6244,
+   "overTrigger": true,
+   "system": 2,
+   "tail": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+   "messages": 8,
+   "records": [
+    "{\"kind\":\"carrier\",\"anchor\":\"msg_body\",\"text\":106,\"meta\":{\"kind\":\"exact-compress\",\"blockId\":1},\"retired\":null,\"createdSeq\":10}",
+    "{\"kind\":\"omit\",\"intervals\":[{\"lo\":2,\"hi\":2}],\"meta\":{\"kind\":\"exact-compress\"},\"retired\":null,\"createdSeq\":10}",
+    "{\"kind\":\"replace\",\"field\":\"tool.output\",\"target\":{\"messageID\":\"msg_spare\",\"callID\":\"call_spare\"},\"value\":464,\"meta\":{\"kind\":\"withholding\",\"tier\":\"rerun-safe\",\"withheldTokens\":18600},\"retired\":null,\"createdSeq\":10}"
+   ],
+   "revision": 11,
+   "notices": [
+    "prep:msg_ord_floor:floor",
+    "prep:msg_ord_seed"
+   ],
+   "writes": 2,
+   "phase": true,
+   "staged": 0
+  },
+  {
+   "name": "next",
+   "reads": {
+    "view": 1,
+    "bodies": 5,
+    "allBodies": 0,
+    "readings": 0,
+    "reconcile": 1,
+    "afterFloor": 0
+   },
+   "commits": [],
+   "figure": 7057,
+   "overTrigger": true,
+   "system": 2,
+   "tail": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+   "messages": 9,
+   "records": [
+    "{\"kind\":\"carrier\",\"anchor\":\"msg_body\",\"text\":106,\"meta\":{\"kind\":\"exact-compress\",\"blockId\":1},\"retired\":null,\"createdSeq\":10}",
+    "{\"kind\":\"omit\",\"intervals\":[{\"lo\":2,\"hi\":2}],\"meta\":{\"kind\":\"exact-compress\"},\"retired\":null,\"createdSeq\":10}",
+    "{\"kind\":\"replace\",\"field\":\"tool.output\",\"target\":{\"messageID\":\"msg_spare\",\"callID\":\"call_spare\"},\"value\":464,\"meta\":{\"kind\":\"withholding\",\"tier\":\"rerun-safe\",\"withheldTokens\":18600},\"retired\":null,\"createdSeq\":10}"
+   ],
+   "revision": 11,
+   "notices": [
+    "prep:msg_ord_floor:floor",
+    "prep:msg_ord_seed"
+   ],
+   "writes": 2,
+   "phase": true,
+   "staged": 0
+  },
+  {
+   "name": "after-response",
+   "reads": {
+    "view": 1,
+    "bodies": 4,
+    "allBodies": 0,
+    "readings": 0,
+    "reconcile": 1,
+    "afterFloor": 0
+   },
+   "commits": [],
+   "figure": 11525,
+   "overTrigger": true,
+   "system": 2,
+   "tail": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+   "messages": 10,
+   "records": [
+    "{\"kind\":\"carrier\",\"anchor\":\"msg_body\",\"text\":106,\"meta\":{\"kind\":\"exact-compress\",\"blockId\":1},\"retired\":null,\"createdSeq\":10}",
+    "{\"kind\":\"omit\",\"intervals\":[{\"lo\":2,\"hi\":2}],\"meta\":{\"kind\":\"exact-compress\"},\"retired\":null,\"createdSeq\":10}",
+    "{\"kind\":\"replace\",\"field\":\"tool.output\",\"target\":{\"messageID\":\"msg_spare\",\"callID\":\"call_spare\"},\"value\":464,\"meta\":{\"kind\":\"withholding\",\"tier\":\"rerun-safe\",\"withheldTokens\":18600},\"retired\":null,\"createdSeq\":10}"
+   ],
+   "revision": 11,
+   "notices": [
+    "prep:msg_ord_after",
+    "prep:msg_ord_floor:floor",
+    "prep:msg_ord_seed"
+   ],
+   "writes": 3,
+   "phase": true,
+   "staged": 0
+  },
+  {
+   "name": "late-project",
+   "reads": {
+    "view": 1,
+    "bodies": 5,
+    "allBodies": 0,
+    "readings": 0,
+    "reconcile": 1,
+    "afterFloor": 0
+   },
+   "commits": [],
+   "figure": 11653,
+   "overTrigger": true,
+   "system": 2,
+   "tail": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+   "messages": 11,
+   "records": [
+    "{\"kind\":\"carrier\",\"anchor\":\"msg_body\",\"text\":106,\"meta\":{\"kind\":\"exact-compress\",\"blockId\":1},\"retired\":null,\"createdSeq\":10}",
+    "{\"kind\":\"omit\",\"intervals\":[{\"lo\":2,\"hi\":2}],\"meta\":{\"kind\":\"exact-compress\"},\"retired\":null,\"createdSeq\":10}",
+    "{\"kind\":\"replace\",\"field\":\"tool.output\",\"target\":{\"messageID\":\"msg_spare\",\"callID\":\"call_spare\"},\"value\":464,\"meta\":{\"kind\":\"withholding\",\"tier\":\"rerun-safe\",\"withheldTokens\":18600},\"retired\":null,\"createdSeq\":10}"
+   ],
+   "revision": 11,
+   "notices": [
+    "prep:msg_ord_after",
+    "prep:msg_ord_floor:floor",
+    "prep:msg_ord_seed"
+   ],
+   "writes": 3,
+   "phase": true,
+   "staged": 0
+  },
+  {
+   "name": "late-floor",
+   "reads": {
+    "view": 0,
+    "bodies": 0,
+    "allBodies": 0,
+    "readings": 0,
+    "reconcile": 0,
+    "afterFloor": 0
+   },
+   "commits": [],
+   "floor": "none",
+   "records": [
+    "{\"kind\":\"carrier\",\"anchor\":\"msg_body\",\"text\":106,\"meta\":{\"kind\":\"exact-compress\",\"blockId\":1},\"retired\":null,\"createdSeq\":10}",
+    "{\"kind\":\"omit\",\"intervals\":[{\"lo\":2,\"hi\":2}],\"meta\":{\"kind\":\"exact-compress\"},\"retired\":null,\"createdSeq\":10}",
+    "{\"kind\":\"replace\",\"field\":\"tool.output\",\"target\":{\"messageID\":\"msg_spare\",\"callID\":\"call_spare\"},\"value\":464,\"meta\":{\"kind\":\"withholding\",\"tier\":\"rerun-safe\",\"withheldTokens\":18600},\"retired\":null,\"createdSeq\":10}"
+   ],
+   "revision": 11,
+   "notices": [
+    "prep:msg_ord_after",
+    "prep:msg_ord_floor:floor",
+    "prep:msg_ord_seed"
+   ],
+   "writes": 3,
+   "phase": true,
+   "staged": 0
+  },
+  {
+   "name": "recovery",
+   "reads": {
+    "view": 1,
+    "bodies": 3,
+    "allBodies": 0,
+    "readings": 0,
+    "reconcile": 1,
+    "afterFloor": 0
+   },
+   "commits": [],
+   "figure": 11653,
+   "overTrigger": true,
+   "system": 2,
+   "tail": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+   "messages": 11,
+   "records": [
+    "{\"kind\":\"carrier\",\"anchor\":\"msg_body\",\"text\":106,\"meta\":{\"kind\":\"exact-compress\",\"blockId\":1},\"retired\":null,\"createdSeq\":10}",
+    "{\"kind\":\"omit\",\"intervals\":[{\"lo\":2,\"hi\":2}],\"meta\":{\"kind\":\"exact-compress\"},\"retired\":null,\"createdSeq\":10}",
+    "{\"kind\":\"replace\",\"field\":\"tool.output\",\"target\":{\"messageID\":\"msg_spare\",\"callID\":\"call_spare\"},\"value\":464,\"meta\":{\"kind\":\"withholding\",\"tier\":\"rerun-safe\",\"withheldTokens\":18600},\"retired\":null,\"createdSeq\":10}"
+   ],
+   "revision": 11,
+   "notices": [
+    "prep:msg_ord_after",
+    "prep:msg_ord_floor:floor",
+    "prep:msg_ord_seed"
+   ],
+   "writes": 3,
+   "phase": true,
+   "staged": 0
+  }
+ ]
+}

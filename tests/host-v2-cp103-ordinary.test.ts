@@ -12,8 +12,12 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { readFileSync, writeFileSync } from "node:fs"
 import { createA3Fixture, hash } from "./host-v2-a3-phaseb-fixture"
+import { rowIndexByDefault } from "./instruments/icm3-s14-log"
 
-const EXPECTED = new URL("./fixtures/icm3-cp103-ordinary-0924f17f.json", import.meta.url)
+// The stored-row index changes which Core reads ICM issues, so each full-index mode has its own recording at 0924f17f.
+const EXPECTED = rowIndexByDefault()
+    ? new URL("./fixtures/icm3-cp103-ordinary-0924f17f-row-index.json", import.meta.url)
+    : new URL("./fixtures/icm3-cp103-ordinary-0924f17f.json", import.meta.url)
 
 async function scenario(carrier: "allow" | "refuse") {
     const h = await createA3Fixture({ carrier })
