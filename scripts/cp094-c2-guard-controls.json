@@ -1,0 +1,173 @@
+[
+  {
+    "id": "CP094-C2-execute-never-withdraws",
+    "file": "lib/tools/execute.ts",
+    "from": "if (applied.opCount > 0 && ctx.withdrawStaleStatus)",
+    "to": "if (false && ctx.withdrawStaleStatus)",
+    "tests": ["tests/host-v2-cp094-c2-stale-status.test.ts"],
+    "pattern": "^(POSITIVE:|PREFIX:|OPCOUNT exact)",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-execute-no-opcount-gate",
+    "file": "lib/tools/execute.ts",
+    "from": "if (applied.opCount > 0 && ctx.withdrawStaleStatus)",
+    "to": "if (ctx.withdrawStaleStatus)",
+    "tests": ["tests/host-v2-cp094-c2-stale-status.test.ts"],
+    "pattern": "^OPCOUNT degraded",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-execute-no-containment",
+    "file": "lib/tools/execute.ts",
+    "from": "await ctx.withdrawStaleStatus(sessionId, toolCtx.messageID).catch((error) =>",
+    "to": "await ctx.withdrawStaleStatus(sessionId, toolCtx.messageID).then((error) =>",
+    "tests": ["tests/host-v2-cp094-c2-stale-status.test.ts"],
+    "pattern": "^CONTAINMENT:",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-seam-always-detected",
+    "file": "lib/host/v2/stale-status.ts",
+    "from": "if (typeof seam !== \"function\") return undefined",
+    "to": "if (false) return undefined",
+    "tests": ["tests/host-v2-cp094-c2-stale-status.test.ts"],
+    "pattern": "^(NO SEAM:|SEAM:)",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-seam-truthy-detection",
+    "file": "lib/host/v2/stale-status.ts",
+    "from": "if (typeof seam !== \"function\") return undefined",
+    "to": "if (!seam) return undefined",
+    "tests": ["tests/host-v2-cp094-c2-stale-status.test.ts"],
+    "pattern": "^SEAM:",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-adapter-rethrows",
+    "file": "lib/host/v2/stale-status.ts",
+    "from": "logger.forSession(input.sessionID).warn(\"ICM notice withdrawal failed; the notice is left as it was\", {",
+    "to": "throw error; logger.forSession(input.sessionID).warn(\"ICM notice withdrawal failed; the notice is left as it was\", {",
+    "tests": ["tests/host-v2-cp094-c2-stale-status.test.ts"],
+    "pattern": "^(OUTCOMES:|SEAM:)",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-adapter-passes-unknown",
+    "file": "lib/host/v2/stale-status.ts",
+    "from": "if (OUTCOMES.has(result?.status)) return",
+    "to": "if (result?.status !== undefined) return",
+    "tests": ["tests/host-v2-cp094-c2-stale-status.test.ts"],
+    "pattern": "^(OUTCOMES:|SEAM:)",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-recognizer-any-status",
+    "file": "lib/host/v2/stale-status.ts",
+    "from": "return typeof text === \"string\" && BARE_STATUS.test(text.trim()) && !text.trim().includes(\"\\n\")",
+    "to": "return typeof text === \"string\" && text.includes(\"[context: \")",
+    "tests": ["tests/host-v2-cp094-c2-stale-status.test.ts"],
+    "pattern": "^(MIXED:|BARE:|RETURNED TEXT DECIDES:)",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-driver-skips-bare-test",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "if (!isBareContextStatus(notice.text)) continue",
+    "to": "if (false) continue",
+    "tests": ["tests/host-v2-cp094-c2-stale-status.test.ts"],
+    "pattern": "^(MIXED:|RETURNED TEXT DECIDES:)",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-driver-any-row",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "if (held?.row !== row) return",
+    "to": "if (!held) return",
+    "tests": ["tests/host-v2-cp094-c2-stale-status.test.ts"],
+    "pattern": "^CONFUSABLE:",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-driver-judges-draft",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "text: typeof receipt.payload?.text === \"string\" ? receipt.payload.text : undefined })",
+    "to": "text: input.text })",
+    "tests": ["tests/host-v2-cp094-c2-stale-status.test.ts"],
+    "pattern": "^RETURNED TEXT DECIDES:",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-driver-decides-twice",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "held.notices.delete(key)",
+    "to": "held.notices.get(key)",
+    "tests": ["tests/host-v2-cp094-c2-stale-status.test.ts"],
+    "pattern": "^ONCE:",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-row-never-marked",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "appliedRow.set(entry, row)",
+    "to": "void row",
+    "tests": ["tests/host-v2-cp094-c2-stale-status.test.ts"],
+    "pattern": "^RE-STORE:",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-store-guard-off",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "if (row !== undefined && appliedRow.get(entry) === row && isBareContextStatus(input.text)) return \"withheld\"",
+    "to": "if (false) return \"withheld\"",
+    "tests": ["tests/host-v2-cp094-c2-stale-status.test.ts"],
+    "pattern": "^RE-STORE:",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-store-guard-any-text",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "if (row !== undefined && appliedRow.get(entry) === row && isBareContextStatus(input.text)) return \"withheld\"",
+    "to": "if (row !== undefined && appliedRow.get(entry) === row) return \"withheld\"",
+    "tests": ["tests/host-v2-cp094-c2-stale-status.test.ts"],
+    "pattern": "^RE-STORE:",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-store-guard-any-row",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "if (row !== undefined && appliedRow.get(entry) === row && isBareContextStatus(input.text)) return \"withheld\"",
+    "to": "if (row !== undefined && appliedRow.has(entry) && isBareContextStatus(input.text)) return \"withheld\"",
+    "tests": ["tests/host-v2-cp094-c2-stale-status.test.ts"],
+    "pattern": "^RE-STORE:",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-withheld-shown",
+    "file": "lib/messages/stored-notices.ts",
+    "from": "if (result === \"stored\" || result === \"existing\") {",
+    "to": "if (result === \"stored\" || result === \"existing\" || result === \"withheld\") {",
+    "tests": ["tests/host-v2-cp094-c2-stale-status.test.ts"],
+    "pattern": "^WITHHELD:",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-key-parser-any-suffix",
+    "file": "lib/host/v2/stale-status.ts",
+    "from": "return /^prep:([^:]+)(?::floor)?$/.exec(key)?.[1]",
+    "to": "return /^prep:([^:]+)/.exec(key)?.[1]",
+    "tests": ["tests/host-v2-cp094-c2-stale-status.test.ts"],
+    "pattern": "^KEY:",
+    "expect": "killed"
+  },
+  {
+    "id": "CP094-C2-driver-ignores-lifetime",
+    "file": "lib/host/v2/request-driver.ts",
+    "from": "if (entry.policy && noticeDependencyKeys(entry.policy.noticeDelivery).has(key)) {",
+    "to": "if (false) {",
+    "tests": ["tests/host-v2-cp094-c2-stale-status.test.ts"],
+    "pattern": "^LIFETIME:",
+    "expect": "killed"
+  }
+]

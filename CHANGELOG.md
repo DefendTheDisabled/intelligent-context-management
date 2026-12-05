@@ -10,11 +10,12 @@ development session.
 
 ## [3.3.0-trial.3] - trial build, not released
 
-3.3.0-trial.2 made ready for acf-opencode's owner takeover, by which another context-management plugin can take
-over a session ICM handed to native compaction, and ICM can take one over from another plugin (CP-ctx-103;
-acf-opencode's CP-ocp-097 §17.54). It runs on acf-opencode builds with and without owner takeover. ICM's system
-prompt, tool descriptions, model tool schemas and notices and the configuration schema are unchanged from
-trial.2.
+3.3.0-trial.2 with two changes. It is made ready for acf-opencode's owner takeover, by which another
+context-management plugin can take over a session ICM handed to native compaction, and ICM can take one over
+from another plugin (CP-ctx-103; acf-opencode's CP-ocp-097 §17.54). And on acf-opencode builds that let a plugin
+withdraw its own waiting notice, an applying `execute-management` withdraws the status figure it made out of date
+(CP-ctx-094 C-2). It runs on acf-opencode builds with and without either. ICM's system prompt, tool descriptions,
+model tool schemas and notices and the configuration schema are unchanged from trial.2.
 
 ### Owner takeover (CP-ctx-103)
 
@@ -25,8 +26,9 @@ trial.2.
   to the session's requests; its management tools answer that ICM is not managing the session; a state write
   already under way, which OpenCode refuses because its base is out of date, writes nothing rather than reading
   the other plugin's state; an `icm-cmd init-management` or `reset` begun before writes nothing in the later
-  tenure; and `icm-cmd context-status` and `enumerate` answer that ICM has no state for the session. Before, only a handover to native compaction was recognized, and an owner that had taken the session
-  over after the handover was not.
+  tenure; and `icm-cmd context-status` and `enumerate` answer that ICM has no state for the session. Before,
+  only a handover to native compaction was recognized, and an owner that had taken the session over after the
+  handover was not.
 - **A session ICM took over.** ICM starts afresh from the takeover. The earlier owner's records and accounting
   stay in the session's history and are left out of ICM's management and accounting, also after an undo that
   removes the handover boundary. Message IDs are unchanged, and ICM's new block numbers continue after any
@@ -35,6 +37,22 @@ trial.2.
   another plugin's included, so a number is not reused while its record survives.
 - **Documentation.** Switching to another context-management plugin requires removing ICM's entry: a disabled ICM
   still holds the project's context-management plugin place.
+
+### The status figure after an applying execute-management (CP-ctx-094 C-2)
+
+- Under stored notice delivery (compact mode and every model whose route refuses request-only content) ICM writes
+  its status line while preparing a request, and OpenCode first shows it after that request's response. When that
+  response's own `execute-management` applied a queue, the line described the context before the application but
+  appeared after the execute result, where it read as what the application left. In the daily home, 18 of 250
+  applications from December 3 to 4 were followed by such a figure; 14 of them were the bare figure alone, 12 of
+  those more than 5% too high (median about 74K tokens). On an acf-opencode build with `session.withdrawNotice`
+  (CP-ocp-124), `execute-management` now withdraws that bare line, while it still waits, before the tool returns,
+  and the withdrawn line is never shown; ICM's next status, composed after the application, follows one request
+  later as before. Only a stored line holding the bare figure is withdrawn: a notice with anything else in it,
+  such as a threshold sentence or the phase indicator, is kept whole, as is a line ICM still holds as evidence
+  for a notice's first sight. A staging step's figure, a notice sent with the request rather than stored, and the
+  overflow floor's notices are unchanged. On a build without the call, nothing changes. If OpenCode stops after
+  the application and before the withdrawal is acknowledged, the old line can still show once.
 
 ## [3.3.0-trial.2] - trial build, not released
 

@@ -247,6 +247,7 @@ export async function activateIcmV2Services(
             workingDirectory: ctx.location.directory,
             ...services.toolBridge,
             refreshInstructions,
+            ...(assembly.staleStatus ? { withdrawStaleStatus: assembly.staleStatus } : {}),
         }
         const staging = {
             prune: { effect: config.tools.prune.permission, tool: createPruneTool(toolContext) },

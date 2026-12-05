@@ -9,6 +9,7 @@ import { applyEnrollmentContextAwarenessPolicy } from "../../enrollment"
 import { resolveRequestMode } from "../../request-mode"
 import { renderIcmSystemPrompt } from "../../hooks"
 import { createInstructionRefresh } from "./instruction-refresh"
+import { createNoticeWithdraw } from "./stale-status"
 import { observeManagementTools } from "./management-capabilities"
 import { createActivationWarning, createReceiptNote, sessionNoteWriter } from "./operator"
 import { receiptTitle } from "../../ui/notification"
@@ -88,6 +89,8 @@ export async function assembleIcmV2Driver(
     // CP-ctx-080 I-1: the one detection of Core's refresh seam. It gates the prompt text here and, through
     // the returned adapter, execute-management's argument and activation's absent-seam report.
     const instructionRefresh = createInstructionRefresh(ctx.session, logger)
+    // CP-ctx-094 C-2: Core's notice withdrawal (CP-ocp-124), detected once. Absent, execute-management behaves as before.
+    const noticeWithdraw = createNoticeWithdraw(ctx.session, logger)
     // Q-AT: v1's chat warnings stay in chat as user-only notes where Core stores them. Admission is
     // immediate and the write is the activation's, as for operator warnings: never awaited in a hook.
     const coreNote = sessionNoteWriter(ctx.session)
@@ -318,5 +321,7 @@ export async function assembleIcmV2Driver(
         await dispose().catch((cleanupError) => logger.error("ICM setup cleanup failed", { error: String(cleanupError) }))
         throw error
     }
-    return { owner, driver, appliedCalls, observation, dispose, instructionRefresh }
+    const staleStatus = noticeWithdraw &&
+        ((sessionID: string, row: string) => driver.withdrawStaleStatus(sessionID as Session.ID, row, noticeWithdraw))
+    return { owner, driver, appliedCalls, observation, dispose, instructionRefresh, staleStatus }
 }
