@@ -603,9 +603,9 @@ export function createExecuteTool(
                     abandon: ({ accepted }: ExplicitQueueCandidate) => accepted?.abandon?.(),
                 }
                 // CP-ctx-094 C-2 (Sean's DD-1): bound here, synchronously before the application below begins, to the policy
-                // it applies to (review r14 S2, B1); never fails the tool.
-                let withdrawStale: ((row: string) => Promise<void>) | undefined
-                try { withdrawStale = ctx.bindStaleStatus?.(sessionId, state) } catch (error) {
+                // it applies to and this response's row, so it takes only what was settled before; never fails the tool.
+                let withdrawStale: (() => Promise<void>) | undefined
+                try { withdrawStale = ctx.bindStaleStatus?.(sessionId, state, toolCtx.messageID) } catch (error) {
                     logger.warn("ICM stale status withdrawal failed; the applied queue is unaffected", { error: String(error) })
                 }
                 const { applied, approx, completedReset } =
@@ -616,7 +616,7 @@ export function createExecuteTool(
                 // Withdraw it while it still waits, before this tool returns and so before Core's next step boundary can
                 // show it. Only after an application that applied something; never fails the tool.
                 if (applied.opCount > 0 && withdrawStale)
-                    await withdrawStale(toolCtx.messageID).catch((error) =>
+                    await withdrawStale().catch((error) =>
                         logger.warn("ICM stale status withdrawal failed; the applied queue is unaffected", { error: String(error) }))
                 // I-3: after the accepted commit and install, before the operator's notification. An application
                 // whose every operation was dropped applied nothing, so it makes no call (CP-ctx-080 I2).

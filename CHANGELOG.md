@@ -25,14 +25,17 @@ text of its notices and the configuration schema are unchanged from trial.2.
   and the withdrawn line is never shown; ICM's next status, composed after the application, follows one request
   later as before. Only a stored line holding the bare figure is withdrawn: a notice with anything else in it,
   such as a threshold sentence or the phase indicator, is kept whole, as is a line ICM still holds as evidence
-  for a notice's first sight. Only a figure read before the application began is withdrawn: one read once it had
-  begun may already describe it, so it is stored and shown as usual. A line OpenCode admitted before the
-  application but acknowledged to ICM only after the withdrawal is withdrawn when the acknowledgement arrives. A
-  staging step's figure, a notice sent with the request rather than stored, and the overflow floor's notices are
-  unchanged. On a build without the call, nothing changes. If OpenCode stops after the application and before
-  the withdrawal is acknowledged, if the session's ICM state is replaced between the application and the
-  withdrawal (a hand-over or re-enrollment), or if the old figure was read while the application was already
-  under way, the old line can still show once.
+  for a notice's first sight. Only the simple case is withdrawn: a line whose storing had finished before the
+  execute began applying, written once. A line still being stored then, or one whose key is written again, is
+  kept, so a current figure is never withdrawn; in the daily home every one of those 14 lines was the simple case.
+  A write of a line's key made while it is being withdrawn waits for the withdrawal and is then shown. A staging
+  step's figure, a notice sent with the request rather than stored, and the overflow floor's notices are
+  unchanged. On a build without the call, nothing changes. If OpenCode stops after the application and before the
+  withdrawal is acknowledged, if the session's ICM state is replaced between the application and the withdrawal (a
+  hand-over or re-enrollment), or if stores of the line overlap the execute, the old line can still show once.
+- When two stores of one notice key overlap, one store's trim of ICM's receipt record no longer drops the receipt
+  the other store is about to name as a notice's first-sight evidence; before, the phase could stay open after
+  that notice was shown. This affected builds without `session.withdrawNotice` too.
 
 ## [3.3.0-trial.2] - trial build, not released
 

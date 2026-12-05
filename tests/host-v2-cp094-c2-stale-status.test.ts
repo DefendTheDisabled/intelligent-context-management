@@ -16,7 +16,6 @@ import { CorePreInstallRefusal } from "../lib/host/v2/records/errors.js"
 import { createNoticeWithdraw, isBareContextStatus, preparationNoticeRow } from "../lib/host/v2/stale-status.js"
 import { formatTopologyTokens } from "../lib/messages/topology-surface.js"
 import { formatContextFigure } from "../lib/messages/inject.js"
-import { storePreparedNotice } from "../lib/messages/stored-notices.js"
 import { productionFixture, message } from "./cp054-production-fixture.js"
 import { injectedModernRegistry } from "./cp058-injected-modern-registry.js"
 import { setContextCount } from "../lib/state/context-count.js"
@@ -43,7 +42,7 @@ const figure = (text: string) => {
     assert.ok(match, `a status figure in ${JSON.stringify(text)}`)
     return Number(match[1]) * (match[2] ? 1000 : 1)
 }
-const stale = (h: Fixture) => h.logs.filter((log) => /stale status|notice withheld/i.test(log.message))
+const stale = (h: Fixture) => h.logs.filter((log) => /stale status/i.test(log.message))
 const MIXED = "ICM · MANAGEMENT PHASE · cycle 1\nICM · [context: ~44.0K/958.0K tokens (~5%)]"
 const BARE = "ICM · [context: ~44.0K/958.0K tokens (~5%) | ~914.0K before model input limit, ICM-derived estimate]"
 /** A copy admitted under the executing row's key through ICM's own writer identity, as an earlier write of it would be. */
@@ -96,9 +95,9 @@ async function applyScene(options: { withdraw?: Withdraw | false; carrier?: "ref
     const result = options.execute ? await options.execute(h) : String(await h.execute())
     return { h, calls, result }
 }
-/** What execute-management does, outside it: bind now (before any application this call is to follow), then withdraw. */
+/** What execute-management does, outside it: bind now (before any application this call is to follow), then decide. */
 async function withdrawNow(h: Fixture, row: string) {
-    await h.toolContext.bindStaleStatus!(h.sid, h.state())?.(row)
+    await h.toolContext.bindStaleStatus!(h.sid, h.state(), row)?.()
 }
 /** The executing response's row, with its running execute-management call. */
 const executeRow = (h: Fixture) => h.append({ id: "msg_execute", type: "assistant", agent: "build", model: CLAUDE,
@@ -130,7 +129,7 @@ const consumeAppliedTrigger = (h: Fixture) => {
     h.state().noticeDelivery.thresholdBand = null
     h.state().resetNoticeShown = true
 }
-const KEPT_LATE = "ICM stale status kept: its figure was read after the application began"
+const KEPT_CHANGED = "ICM stale status kept: its notice changed after the execute began"
 const KEPT_LIFETIME = "ICM stale status kept: a notice lifetime depends on it"
 /** LIFETIME's set-up: ICM's next draft for the row is a management restatement, so its stored callback binds the
  * management lifetime to the row's key, and the receipt Core returns is that lifetime's first-sight evidence. */
@@ -399,8 +398,7 @@ describe("CP-ctx-094 C-2 — the bare status an applying execute made stale is w
             assert.ok(after && isBareContextStatus(after.text), `the deferred capture's own figure: ${after?.text}`)
             const [before] = written(control.h, "prep:msg_execute")
             assert.ok(figure(after.text) < figure(before.text), `post-application ${after.text} below the pre-application ${before.text}`)
-            assert.deepEqual(stale(h).map((log) => [log.level, log.message]),
-                [["debug", "ICM stale status kept: its figure was read after the application began"]], "not withheld, and kept")
+            assert.deepEqual(stale(h), [], "stored after the execute bound: never a candidate")
             assert.ok(waiting(h).some((item) => item.key === "prep:msg_execute" && item.text === after.text), "stored, waiting")
             await next(h, result)
             assert.ok(rowFor(h, "prep:msg_execute"), "shown")
@@ -437,7 +435,7 @@ describe("CP-ctx-094 C-2 — the bare status an applying execute made stale is w
             const [before] = written(control.h, "prep:msg_execute")
             assert.ok(figure(after.text) < figure(before.text), `post-application ${after.text} below the pre-application ${before.text}`)
             assert.equal(calls.length, 0, "never withdrawn")
-            assert.deepEqual(stale(h).map((log) => [log.level, log.message]), [["debug", KEPT_LATE]], "not withheld; kept when acknowledged")
+            assert.deepEqual(stale(h), [], "stored after the execute bound: never a candidate")
             assert.ok(waiting(h).some((item) => item.key === "prep:msg_execute" && item.text === after.text), "stored, waiting")
             await next(h, result)
             assert.ok(rowFor(h, "prep:msg_execute"), "shown")
@@ -459,15 +457,15 @@ describe("CP-ctx-094 C-2 — the bare status an applying execute made stale is w
                 const sibling = h.runtime.driver.beforeTool(h.sid)
                 await until(() => gate.reached, "the capture's held render")
                 const bind = h.toolContext.bindStaleStatus!
-                const tool = createExecuteTool({ ...h.toolContext, bindStaleStatus: (sessionID, policy) => {
-                    const pass = bind(sessionID, policy)
-                    return pass && (async (row) => {
+                const tool = createExecuteTool({ ...h.toolContext, bindStaleStatus: (sessionID, policy, row) => {
+                    const pass = bind(sessionID, policy, row)
+                    return pass && (async () => {
                         consumeAppliedTrigger(h)
                         holding = false
                         gate.open()
                         await sibling
                         assert.equal(written(h, "prep:msg_execute").length, 1, "the capture stored its figure before the pass")
-                        return pass(row)
+                        return pass()
                     })
                 } })
                 return String(await tool.execute({} as any, h.invocation("msg_execute", "call_execute")))
@@ -479,16 +477,17 @@ describe("CP-ctx-094 C-2 — the bare status an applying execute made stale is w
             const [before] = written(control.h, "prep:msg_execute")
             assert.ok(figure(after.text) < figure(before.text), `post-application ${after.text} below the pre-application ${before.text}`)
             assert.equal(calls.length, 0, "the pass makes no call")
-            assert.deepEqual(stale(h).map((log) => [log.level, log.message]), [["debug", KEPT_LATE]])
+            assert.deepEqual(stale(h), [], "stored after the execute bound: never a candidate")
             await next(h, result)
             assert.ok(rowFor(h, "prep:msg_execute"), "shown")
         } finally { await h.close(); await control.h.close() }
     })
 
-    it("LATE ACKNOWLEDGEMENT: a pre-application write Core admitted before the pass but acknowledged after it is withdrawn when acknowledged", async () => {
-        // Review r14 S1. The row's deferred capture reads its figure before the application and writes it; Core admits it,
-        // but ICM's receipt arrives only after the execute's pass, which therefore found nothing to decide. Control: the
-        // identical write acknowledged before the execute.
+    it("LATE ACKNOWLEDGEMENT: a write Core admitted but has not acknowledged when execute binds is kept; acknowledged before, it is withdrawn", async () => {
+        // Review r14 S1, under the simple-case rule (Revision 18). The row's deferred capture reads its figure before the
+        // application and writes it; Core admits it, but ICM's receipt arrives only after the execute bound. Its store has
+        // not completed, so it is not a candidate: kept, shown once. Control: the identical write acknowledged before the
+        // execute is settled, a candidate, and withdrawn.
         const scene = (hold: boolean) => {
             const ack = latch()
             return applyScene({ captureWaitMs: 2,
@@ -511,75 +510,73 @@ describe("CP-ctx-094 C-2 — the bare status an applying execute made stale is w
                 assert.match(result, /^Executed: 1 op, /, name)
                 const [draft] = written(h, "prep:msg_execute")
                 assert.ok(draft && isBareContextStatus(draft.text), `${name}: the deferred capture's pre-application figure`)
-                assert.deepEqual(calls.map((call) => call.input.key), ["prep:msg_execute"], `${name}: withdrawn once`)
-                assert.deepEqual(stale(h).map((log) => [log.message, log.data.outcome]), [["ICM stale status withdrawn", "withdrawn"]], name)
                 const k1 = await next(h, result)
-                assert.equal(rowFor(h, "prep:msg_execute"), undefined, `${name}: never stored`)
-                assert.equal(JSON.stringify(k1.request.messages).includes(JSON.stringify(draft.text).slice(1, -1)), false,
-                    `${name}: k+1 carries no pre-application figure`)
+                const carried = JSON.stringify(k1.request.messages).includes(JSON.stringify(draft.text).slice(1, -1))
+                if (name === "late") {
+                    assert.equal(calls.length, 0, "late: not settled when execute bound, so kept")
+                    assert.deepEqual(stale(h), [], "late: never a candidate")
+                    assert.ok(rowFor(h, "prep:msg_execute") && carried, "late: shown once at k+1 (the accepted residual)")
+                } else {
+                    assert.deepEqual(calls.map((call) => call.input.key), ["prep:msg_execute"], "control: withdrawn once")
+                    assert.deepEqual(stale(h).map((log) => [log.message, log.data.outcome]), [["ICM stale status withdrawn", "withdrawn"]])
+                    assert.ok(rowFor(h, "prep:msg_execute") === undefined && !carried, "control: never stored, absent at k+1")
+                }
             }
         } finally { await late.h.close(); await control.h.close() }
     })
 
-    it("AFTER ITS CALLBACKS: a late receipt is decided only once its shown callbacks ran; a lifetime they bind keeps it at every interleaving", async () => {
-        // Review r15 blocking. LIFETIME's waiting bare copy and restatement draft, taken as a deferred capture by a sibling
-        // tool, with LATE ACKNOWLEDGEMENT's held receipt released from the real install's completion callback after 0 to 6
-        // microtask hops, so the execute's pass meets the receipt before Core acknowledges it, between its recording and
-        // its shown callbacks, and after its store. Control: the same sweep with an ordinary bare draft, which binds no
-        // lifetime, is withdrawn exactly once at every interleaving.
-        const scene = (hops: number, lifetime: boolean) => {
+    it("UNSETTLED: a store still running when execute binds is never a candidate; a lifetime it binds records first sight and the phase closes", async () => {
+        // Review r15 blocking, under the simple-case rule (Revision 18). The row's write is held after Core admits it, then
+        // released; execute's binding is taken 0 to 8 microtask hops later, so it falls before the receipt is recorded,
+        // between the recording and the draft's shown callbacks, and after the store completed. A notice is withdrawn only
+        // when its store had completed before the binding. LIFETIME arm (a waiting bare copy, ICM's draft a restatement
+        // that binds the management lifetime): never withdrawn; first sight recorded and the phase closes. PLAIN arm: a
+        // bare draft; withdrawn only where its store had already completed when the binding was taken.
+        let plainKept = 0, plainWithdrawn = 0
+        for (let hops = 0; hops <= 8; hops++) for (const lifetime of [true, false]) {
             const ack = latch()
-            return applyScene({ captureWaitMs: 2,
+            let completedAtBind = false
+            const { h, calls } = await applyScene({ captureWaitMs: 2,
                 acknowledge: (key) => key === "prep:msg_execute" && !ack.reached ? (ack.reached = true, ack.promise) : undefined,
                 execute: async (h) => {
                     if (lifetime) { h.promote(); await admit(h, BARE); restateManagement(h) }
                     const active = beginIcmApplication(h.context, h.sid, h.entry())
                     try { await h.prepare("msg_execute", 0, { promote: false }) } finally { active.finish() }
-                    assert.deepEqual(written(h, "prep:msg_execute"), [], "deferred: nothing captured while the application runs")
                     executeRow(h)
                     const sibling = h.runtime.driver.beforeTool(h.sid)
                     await until(() => ack.reached, "the held acknowledgement")
-                    const commit = h.toolContext.commitPolicyGraph
-                    const tool = createExecuteTool({ ...h.toolContext, commitPolicyGraph: async (input: any) => {
-                        const committed: any = await commit(input)
-                        const installed = committed?.installed
-                        if (committed) committed.installed = (applied: any) => {
-                            installed?.call(committed, applied)
-                            let hop = 0
-                            const release = () => { if (hop++ < hops) queueMicrotask(release); else ack.open() }
-                            release()
-                        }
-                        return committed
-                    } })
-                    const applied = String(await tool.execute({} as any, h.invocation("msg_execute", "call_execute")))
+                    ack.open()
+                    for (let hop = 0; hop < hops; hop++) await Promise.resolve()
+                    // The store logs this once its shown callbacks have run: a withdrawal needs it logged before binding.
+                    completedAtBind = h.logs.some((log) => log.message === "ICM notice stored" && log.data?.key === "prep:msg_execute")
+                    const pass = h.toolContext.bindStaleStatus!(h.sid, h.state(), "msg_execute")
                     await sibling
-                    return applied
+                    await pass?.()
+                    return ""
                 } })
-        }
-        for (let hops = 0; hops <= 6; hops++) {
-            const kept = await scene(hops, true), plain = await scene(hops, false)
             try {
-                const at = `${hops} hop(s)`
-                assert.match(kept.result, /^Executed: 1 op, /, at)
-                const [draft] = written(kept.h, "prep:msg_execute")
-                assert.ok(draft && /MANAGEMENT PHASE · cycle/.test(draft.text) && !isBareContextStatus(draft.text), `${at}: a restatement draft`)
-                assert.equal(kept.calls.length, 0, `${at}: no withdrawal under a bound lifetime`)
-                assert.deepEqual(stale(kept.h).map((log) => [log.level, log.message]), [["debug", KEPT_LIFETIME]], `${at}: decided once, kept`)
-                assert.equal(kept.h.state().noticeDelivery.management?.key, "prep:msg_execute", `${at}: the lifetime names the key`)
-                await next(kept.h, kept.result)
-                assert.ok(rowFor(kept.h, "prep:msg_execute"), `${at}: the copy is shown`)
-                assert.equal(kept.h.state().noticeDelivery.management?.firstResponseID, "msg_after", `${at}: first sight recorded`)
-                assert.equal(await closesAfterSight(kept.h), true, `${at}: the phase closes`)
-                // Control: no lifetime, the pre-application bare figure is withdrawn once, wherever the pass meets it.
-                assert.match(plain.result, /^Executed: 1 op, /, `${at} (control)`)
-                const [bare] = written(plain.h, "prep:msg_execute")
-                assert.ok(bare && isBareContextStatus(bare.text), `${at} (control): a bare draft`)
-                assert.deepEqual(plain.calls.map((call) => call.input.key), ["prep:msg_execute"], `${at} (control): withdrawn once`)
-                assert.deepEqual(stale(plain.h).map((log) => [log.message, log.data.outcome]), [["ICM stale status withdrawn", "withdrawn"]], `${at} (control)`)
-                await next(plain.h, plain.result)
-                assert.equal(rowFor(plain.h, "prep:msg_execute"), undefined, `${at} (control): never stored`)
-            } finally { await kept.h.close(); await plain.h.close() }
+                const at = `${lifetime ? "lifetime" : "plain"}, ${hops} hop(s)`
+                const [draft] = written(h, "prep:msg_execute")
+                assert.ok(draft, `${at}: the row's write`)
+                if (lifetime) {
+                    assert.equal(calls.length, 0, `${at}: never withdrawn`)
+                    assert.equal(h.state().noticeDelivery.management?.key, "prep:msg_execute", `${at}: the lifetime names the key`)
+                    await h.complete("msg_execute", 40_500, [{ type: "text", text: "continuing" }], { finish: "stop" })
+                    await h.prepare("msg_after")
+                    assert.ok(rowFor(h, "prep:msg_execute"), `${at}: the copy is shown`)
+                    assert.equal(h.state().noticeDelivery.management?.firstResponseID, "msg_after", `${at}: first sight recorded`)
+                    assert.equal(await closesAfterSight(h), true, `${at}: the phase closes`)
+                } else {
+                    assert.ok(isBareContextStatus(draft.text), `${at}: a bare draft`)
+                    if (calls.length) {
+                        assert.ok(completedAtBind, `${at}: withdrawn only when its store had completed before the binding`)
+                        plainWithdrawn++
+                    } else plainKept++
+                    assert.ok(calls.length <= 1, `${at}: at most once`)
+                }
+            } finally { await h.close() }
         }
+        assert.ok(plainKept > 0 && plainWithdrawn > 0, `the sweep reaches both sides: kept ${plainKept}, withdrawn ${plainWithdrawn}`)
     })
 
     it("TWO STORES: two writes of one key whose figures straddle the application share Core's copy, which is kept whichever acknowledgement comes last", async () => {
@@ -631,7 +628,7 @@ describe("CP-ctx-094 C-2 — the bare status an applying execute made stale is w
                 const copies = waiting(h).filter((item) => item.key === "prep:msg_execute")
                 assert.deepEqual(copies.map((item) => item.text), [post.text], `${at}: Core holds one copy, the current figure`)
                 assert.equal(calls.length, 0, `${at}: the current figure is never withdrawn`)
-                assert.deepEqual(stale(h).map((log) => [log.level, log.message]), [["debug", KEPT_LATE]], `${at}: decided once, kept`)
+                assert.deepEqual(stale(h), [], `${at}: neither write was settled when execute bound`)
                 k1 = await next(h, result)
                 assert.ok(rowFor(h, "prep:msg_execute"), `${at}: the current figure is shown`)
                 assert.ok(JSON.stringify(k1.request.messages).includes(JSON.stringify(post.text).slice(1, -1)), `${at}: k+1 carries it`)
@@ -693,40 +690,81 @@ describe("CP-ctx-094 C-2 — the bare status an applying execute made stale is w
         }
     })
 
-    it("MARK: a replaced binding marks nothing; a mark governs only a store under the policy it was made under", async () => {
-        // Review r15 should-fix. The row's bare status is stored; its writer (the policy it was stored under) then writes it
-        // again, as a late store of its reused draft would. CONTROL: marked under that policy, the write is withheld.
-        // REPLACED BEFORE MARK: bound under the policy, called once it was replaced, then the policy restored: nothing was
-        // marked, so the write is not withheld. MARKED ELSEWHERE: marked under another policy object, then the original
-        // restored: that mark does not govern the original policy's writer.
-        const arm = (kind: "control" | "replacedBeforeMark" | "markedElsewhere") => applyScene({ execute: async (h) => {
-            await h.prepare("msg_execute")
-            const [draft] = written(h, "prep:msg_execute")
-            assert.ok(draft && isBareContextStatus(draft.text))
-            const entry = h.entry(), policy = h.state()
-            if (kind === "control") await h.toolContext.bindStaleStatus!(h.sid, policy)!("msg_execute")
-            if (kind === "replacedBeforeMark") {
-                const pass = h.toolContext.bindStaleStatus!(h.sid, policy)!
-                entry.policy = { ...policy }
-                await pass("msg_execute")
-            }
-            if (kind === "markedElsewhere") {
-                const other = entry.policy = { ...policy }
-                await h.toolContext.bindStaleStatus!(h.sid, other)!("msg_execute")
-            }
-            entry.policy = policy
-            return String(await policy.requestContext.store!({ producer: "icm", key: "prep:msg_execute", text: draft.text, kind: "event" }))
-        } })
-        const control = await arm("control"), replaced = await arm("replacedBeforeMark"), elsewhere = await arm("markedElsewhere")
+    it("SHARED: a key written twice, or written again after execute bound, is kept; written once and settled, it is withdrawn", async () => {
+        // The simple-case rule (Revision 18; review r17). TWICE BEFORE: the row's bare status, then a second write of the same
+        // key (the row prepared again after another row), both settled before the binding: never a candidate. AGAIN AFTER:
+        // the second write begins after the binding: kept (its key's writes changed). FAILED AFTER: a second write that
+        // begins after the binding and is refused without a receipt: kept all the same. REPLACED AFTER: the record replaced
+        // after the binding by a write outside a store (no write begun): kept. CONTROL: one settled write, withdrawn.
+        type Arm = "control" | "twiceBefore" | "againAfter" | "failedAfter" | "replacedAfter"
+        const arm = (kind: Arm) => {
+            let refuse = false
+            return applyScene({ ...(kind === "failedAfter" ? { receipt: (receipt: any) => refuse ? { id: "" } : receipt } : {}),
+                execute: async (h) => {
+                    await h.prepare("msg_execute")
+                    const [draft] = written(h, "prep:msg_execute")
+                    assert.ok(draft && isBareContextStatus(draft.text))
+                    const again = async () => {
+                        await h.prepare("msg_between", 0, { promote: false })
+                        consumeAppliedTrigger(h)
+                        await h.prepare("msg_execute", 0, { promote: false })
+                    }
+                    if (kind === "twiceBefore") await again()
+                    const pass = h.toolContext.bindStaleStatus!(h.sid, h.state(), "msg_execute")!
+                    if (kind === "againAfter") await again()
+                    if (kind === "failedAfter") { refuse = true; await again(); refuse = false }
+                    if (kind === "replacedAfter")
+                        assert.notEqual(await h.state().requestContext.store!({ producer: "icm", key: "prep:msg_execute", text: draft.text, kind: "event" }), "refused")
+                    await pass()
+                    return ""
+                } })
+        }
+        const arms: Record<string, Awaited<ReturnType<typeof arm>>> = {}
+        for (const kind of ["control", "twiceBefore", "againAfter", "failedAfter", "replacedAfter"] as Arm[]) arms[kind] = await arm(kind)
         try {
-            assert.equal(control.result, "withheld", "CONTROL: marked under the writer's own policy")
-            assert.equal(control.calls.length, 1)
-            assert.notEqual(replaced.result, "withheld", "a binding called after its policy was replaced marks nothing")
-            assert.equal(replaced.calls.length, 0)
-            assert.ok(stale(replaced.h).some((log) => log.message === "ICM stale status withdrawal stopped: the session's entry changed"))
-            assert.equal(elsewhere.result, "stored", "a mark made under another policy object does not govern this writer")
-            assert.equal(elsewhere.calls.length, 1, "that binding withdrew under its own, then current, policy")
-        } finally { for (const scene of [control, replaced, elsewhere]) await scene.h.close() }
+            assert.deepEqual(arms.control.calls.map((call: any) => call.input.key), ["prep:msg_execute"], "CONTROL: one settled write, withdrawn")
+            for (const kind of ["twiceBefore", "againAfter", "failedAfter", "replacedAfter"] as const) {
+                assert.equal(arms[kind].calls.length, 0, `${kind}: kept`)
+                assert.ok(waiting(arms[kind].h).some((item) => item.key === "prep:msg_execute"), `${kind}: the copy still waits`)
+            }
+            assert.deepEqual(stale(arms.twiceBefore.h), [], "twice before: never a candidate")
+            for (const kind of ["againAfter", "failedAfter", "replacedAfter"] as const)
+                assert.deepEqual(stale(arms[kind].h).map((log) => log.message), [KEPT_CHANGED], `${kind}: decided, kept`)
+        } finally { for (const scene of Object.values(arms)) await scene.h.close() }
+    })
+
+    it("ORDER: a write of a key being withdrawn waits for the withdrawal, so Core admits it as a new copy and it is shown", async () => {
+        // Review r17. While the settled bare status is being withdrawn, a second capture of the same row writes its key.
+        // Were that write to reach Core first, Core would return the copy being withdrawn, and the write's text would be lost
+        // with it. The store waits for the withdrawal; Core then admits the write anew (CP-ocp-124 P-9).
+        let second: Promise<unknown> | undefined
+        const { h, calls } = await applyScene({
+            withdraw: async (input, real, h) => {
+                second = (async () => {
+                    await Promise.resolve()
+                    await h.prepare("msg_between", 0, { promote: false })
+                    consumeAppliedTrigger(h)
+                    await h.prepare("msg_execute", 0, { promote: false })
+                })()
+                // Give the second write every chance to reach Core first; it must not before the withdrawal settles.
+                for (let turn = 0; turn < 50 && written(h, "prep:msg_execute").length < 2; turn++)
+                    await new Promise((done) => setImmediate(done))
+                return real(input)
+            },
+            execute: async (h) => {
+                await h.prepare("msg_execute")
+                await withdrawNow(h, "msg_execute")
+                await second
+                return ""
+            } })
+        try {
+            assert.deepEqual(calls.map((call) => call.input.key), ["prep:msg_execute"], "the settled bare status is withdrawn")
+            const drafts = written(h, "prep:msg_execute")
+            assert.equal(drafts.length, 2, "the second write was made")
+            const copies = waiting(h).filter((item) => item.key === "prep:msg_execute")
+            assert.deepEqual(copies.map((item) => item.text), [drafts[1].text], "Core holds the second write's own copy")
+            assert.notEqual(copies[0].id, calls[0].input.noticeID, "a new copy, not the withdrawn one")
+        } finally { await h.close() }
     })
 
     it("BOUND: the policy is bound before the application; replaced while it installs, the pass withdraws nothing", async () => {
@@ -760,9 +798,9 @@ describe("CP-ctx-094 C-2 — the bare status an applying execute made stale is w
     it("BIND: only the entry's own policy binds; another policy object, or no entry, binds nothing", async () => {
         const { h } = await applyScene({ execute: async (h) => { await h.prepare("msg_execute"); return "" } })
         try {
-            assert.equal(typeof h.toolContext.bindStaleStatus!(h.sid, h.state()), "function", "the entry's own policy binds")
-            assert.equal(h.toolContext.bindStaleStatus!(h.sid, { ...h.state() } as any), undefined, "another policy object binds nothing")
-            assert.equal(h.toolContext.bindStaleStatus!("ses_absent" as any, h.state()), undefined, "no entry binds nothing")
+            assert.equal(typeof h.toolContext.bindStaleStatus!(h.sid, h.state(), "msg_execute"), "function", "the entry's own policy binds")
+            assert.equal(h.toolContext.bindStaleStatus!(h.sid, { ...h.state() } as any, "msg_execute"), undefined, "another policy object binds nothing")
+            assert.equal(h.toolContext.bindStaleStatus!("ses_absent" as any, h.state(), "msg_execute"), undefined, "no entry binds nothing")
         } finally { await h.close() }
     })
 
@@ -821,28 +859,22 @@ describe("CP-ctx-094 C-2 — the bare status an applying execute made stale is w
         } finally { for (const scene of Object.values(scenes)) await scene.h.close() }
     })
 
-    it("RE-STORE: after the application the row's bare status is never admitted again; other text and other rows are", async () => {
-        // Core admits a withdrawn key anew (CP-ocp-124 P-9). Write through the row's own installed writer, as a late store of
-        // its reused draft would, after the execute.
-        const seam = await applyScene(), none = await applyScene({ withdraw: false })
+    it("RE-STORE: after the withdrawal an ordinary retry writes nothing; a later write of the key is admitted anew and kept", async () => {
+        // Core admits a withdrawn key anew (CP-ocp-124 P-9). Revision 18 drops the hold-back that withheld it: a second write
+        // of the key after the execute is an overlap, and the simple-case rule keeps it (shown once at most).
+        const seam = await applyScene()
         try {
+            assert.equal(seam.calls.length, 1, "withdrawn")
             const [draft] = written(seam.h, "prep:msg_execute")
-            const restore = (h: Fixture, key: string, text: string) =>
-                h.state().requestContext.store!({ producer: "icm", key, text, kind: "event" })
-            const before = seam.h.writes.length
-            assert.equal(await restore(seam.h, "prep:msg_execute", draft.text), "withheld")
-            assert.equal(await restore(seam.h, "prep:msg_execute:floor", draft.text), "withheld", "the row's floor key too")
-            assert.equal(seam.h.writes.length, before, "Core never sees the write")
-            assert.equal(waiting(seam.h).some((item) => item.key === "prep:msg_execute"), false)
-            assert.equal(await restore(seam.h, "prep:msg_other", draft.text), "stored", "CONTROL: another row's bare status is stored")
-            assert.equal(await restore(seam.h, "prep:msg_execute", `ICM · WORK PHASE\n${draft.text}`), "stored",
-                "CONTROL: the row's mixed notice is stored (Core admits the withdrawn key anew)")
-            assert.notEqual(await restore(none.h, "prep:msg_execute", draft.text), "withheld", "CONTROL: without the seam, nothing is withheld")
+            assert.equal(await seam.h.state().requestContext.store!({ producer: "icm", key: "prep:msg_execute", text: draft.text, kind: "event" }),
+                "stored", "a later write is admitted anew")
+            assert.ok(waiting(seam.h).some((item) => item.key === "prep:msg_execute"), "and waits: kept, no second withdrawal")
+            assert.equal(seam.calls.length, 1)
             // The ordinary retry: a refusing route already stored the row's draft, so a retry writes nothing.
             await seam.h.prepare("msg_execute", 1)
-            assert.equal(written(seam.h, "prep:msg_execute").length, 2, "only the control's mixed write was added")
-            // A request-only draft carries the phase indicator during management, so a carrier change that stores it
-            // late stores a notice C-2 keeps whole (Sean's rule withdraws only the bare figure).
+            assert.equal(written(seam.h, "prep:msg_execute").length, 2, "an ordinary retry writes nothing more")
+            // A request-only draft carries the phase indicator during management, so a carrier change that stores it late
+            // stores a notice C-2 keeps whole (Sean's rule withdraws only the bare figure).
             const flip = await applyScene({ carrier: "allow" })
             try {
                 flip.h.carrier("refuse")
@@ -850,7 +882,7 @@ describe("CP-ctx-094 C-2 — the bare status an applying execute made stale is w
                 const [late] = written(flip.h, "prep:msg_execute")
                 assert.ok(late && /^\n?ICM · MANAGEMENT PHASE/.test(late.text) && !isBareContextStatus(late.text), `mixed: ${late?.text.slice(0, 80)}`)
             } finally { await flip.h.close() }
-        } finally { await seam.h.close(); await none.h.close() }
+        } finally { await seam.h.close() }
     })
 
     it("ONCE: each notice is decided once; a second call for the row makes no second withdrawal", async () => {
@@ -867,11 +899,11 @@ describe("CP-ctx-094 C-2 — the bare status an applying execute made stale is w
                 await h.prepare("msg_execute")
                 assert.ok(written(h, "prep:msg_execute").some((write) => isBareContextStatus(write.text)), "the row's bare status is stored")
                 // Bound as execute-management binds it, before its application; then parked during it.
-                const withdraw = h.toolContext.bindStaleStatus!(h.sid, h.state())
+                const withdraw = h.toolContext.bindStaleStatus!(h.sid, h.state(), "msg_execute")
                 assert.ok(withdraw, "bound while the entry is owned")
                 // CP-ctx-103 M5: the same park a refused read, write or context hook performs.
                 if (parked) h.runtime.owner.setAside(h.sid, ICM_NOT_MANAGING)
-                await withdraw("msg_execute")
+                await withdraw()
                 return ""
             } })
             try {
@@ -908,7 +940,7 @@ describe("CP-ctx-094 C-2 — the bare status an applying execute made stale is w
             noticeInbox: { withdraw: async (input, real) => { calls.push(input); return real(input) } } })
         try {
             assert.ok(waiting(fresh).some((item) => item.key === "prep:msg_execute"))
-            assert.equal(fresh.toolContext.bindStaleStatus!(fresh.sid, {} as any), undefined, "no entry here: nothing to bind")
+            assert.equal(fresh.toolContext.bindStaleStatus!(fresh.sid, {} as any, "msg_execute"), undefined, "no entry here: nothing to bind")
             assert.equal(calls.length, 0)
             fresh.core.drive.deliverStepBoundary()
             assert.ok(rowFor(fresh, "prep:msg_execute"))
@@ -988,7 +1020,7 @@ describe("CP-ctx-094 C-2 — an application whose every operation was dropped ma
             const calls: Array<[string, string]> = []
             await f.own("execute-author")
             const result = String(await kernelExecuteTool({ ...f.context,
-                bindStaleStatus: (sessionID: string) => async (row: string) => { calls.push([sessionID, row]) } })
+                bindStaleStatus: (sessionID: string, _policy: unknown, row: string) => async () => { calls.push([sessionID, row]) } })
                 .execute({} as any, f.callContext("execute-author", route === "exact" ? "execute-call" : "absent-execute-call")))
             assert.match(result, route === "exact" ? /^Executed: 1 op,/ : /^Executed: 0 ops,/)
             assert.deepEqual(calls, route === "exact" ? [[f.state.sessionId, "execute-author"]] : [])
@@ -1015,18 +1047,6 @@ describe("CP-ctx-094 C-2 — the bare-figure test, the key parser and the seam a
                 assert.equal(isBareContextStatus(other), false, other)
         }
         for (const value of [undefined, null, 3, "", "ICM · [context: ]"]) assert.equal(isBareContextStatus(value), false, String(value))
-    })
-
-    it("WITHHELD: a withheld write is never shown — no first-sight or latch callback, a debug line, not a storage error", async () => {
-        const logs: Array<[string, string]> = []
-        const logger: any = Object.fromEntries(["debug", "warn", "error"].map((level) => [level, (message: string) => logs.push([level, message])]))
-        let shown = 0
-        for (const result of ["withheld", "stored"] as const) {
-            const state: any = { requestContext: { responseID: "msg_r", store: async () => result } }
-            assert.equal(await storePreparedNotice(state, { key: "prep:msg_r", text: "ICM · [context: 1/2 tokens (5%)]", shown: [() => { shown++ }] }, logger), result)
-        }
-        assert.equal(shown, 1, "only the stored write ran its callback")
-        assert.deepEqual(logs, [["debug", "ICM notice withheld"], ["debug", "ICM notice stored"]])
     })
 
     it("KEY: only a preparation key names a row", () => {
