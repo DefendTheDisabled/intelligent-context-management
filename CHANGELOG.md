@@ -8,14 +8,13 @@ development session.
 
 ---
 
-## [3.3.0-trial.3] - trial build, not released
+## [3.3.0-trial.4] - trial build, not released
 
-3.3.0-trial.2 with two changes. It is made ready for acf-opencode's owner takeover, by which another
-context-management plugin can take over a session ICM handed to native compaction, and ICM can take one over
-from another plugin (CP-ctx-103; acf-opencode's CP-ocp-097 §17.54). And on acf-opencode builds that let a plugin
-withdraw its own waiting notice, an applying `execute-management` withdraws the status figure it made out of date
-(CP-ctx-094 C-2). It runs on acf-opencode builds with and without either. ICM's system prompt, tool descriptions,
-model tool schemas and notices and the configuration schema are unchanged from trial.2.
+3.3.0-trial.3 with one change. It is made ready for acf-opencode's owner takeover, by which another
+context-management plugin can take over a session ICM handed to native compaction, and ICM can take one over from
+another plugin (CP-ctx-103; acf-opencode's CP-ocp-097 §17.54). It runs on acf-opencode builds with and without
+owner takeover. ICM's system prompt, tool descriptions, model tool schemas, the text of its notices and the
+configuration schema are unchanged from trial.3.
 
 ### Owner takeover (CP-ctx-103)
 
@@ -26,9 +25,9 @@ model tool schemas and notices and the configuration schema are unchanged from t
   to the session's requests; its management tools answer that ICM is not managing the session; a state write
   already under way, which OpenCode refuses because its base is out of date, writes nothing rather than reading
   the other plugin's state; an `icm-cmd init-management` or `reset` begun before writes nothing in the later
-  tenure; and `icm-cmd context-status` and `enumerate` answer that ICM has no state for the session. Before,
-  only a handover to native compaction was recognized, and an owner that had taken the session over after the
-  handover was not.
+  tenure; and `icm-cmd context-status` and `enumerate` answer that ICM has no state for the session, as they now
+  also do once ICM has handed the session to native compaction. Before, only a handover to native compaction was
+  recognized, and an owner that had taken the session over after the handover was not.
 - **A session ICM took over.** ICM starts afresh from the takeover. The earlier owner's records and accounting
   stay in the session's history and are left out of ICM's management and accounting, also after an undo that
   removes the handover boundary. Message IDs are unchanged, and ICM's new block numbers continue after any
@@ -37,6 +36,11 @@ model tool schemas and notices and the configuration schema are unchanged from t
   another plugin's included, so a number is not reused while its record survives.
 - **Documentation.** Switching to another context-management plugin requires removing ICM's entry: a disabled ICM
   still holds the project's context-management plugin place.
+
+## [3.3.0-trial.3] - trial build, not released
+
+3.3.0-trial.2 with one change (CP-ctx-094 C-2). ICM's system prompt, tool descriptions, model tool schemas, the
+text of its notices and the configuration schema are unchanged from trial.2.
 
 ### The status figure after an applying execute-management (CP-ctx-094 C-2)
 
@@ -50,9 +54,11 @@ model tool schemas and notices and the configuration schema are unchanged from t
   and the withdrawn line is never shown; ICM's next status, composed after the application, follows one request
   later as before. Only a stored line holding the bare figure is withdrawn: a notice with anything else in it,
   such as a threshold sentence or the phase indicator, is kept whole, as is a line ICM still holds as evidence
-  for a notice's first sight. A staging step's figure, a notice sent with the request rather than stored, and the
-  overflow floor's notices are unchanged. On a build without the call, nothing changes. If OpenCode stops after
-  the application and before the withdrawal is acknowledged, the old line can still show once.
+  for a notice's first sight. A status composed after the application is stored as usual. A staging step's
+  figure, a notice sent with the request rather than stored, and the overflow floor's notices are unchanged. On
+  a build without the call, nothing changes. If OpenCode stops after the application and before the withdrawal
+  is acknowledged, or the session is handed over or re-enrolled while ICM withdraws, the old line can still show
+  once.
 
 ## [3.3.0-trial.2] - trial build, not released
 
