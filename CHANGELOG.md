@@ -8,241 +8,136 @@ development session.
 
 ---
 
-## [3.3.0-trial.4] - trial build, not released
+## [3.3.0] — not yet released
 
-3.3.0-trial.3 with one change. It is made ready for acf-opencode's owner takeover, by which another
-context-management plugin can take over a session ICM handed to native compaction, and ICM can take one over from
-another plugin (CP-ctx-103; acf-opencode's CP-ocp-097 §17.54). It runs on acf-opencode builds with and without
-owner takeover. ICM's system prompt, tool descriptions, model tool schemas, the text of its notices and the
-configuration schema are unchanged from trial.3.
+ICM for acf-opencode's merge of upstream OpenCode v2.4.3. It carries the changes of the 3.2.0 and 3.3.0 trial builds,
+which ran in our daily use and were not published on their own; there is no public 3.2.0. It reads OpenCode v2.4.3's
+new form of your `!` shell results and its other changes ICM meets, prepares requests faster for a model configured
+under an alias, withdraws a status figure an applying `execute-management` made stale, works with acf-opencode's owner
+takeover, and adds a cache anchor for the Claude request after an application. ICM's system prompt, tool descriptions,
+tool-call schemas and the text of its notices are unchanged from 3.1.0. The configuration schema gains one setting,
+`tools.settings.cacheAnchor`, and the management tools give one new answer, for a session another context-management
+plugin holds. ICM 3.3.0 was tested with acf-opencode v2.4.3-acf.1 and Bun 1.4.4, and not on earlier acf-opencode
+releases; on v2.2.5-acf.1, keep ICM 3.1.0. The README, INSTALL.md, CONTRIBUTING.md and docs/acf-opencode.md now
+give the same answer. `icm-cmd version` reports 3.3.0.
+
+### OpenCode v2.4.3 (CP-ctx-101)
+
+- **Your `!` shell results.** OpenCode v2.4.3 wraps the result of a shell command you run with `!` in
+  `<background-result kind="shell" …>` instead of `<shell …>`, and a failed command ends with `Exit code: N` instead
+  of `Exited with code N`. ICM reads both wrappers, so these results keep their `prune` and `extract-distill` refs, as
+  results stored before the merge do. ICM 3.1.0 reads only the older wrapper: on v2.4.3 a new result stays a whole
+  message, which only `compress` can reach, and ICM logs `ICM user shell result stays message-scale` for it.
+- **Responses the provider's content filter refused.** OpenCode never sends a refused response to a model again, and
+  ICM now treats one the same way: its tool outputs are not offered for management and are not counted in the context
+  topology or in what a compress removes. A compress range leaves the refused message as it is and takes the messages
+  around it; a range holding only refused messages is refused before it changes the queue; a compressed block anchored
+  on one can still be rewritten by its `bN`. Naming the refused message itself in a compress `preserve` still keeps it,
+  so OpenCode keeps showing its snapshot recovery note. The message keeps its number, so later numbers do not move.
+  Other failed responses are unchanged: OpenCode still sends their text and tool calls.
+- **Reasoning OpenCode drops.** OpenCode sends no reasoning from a failed or interrupted response. What a compress
+  plans to remove, the amount it applies and the context topology no longer count that reasoning either.
+- **Debug snapshots.** OpenCode v2.4.3 makes a request's generation settings (`maxTokens`, `temperature`, `topP`,
+  `topK`, `frequencyPenalty`, `presencePenalty`, `seed`, `stop`) and its transport settings top-level fields. The
+  snapshot record keeps the generation settings when they are finite numbers or a list of stop strings, and writes any
+  other shape as omitted. It writes `headers` as names only (those on the request ICM sees, before the client adds its
+  defaults); `timeout`, `includeRaw` and the request `id`, which OpenCode's session requests do not set, stay omitted.
+  `http` keeps names only, as before: a client certificate's key and passphrase are never written.
+
+### Requests for a model configured under an alias (CP-ctx-102)
+
+- Before each request ICM checks whether the counter it chose for the session's last measured response still holds;
+  when it can prove that it does, it reuses its earlier choice instead of rebuilding it from the session's stored
+  history. For a model configured under a name other than its API model ID (for example `opus-5-5` for
+  `claude-opus-5-5`), that proof could never pass, so ICM rebuilt the choice on every request, reading the whole stored
+  history twice. In long sessions each request waited on it: about 430 ms at 25,000 stored rows, during which other
+  sessions on the same OpenCode service waited too. ICM now proves it with the model identity the rebuild itself would
+  use, so these sessions reuse their choice as other models already did. The choice is the same either way. After a
+  restart, the first requests still rebuild.
+
+### The status figure after an applying `execute-management` (CP-ctx-094 C-2)
+
+- Under stored notice delivery (compact mode, and every model whose route refuses request-only content) ICM writes its
+  status line while preparing a request, and OpenCode first shows it after that request's response. When that
+  response's own `execute-management` applied a queue, the line described the context before the application but
+  appeared after the execute result, where it read as what the application left. In our daily use, 18 of 250
+  applications between December 3 and 4 were followed by such a figure. On an acf-opencode build with `session.withdrawNotice`, as
+  v2.4.3-acf.1 has, `execute-management` now withdraws that line before the tool returns, so it is never shown; ICM's
+  next status, composed after the application, follows one request later as before.
+- Only a stored line holding the bare figure, written once and stored before the execute began applying, is withdrawn.
+  A notice with anything else in it is kept whole, and a line still being stored, or written again, is kept, so a
+  current figure is never withdrawn. If OpenCode stops between the application and the withdrawal, or the session's
+  ICM state is replaced between them, the old line can still show once. On a build without the call nothing is
+  withdrawn.
+- When two stores of one notice key overlap, one store's trim of ICM's receipt record no longer drops the receipt the
+  other is about to use as that notice's first-sight evidence; before, the phase could stay open after the notice was
+  shown. This affected builds without `session.withdrawNotice` too.
 
 ### Owner takeover (CP-ctx-103)
 
-- **A session another plugin took over.** Where ICM is loaded in another project, for example one the session
-  was moved out of, it could still hold its earlier state for such a session. ICM now checks the session's
-  current owner before using that state, and sets the state aside when another plugin holds the session or when
-  the session was taken over since ICM's state began, ICM's own taking-back elsewhere included. It adds nothing
-  to the session's requests; its management tools answer that ICM is not managing the session; a state write
-  already under way, which OpenCode refuses because its base is out of date, writes nothing rather than reading
-  the other plugin's state; an `icm-cmd init-management` or `reset` begun before writes nothing in the later
-  tenure; and `icm-cmd context-status` and `enumerate` answer that ICM has no state for the session, as they now
-  also do once ICM has handed the session to native compaction. Before, only a handover to native compaction was
-  recognized, and an owner that had taken the session over after the handover was not.
-- **A session ICM took over.** ICM starts afresh from the takeover. The earlier owner's records and accounting
-  stay in the session's history and are left out of ICM's management and accounting, also after an undo that
-  removes the handover boundary. Message IDs are unchanged, and ICM's new block numbers continue after any
-  earlier ones, including ICM's own from before the other plugin.
-- **A session handed back and returned.** When ICM hands a session to native compaction and later takes it back,
-  ICM continues that new enrollment from what it saved: its records and block numbering continue, while an open
-  management phase, its staged queue and promotions do not carry over, as when a phase closes. This now holds
-  however the return is first noticed, including when another ICM process handled it first.
-- **Work under way when ICM's hold on a session ends.** OpenCode settles which plugin holds a session as it starts
-  preparing each request. Between two requests the hold can end and resume: a subagent switched to an agent listed
-  in `disabledAgents` is handed to native compaction and returned when it switches back, and ICM in another project
-  can handle a session moved there and back. Work ICM began before such a change now changes nothing that belongs
-  to what follows: it publishes no request facts over a newer request's (which could choose the wrong mode for that
-  request), sends no notifications about its write to ICM's next state for the session, removes no recovery check
-  made after it, and pairs no saved correction with a later enrollment's state. When a request's preparation would
-  wait behind ICM's own management work, ICM first checks whether OpenCode returned the session to it since; if so it
-  prepares that request on a fresh state, so the request keeps ICM's figure, its system prompt and its overflow floor,
-  a late one after a provider rejection included. A return ICM first notices only while counting a request, which
-  OpenCode's own order does not produce within one project, gives that request no ICM figure or overflow floor; the
-  next request is prepared afresh. An overflow floor's result from an ICM state that has since ended warns no later
-  request. ICM's tests fail on a new per-session holder of the common kinds that ICM's inventory has not classified.
-- **After a failed preparation.** ICM adds its fallback system text only while OpenCode shows ICM managing the
-  session and the plugin is still running; for a session handed over or taken over, it adds nothing.
-- **Block numbers.** ICM's new block numbers continue after the highest number on any record the session keeps,
-  another plugin's included, so a number is not reused while its record survives.
-- **Documentation.** Switching to another context-management plugin requires removing ICM's entry: a disabled ICM
-  still holds the project's context-management plugin place.
+acf-opencode v2.4.3-acf.1 adds owner takeover: another context-management plugin can take over a session ICM handed
+to native compaction, and ICM can take one over from another plugin.
 
-## [3.3.0-trial.3] - trial build, not released
+- **A session another plugin took over.** Where ICM is loaded in another project, for example one the session was
+  moved out of, it could still hold its earlier state for the session. ICM now checks the session's current owner
+  before using that state, and sets the state aside when another plugin holds the session or took it over since ICM's
+  state began. It then adds nothing to the session's requests; its management tools answer that ICM is not managing
+  the session; `icm-cmd context-status` and `enumerate` answer that ICM has no state for it, as they now also do once
+  ICM has handed a session to native compaction; and a state write or an `icm-cmd init-management` or `reset` already
+  under way writes nothing in the other plugin's tenure.
+- **A session ICM took over.** ICM starts afresh from the takeover. The earlier owner's records and accounting stay in
+  the session's history and are left out of ICM's management and accounting, also after an undo that removes the
+  handover boundary. Message IDs are unchanged, and ICM's new block numbers continue after any earlier ones.
+- **A session handed back and returned.** When ICM hands a session to native compaction and later takes it back, ICM
+  continues from what it saved: its records and block numbering continue, while an open management phase, its staged
+  queue and promotions do not carry over. This now holds however the return is first noticed, including when another
+  ICM process handled it first.
+- **Work under way when ICM's hold ends.** OpenCode settles which plugin holds a session as it starts preparing each
+  request, so a hold can end and resume between two requests (a subagent switched to an agent listed in
+  `disabledAgents` and back, or a session moved to another project and back). Work ICM began before such a change no
+  longer changes anything that belongs to what follows, and a request whose preparation would wait behind ICM's own
+  management work is prepared on a fresh state if OpenCode returned the session to ICM meanwhile.
+- **After a failed preparation** ICM adds its fallback system text only while OpenCode shows ICM managing the session.
+- **Block numbers** continue after the highest number on any record the session keeps, another plugin's included, so a
+  number is not reused while its record survives.
+- **Switching to another context-management plugin** requires removing ICM's plugin entry: a disabled ICM still holds
+  the project's context-management plugin place.
 
-3.3.0-trial.2 with one change (CP-ctx-094 C-2). ICM's system prompt, tool descriptions, model tool schemas, the
-text of its notices and the configuration schema are unchanged from trial.2.
+### Cache anchor for the Claude request after an application (CP-ctx-099)
 
-### The status figure after an applying execute-management (CP-ctx-094 C-2)
-
-- Under stored notice delivery (compact mode and every model whose route refuses request-only content) ICM writes
-  its status line while preparing a request, and OpenCode first shows it after that request's response. When that
-  response's own `execute-management` applied a queue, the line described the context before the application but
-  appeared after the execute result, where it read as what the application left. In the daily home, 18 of 250
-  applications from December 3 to 4 were followed by such a figure; 14 of them were the bare figure alone, 12 of
-  those more than 5% too high (median about 74K tokens). On an acf-opencode build with `session.withdrawNotice`
-  (CP-ocp-124), `execute-management` now withdraws that bare line, while it still waits, before the tool returns,
-  and the withdrawn line is never shown; ICM's next status, composed after the application, follows one request
-  later as before. Only a stored line holding the bare figure is withdrawn: a notice with anything else in it,
-  such as a threshold sentence or the phase indicator, is kept whole, as is a line ICM still holds as evidence
-  for a notice's first sight. Only the simple case is withdrawn: a line whose storing had finished before the
-  execute began applying, written once. A line still being stored then, or one whose key is written again, is
-  kept, so a current figure is never withdrawn; in the daily home all 14 of those lines matched the simple case's
-  observable timing (one write, stored before the execute started), though whether each was eligible and withdrawn
-  was not measured. A write of a line's key made while it is being withdrawn waits for the withdrawal and is then
-  admitted anew and shown, unless the session's ICM state was replaced meanwhile, when that draft is dropped. A
-  staging step's figure, a notice sent with the request rather than stored, and the overflow floor's notices are
-  unchanged. On a build without the call there is no withdrawal (the receipt correction below still applies). If
-  OpenCode stops after the application and before the
-  withdrawal is acknowledged, if the session's ICM state is replaced between the application and the withdrawal (a
-  hand-over or re-enrollment), or if stores of the line overlap the execute, the old line can still show once.
-- When two stores of one notice key overlap, one store's trim of ICM's receipt record no longer drops the receipt
-  the other store is about to name as a notice's first-sight evidence; before, the phase could stay open after
-  that notice was shown. This affected builds without `session.withdrawNotice` too.
-
-## [3.3.0-trial.2] - trial build, not released
-
-3.3.0-trial.1 with one change to how ICM prepares each request (CP-ctx-102). ICM's system prompt, tool
-descriptions, model tool schemas and notices and the configuration schema are unchanged from trial.1.
-
-### Request preparation with a model configured under an alias (CP-ctx-102)
-
-- Before each request ICM checks whether the counter it chose for the session's last measured response still
-  holds; when it can prove that it does, it reuses its earlier choice instead of rebuilding it from the session's
-  stored history. For a model configured under a name other than its API model ID (for example `opus-5-5` for
-  `claude-opus-5-5`), that proof could never pass, so ICM rebuilt the choice on every request, reading the whole
-  stored history twice. In long sessions this made each request wait: about 430 ms at 25,000 stored rows. ICM
-  now proves it with the exact model identity the rebuild itself would use, so these sessions reuse their choice
-  as other models already did. The choice is the same either way; only the time to reach it changes. After a
-  restart, the first requests still rebuild, as before.
-
-## [3.3.0-trial.1] - trial build, not released
-
-3.2.0-trial.3 made ready for acf-opencode's merge of upstream OpenCode v2.4.3 (head `9ddacac735`,
-CP-ctx-101). It runs on that merge and on the acf-opencode build before it. ICM's system prompt, tool
-descriptions, model tool schemas and notices and the configuration schema are unchanged from trial.3.
-
-### Responses the provider's content filter refused (CP-ctx-101 C1)
-
-- OpenCode never sends a refused response to a model again. ICM now treats one the same way: its tool outputs
-  are not offered for management and are not counted in the context topology or in what a compress removes;
-  `promote` answers that no tool part matches an output in it, and that nothing in the message can be promoted;
-  a compress range leaves the refused message as it is and takes the messages around it, a range holding only
-  refused messages is refused before it changes the queue, and a compressed block anchored on one can still be
-  rewritten by its `bN`. Naming the refused message itself in a compress `preserve` still keeps it unomitted, as
-  before, so OpenCode keeps showing its snapshot recovery note; its tool outputs cannot be preserved or reached.
-  The message keeps its number, so later numbers do not move, and its step still counts toward the recent-output
-  hold. Any other failed response is unchanged: OpenCode still sends its text and tool
-  calls.
-
-### Your `!` shell results (CP-ctx-101 C9)
-
-- With the merge, OpenCode wraps the result of a shell command you run with `!` in
-  `<background-result kind="shell" …>` instead of `<shell …>`, and a failed command ends with `Exit code: N`
-  instead of `Exited with code N`. ICM reads both wrappers, so these results keep their `prune` and
-  `extract-distill` refs, as results stored before the merge do; without this they could only be compressed
-  as whole messages.
-
-### Reasoning OpenCode drops (CP-ctx-101 C8)
-
-- OpenCode sends no reasoning from a failed or interrupted response. What a compress plans to remove, the
-  amount it applies and the context topology no longer count that reasoning either, so a compress no longer
-  plans to remove reasoning the model was never sent.
-
-### Debug snapshots (CP-ctx-101 C4)
-
-- With the merge, a request's generation settings (`maxTokens`, `temperature`, `topP`, `topK`,
-  `frequencyPenalty`, `presencePenalty`, `seed`, `stop`) are top-level fields. The snapshot record keeps
-  them, as it kept the older `generation` object, when they are finite numbers or a list of stop strings; a
-  value of any other shape is written as omitted.
-- The merge also moves the request's transport settings to the top level. The record writes `headers` as names
-  only (those on the request ICM sees, before the client adds its defaults); `timeout`, `includeRaw` and the
-  request `id`, which OpenCode's session requests do not set, stay omitted. `http` still keeps names only: a
-  client certificate's key and passphrase are never written.
-
-### Host contract and tests (CP-ctx-101 C5, C7)
-
-- The C0 pin moves to `0c14d3e5d4`, the context contract both the merge and the build before it carry. The A1
-  converter check runs the merge's own converter (`9ddacac735`), and new A1 checks compare ICM's rules for
-  refused rows, replayed GPT reasoning and `!` results with that converter, OpenAI's request lowering and
-  OpenCode's own shell notice.
-- The cache anchor's prediction of where OpenCode places the marker, and trial.3's hold, were re-checked against
-  the merge and are unchanged. One case is new: the merge moves a tool-change notice that sits between a tool call
-  and its result to after the result, and the anchor no longer moves back from such a result.
-
-## [3.2.0-trial.3] - trial build, not released
-
-3.2.0-trial.2 with one change to how long the cache anchor is declared. ICM's system prompt, tool descriptions, model
-tool schemas and notices, the configuration schema and the host pin are unchanged from trial.2.
-
-### Cache anchor: declared on one more request (CP-ctx-099 Revision 14)
-
-- **The field result.** After an application, the next Claude request sometimes read from cache only through the
-  system prompt and rewrote everything after it: after 46 of 144 applications before the cache anchor (2026-11-26 to
-  29) and 8 of 53 with it (2026-11-29 to 30). Each lost case followed an applying response with no thinking block:
-  54 of 60 such responses were followed by a loss, and none of 137 with thinking. Rebuilt offline with OpenCode's
-  lowering, the 53 later pairs' next requests equal their applying requests through the applying request's end,
-  apart from cache markers. By where the cache read ended, 7 of the 8 later losses' applying requests had read
-  through the anchor, but the next request did not mark it, and it lay beyond the provider's 20-block lookback from
-  that request's own breakpoint.
-- **What ICM now declares.** The row the applying request carried is declared again on its successor, whether or not
-  the applying response had thinking, and on no later request: another application starts its own anchor. ICM knows
-  the successor by its reading: the usage of the very request and attempt that carried the row, with no other request
-  prepared between them. So nothing is held after a request whose final attempt went out without the row, or after a
-  recovery that did not carry it. The row is
-  not declared there when a newly staged queue has its own row, which takes its place; when a staged change starts
-  at or before it, or at a place ICM cannot locate; when the request no longer presents it; or when OpenCode would
-  not key it. A walked-back row is declared as walked back. Whether the successor then reads up to it is for the
-  field to show.
-- **Diagnostics.** The successor's `ICM cache anchor dispatched` line has `source=held`. Where ICM declines to
-  declare the row there, `ICM cache anchor held-skipped` gives the `reason`, with the request's `attempt` and
-  `assistantMessageID`; a hold can also end, without that line, by the events that end a pending anchor. `ICM cache
-  anchor cleared` reports where a hold ends, `reason=held-spent` on the request after it. A dispatched line records
-  what ICM declared; OpenCode can still leave the row unmarked. Other lines are unchanged.
-
-## [3.2.0-trial.2] - trial build, not released
-
-3.2.0-trial.1 with one change to where the cache anchor goes. ICM's system prompt, tool descriptions, model tool
-schemas and notices, the configuration schema and the host pin are unchanged from trial.1.
-
-### Cache anchor: not on a tool result the application follows with a block (CP-ctx-099 Revision 13)
-
-- **The field result.** In trial.1's daily field data of 2026-11-29 to 30, 10 of 64 Claude requests after an
-  application read from cache only through the system prompt, and wrote 36K to 236K tokens each. Each anchor was the
-  tool result of the agent's previous management call. In the staged requests the next message was an assistant
-  message starting with signed thinking and calling a local tool; the application put a compressed block right after
-  the tool result. OpenCode placed the breakpoint identically in both requests, and the provider returned no entry at
-  it. Text anchors with the same change read in 14 of 14 cases, and tool-result anchors outside that shape in 12 of 12.
-- **What ICM now declares.** In that shape only, ICM declares the nearest earlier row that OpenCode would mark at a
-  text block, or at a user's image or document: a user message, a compressed block, or an assistant message with
-  nonblank text. Where there is none,
-  OpenCode would not mark it, or it lies before the first user message, ICM declares the row it declared before.
-  Whether the provider then reads the entry is for the field to show.
-- **Diagnostics.** The `ICM cache anchor dispatched` line gains `walkback=tool-result-follower` and `from=<row>`
-  when ICM moved the anchor, and is otherwise unchanged. When the case held but ICM kept the row, `ICM cache anchor
-  walk-back kept` gives the reason.
-
-## [3.2.0-trial.1] - trial build, not released
-
-Built for our own use: 3.1.0 with the cache anchor (CP-ctx-099). Only the anchor needs an acf-opencode build
-carrying CP-ocp-126; on other hosts ICM works as 3.1.0 does. ICM's own system prompt, tool descriptions, model tool
-schemas and notices are unchanged from 3.1.0. The configuration schema gains one setting,
-`tools.settings.cacheAnchor`.
-
-### Cache anchor for the request after an application (CP-ctx-099)
-
-- **The problem.** After an application that edits history more than about 20 blocks before the newest message,
-  the next Claude request rewrote its cache from the end of the system prompt: 104 of 137 applications in the daily
-  field data of 2026-11-25 to 27.
+- **The problem.** After an application that edits history more than about 20 blocks before the newest message, the
+  next Claude request rewrote its cache from the end of the system prompt: after 104 of 137 applications in our daily
+  use over three days.
 - **What ICM declares.** While a queue is staged, ICM names the last conversation row the application will leave
-  unchanged, in its `project` answer (`cacheAnchor`). It does so only on a host that advertises the context API
-  feature `cache-anchor`.
-- **What OpenCode does.** On an eligible Anthropic request OpenCode can keep a cache breakpoint on that row, so the
-  request after the application can read the unchanged history from cache while the provider still holds that
-  entry. OpenCode decides per request and declines in shapes CP-ocp-126 names.
-- **The bound.** ICM bounds the application by the staged operations, by blocks overflow protection created that
-  the application will convert, and by live withheld output. It arms the anchor after an accepted
-  `execute-management` or overflow application only when the anchor went out on an earlier request and the commit
-  changed nothing before it. `/sweep` arms nothing.
-- **No change to what the model sees.**
-- **Routes.** Anthropic routes only: the ChatGPT-sign-in GPT route refuses explicit cache markers.
-- **Without the host feature** every `project` answer is unchanged.
-- **The switch.** `tools.settings.cacheAnchor` (default `true`). With `false`, ICM declares no anchor, so every
-  `project` answer is as on a host without the feature. It applies when ICM next activates for a project; restart
-  the OpenCode service so every open project does. Only a boolean overrides a lower layer.
-- **Diagnostics.** With `debug` on, each prepared request ICM answers logs one line: `ICM cache anchor dispatched`
-  with the declared row, or `ICM cache anchor none` with the reason, each with the request's `attempt` and
-  `assistantMessageID`, for matching a request to its provider cache usage.
-- **Host pin.** The C0 contract is re-pinned to acf-opencode `a39968a9be` (CP-ocp-126: `Projection.cacheAnchor` and
-  the feature `cache-anchor`), the child of CP-ocp-124's `8034b73dfe`. The local contract now mirrors the field.
+  unchanged, in its `project` answer (`cacheAnchor`), and only on a host that advertises the context API feature
+  `cache-anchor`, as v2.4.3-acf.1 does. On an eligible Anthropic request OpenCode can then keep a cache breakpoint on
+  that row, so the request after the application can read the unchanged history from cache while the provider still
+  holds that entry. OpenCode decides per request and can decline.
+- **Where.** When that row is the tool result of the agent's previous management call and the staged request follows it
+  with signed thinking and a local tool call, ICM names the nearest earlier row OpenCode would mark at a text block
+  instead, because the provider returned no cache entry at such a result in our daily use. The row the applying
+  request carried is named again on the request after it, and on no later one.
+- **When.** ICM arms the anchor after an accepted `execute-management` or overflow application only when the anchor went
+  out on an earlier request and the application changed nothing before it. `/sweep` arms nothing.
+- **What does not change.** What the model sees. Routes other than Anthropic: the ChatGPT-sign-in GPT route refuses
+  explicit cache markers. On a host without the feature, every `project` answer is as in 3.1.0.
+- **The switch.** `tools.settings.cacheAnchor` (default `true`). With `false`, ICM declares no anchor. It applies when
+  ICM next activates for a project; restart the OpenCode service so every open project does.
+- **Diagnostics.** With `debug` on, each prepared request ICM answers logs one line, `ICM cache anchor dispatched` with
+  the declared row (and `walkback=tool-result-follower from=<row>` when ICM moved it, or `source=held` on the request
+  after an application) or `ICM cache anchor none` with the reason, each with the request's `attempt` and
+  `assistantMessageID`, for matching a request to its provider cache usage. A dispatched line records what ICM
+  declared; OpenCode can still leave the row unmarked.
+
+### Host contract and tests
+
+- The C0 pin moves to acf-opencode `21e32117e2`, the owner-takeover merge (CP-ocp-097), whose context contract also
+  carries the cache anchor (CP-ocp-126). The A1 converter check runs the v2.4.3 merge's own converter
+  (`9ddacac735`), and new A1 checks compare ICM's rules for refused rows, replayed GPT reasoning and `!` results with
+  that converter, OpenAI's request lowering and OpenCode's own shell notice.
+- Development dependencies are updated within their ranges, `solid-js` is pinned to 1.9.17 and `cross-spawn` is
+  overridden to `^7.1.1`. `npm audit` reports no critical entries for the development tree, and none for the runtime
+  dependencies, as before.
 
 ## [3.1.0] — 2026-11-28
 

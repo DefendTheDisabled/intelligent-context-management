@@ -6,9 +6,10 @@ them. [INSTALL.md](../INSTALL.md) covers installing, upgrading and uninstalling.
 ## Host builds, Bun and platforms
 
 - **acf-opencode.** ICM 3.x runs only on acf-opencode, which adds a context subsystem to OpenCode v2.
-  These changes are not in upstream OpenCode. ICM requires acf-opencode
-  [`v2.2.5-acf.1`](https://github.com/DefendTheDisabled/acf-opencode/releases/tag/v2.2.5-acf.1) or
-  later ([all releases](https://github.com/DefendTheDisabled/acf-opencode/releases)). The
+  These changes are not in upstream OpenCode. Run this ICM version on acf-opencode
+  [`v2.4.3-acf.1`](https://github.com/DefendTheDisabled/acf-opencode/releases/tag/v2.4.3-acf.1) or
+  later ([all releases](https://github.com/DefendTheDisabled/acf-opencode/releases)); on v2.2.5-acf.1,
+  use ICM 3.1.0. The
   [release notes](https://github.com/DefendTheDisabled/intelligent-context-management/releases) for
   each ICM version name the acf-opencode release and the Bun version it was tested with; a later
   acf-opencode release may work if it keeps the interfaces ICM relies on. On stock OpenCode v2, ICM

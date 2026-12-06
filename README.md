@@ -568,9 +568,10 @@ These slower figures are for particular events, not every request, and they buy 
 ## Get started
 
 - **acf-opencode**
-  [`v2.2.5-acf.1`](https://github.com/DefendTheDisabled/acf-opencode/releases/tag/v2.2.5-acf.1) or a
+  [`v2.4.3-acf.1`](https://github.com/DefendTheDisabled/acf-opencode/releases/tag/v2.4.3-acf.1) or a
   later release that keeps the interfaces ICM relies on
-  ([all releases](https://github.com/DefendTheDisabled/acf-opencode/releases)). ICM runs only on
+  ([all releases](https://github.com/DefendTheDisabled/acf-opencode/releases)); on v2.2.5-acf.1, use ICM 3.1.0.
+  ICM runs only on
   acf-opencode; on upstream OpenCode v2 it reports itself inactive and installs no management tools
   ([INSTALL.md](INSTALL.md#6-restart-and-check)).
 - **Tested build:** each ICM release's notes name the acf-opencode release and the Bun version used to

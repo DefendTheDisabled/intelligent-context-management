@@ -14,12 +14,13 @@ which a context-management plugin decides which sessions it manages and OpenCode
 plugin's managed context in place of the raw history
 ([how ICM runs in it](https://github.com/DefendTheDisabled/intelligent-context-management/blob/main/docs/acf-opencode.md#how-icm-runs-inside-acf-opencode)).
 Upstream OpenCode does not have it. Install acf-opencode
-[`v2.2.5-acf.1`](https://github.com/DefendTheDisabled/acf-opencode/releases/tag/v2.2.5-acf.1) or later
+[`v2.4.3-acf.1`](https://github.com/DefendTheDisabled/acf-opencode/releases/tag/v2.4.3-acf.1) or later
 ([all releases](https://github.com/DefendTheDisabled/acf-opencode/releases)), following its own
 instructions. Three things fix which build to run:
 
-- **A floor.** ICM needs at least acf-opencode commit `9e2db57f84`, which v2.2.5-acf.1 contains; earlier
-  builds lack parts of the context subsystem this ICM version uses. Do not run it on an older build.
+- **A floor.** Run this ICM version on acf-opencode v2.4.3-acf.1 or later; it was not tested on earlier
+  releases. On v2.2.5-acf.1, use ICM 3.1.0. Builds older than acf-opencode commit `9e2db57f84`, which
+  v2.2.5-acf.1 contains, lack parts of the context subsystem ICM 3.x uses: do not run ICM 3.x on them.
 - **A tested pairing.** The
   [release notes](https://github.com/DefendTheDisabled/intelligent-context-management/releases) for the
   ICM version you install name the acf-opencode release, and the Bun version running it, that this ICM
@@ -286,10 +287,11 @@ records a later one wrote is not guaranteed, and if it cannot, it may not presen
 context; so after rolling back, start fresh sessions, and resume existing ones only on a build that
 can read their records.
 
-**Roll back acf-opencode.** Do not run ICM on an acf-opencode older than v2.2.5-acf.1 (step 1); there is
-no qualified procedure for going back to one. If you do, start fresh sessions there. An older build may
-also send ICM's saved chat notes (receipts, `/icm` output or warnings) to the model as ordinary
-messages.
+**Roll back acf-opencode.** Do not run this ICM version on an acf-opencode older than v2.4.3-acf.1
+(step 1): to go back to v2.2.5-acf.1, roll ICM back to 3.1.0 with it (above). Do not run ICM 3.x on an
+acf-opencode older than v2.2.5-acf.1; there is no qualified procedure for going back to one. If you do,
+start fresh sessions there. An older build may also send ICM's saved chat notes (receipts, `/icm`
+output or warnings) to the model as ordinary messages.
 
 **Switch ICM off, or uninstall it.** Choose the scope:
 

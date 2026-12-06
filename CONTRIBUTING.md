@@ -6,7 +6,7 @@ ICM changes what agents see and how their context is transformed. When it fails,
 
 ## Scope
 
-- **Host.** ICM 3.x runs only on [acf-opencode](https://github.com/DefendTheDisabled/acf-opencode), from release `v2.2.5-acf.1`. On stock OpenCode, ICM reports itself inactive and manages nothing. That is by design, not a bug. On stock OpenCode, or when ICM is disabled, it still creates its example `icm.jsonc` (when no global settings file exists) and its log folder, which stays empty on a fresh start with diagnostics off. ICM 2.x, for OpenCode v1, is retired.
+- **Host.** ICM 3.x runs only on [acf-opencode](https://github.com/DefendTheDisabled/acf-opencode): this version on release `v2.4.3-acf.1` or later, and ICM 3.1.0 on `v2.2.5-acf.1`. On stock OpenCode, ICM reports itself inactive and manages nothing. That is by design, not a bug. On stock OpenCode, or when ICM is disabled, it still creates its example `icm.jsonc` (when no global settings file exists) and its log folder, which stays empty on a fresh start with diagnostics off. ICM 2.x, for OpenCode v1, is retired.
 - **Platforms.** Windows 10 is the qualified platform. Linux is not yet qualified for ICM 3.x, and macOS is untested. Reports and fixes for either are welcome; say which platform they concern.
 - **Gemini.** ICM has no qualified tokenizer for first-party Gemini routes, so it estimates their token counts. A tokenizer contribution meeting the standard below is the way to change that.
 - **DCP.** ICM began as a fork of [DCP (Dynamic Context Pruning)](https://github.com/Tarquinen/opencode-dynamic-context-pruning) and is developed independently. DCP's own issues belong in its repository.

@@ -29,7 +29,7 @@ body:
     attributes:
       label: Versions
       description: Output of `bun --no-env-file --config=<your installed ICM folder>/bunfig.toml <your installed ICM folder>/cli.js version`, the acf-opencode release or commit, OS, and `bun --version`.
-      placeholder: "ICM 3.1.0 <commit>; acf-opencode v2.2.5-acf.1; Windows 10 22H2; Bun 1.4.4"
+      placeholder: "ICM 3.3.0 <commit>; acf-opencode v2.4.3-acf.1; Windows 10 22H2; Bun 1.4.4"
     validations:
       required: true
 
