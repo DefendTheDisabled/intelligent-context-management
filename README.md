@@ -251,7 +251,7 @@ lose detail too. The difference is who decides, with what in view, and how much 
 cycles that difference compounds:
 
 > Multiple compactions lead to generational information loss. Multiple iterations of context
-> optimization result in building and refining a working model which further advances understanding,
+> optimization result in building and refining a working-model which further advances understanding,
 > which improves problem solving capabilities and the quality of work output.
 >
 > — Sean P. Smith, who conceived ICM, in his notes for this README
