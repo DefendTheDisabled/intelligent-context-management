@@ -95,13 +95,14 @@
         "knip": "^6.14.2",
         "madge": "^8.0.0",
         "prettier": "^3.8.1",
-        "solid-js": "1.9.15",
+        "solid-js": "1.9.17",
         "ts-morph": "^28.0.0",
         "tsx": "^4.21.0",
         "typescript": "^5.9.3"
     },
     "overrides": {
-        "solid-js": "1.9.15"
+        "cross-spawn": "^7.1.1",
+        "solid-js": "1.9.17"
     },
     "files": [
         "dist/",
