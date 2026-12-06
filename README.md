@@ -251,7 +251,7 @@ lose detail too. The difference is who decides, with what in view, and how much 
 cycles that difference compounds:
 
 > Multiple compactions lead to generational information loss. Multiple iterations of context
-> optimization result in building and refining a working model which further advances understanding,
+> optimization result in building and refining a working-model which further advances understanding,
 > which improves problem solving capabilities and the quality of work output.
 >
 > — Sean P. Smith, who conceived ICM, in his notes for this README
@@ -583,6 +583,10 @@ These slower figures are for particular events, not every request, and they buy 
   ([coverage](docs/acf-opencode.md#host-builds-bun-and-platforms)), and macOS has not been qualified.
 - **Models:** in daily use, as of November 2026, with Claude Opus, Sonnet and Fable 5.x, GPT-6.x and
   DeepSeek V4.1 Flash. Gemini is not supported. See [Supported models](docs/models.md).
+- **Claude Agent:** OpenCode's Claude Agent provider (`claude-agent/*`), which runs Claude Code
+  through Anthropic's Claude Agent SDK, is not supported. Use a direct Claude provider with ICM, or
+  turn ICM off for projects that use Claude Agent
+  ([why, and how](docs/models.md#claude-agent-provider-not-supported)).
 
 [INSTALL.md](INSTALL.md) walks through building the packet, adding it to acf-opencode, and checking,
 upgrading and removing it. Two OpenCode settings matter: `compaction.buffer`, the reserve OpenCode
