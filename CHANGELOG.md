@@ -19,7 +19,9 @@ tool-call schemas and the text of its notices are unchanged from 3.1.0. The conf
 `tools.settings.cacheAnchor`, and the management tools give one new answer, for a session another context-management
 plugin holds. ICM 3.3.0 was tested with acf-opencode v2.4.3-acf.1 and Bun 1.4.4, and not on earlier acf-opencode
 releases; on v2.2.5-acf.1, keep ICM 3.1.0. The README, INSTALL.md, CONTRIBUTING.md and docs/acf-opencode.md now
-give the same answer. `icm-cmd version` reports 3.3.0.
+give the same answer. On v2.4.3-acf.1, use ICM 3.3.0: ICM 3.1.0 still runs there, but `!` shell results lose their
+`prune` and `extract-distill` refs, and it does not recognise another context-management plugin's takeover of a
+session. `icm-cmd version` reports 3.3.0.
 
 ### OpenCode v2.4.3 (CP-ctx-101)
 
@@ -84,7 +86,9 @@ to native compaction, and ICM can take one over from another plugin.
   state began. It then adds nothing to the session's requests; its management tools answer that ICM is not managing
   the session; `icm-cmd context-status` and `enumerate` answer that ICM has no state for it, as they now also do once
   ICM has handed a session to native compaction; and a state write or an `icm-cmd init-management` or `reset` already
-  under way writes nothing in the other plugin's tenure.
+  under way writes nothing in the other plugin's tenure. ICM 3.1.0 does not recognise the takeover: in that project it
+  still adds its system prompt to the session's requests, and its tools and `icm-cmd context-status` answer as if it
+  managed the session.
 - **A session ICM took over.** ICM starts afresh from the takeover. The earlier owner's records and accounting stay in
   the session's history and are left out of ICM's management and accounting, also after an undo that removes the
   handover boundary. Message IDs are unchanged, and ICM's new block numbers continue after any earlier ones.
