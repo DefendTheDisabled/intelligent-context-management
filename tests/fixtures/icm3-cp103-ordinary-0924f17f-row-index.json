@@ -1,5 +1,5 @@
 {
- "provenance": "Recorded by tests/host-v2-cp103-ordinary.test.ts run at ICM 0924f17f (git archive, its own fixture and code) on C0 21e32117e2 with ICM_TEST_ROW_INDEX=1 (the stored-row index on, the full index's second mode), Dec 5 2026, Partner-Opus ses_dc1a1d107ffe",
+ "provenance": "Recorded by tests/host-v2-cp103-ordinary.test.ts run at ICM 0924f17f (git archive, its own fixture and code) on C0 47bfc70046 with ICM_TEST_ROW_INDEX=1 (the stored-row index on, the full index's second mode), Dec 5 2026, Partner-Opus ses_dc1a1d107ffe",
  "allow": [
   {
    "name": "seed",

@@ -1,7 +1,7 @@
 // Author: Partner-Opus 2026-11-30T12:50-06:00
 // CP-ctx-101 (ICM's side of OpenCode's v2.4.3 merge), the halves that need Core:
 //   A1-R / A1-G  ICM's replay mirrors agree with the merged host's REAL converter and OpenAI Responses lowering
-//                (tests/instruments/icm3-a1-replay.ts, Core 9ddacac735 through the A1 install);
+//                (tests/instruments/icm3-a1-replay.ts, Core 09a6cf0d73 through the A1 install);
 //   T1           refused rows on the assembled A3 host: absent from the request, the manageable map, staging,
 //                promote (also with a stale cache entry) and compress selection, keeping their ordinal; a failed
 //                row is the confusable control; T1-d compares selection, planned and installed removal; B1 refuses

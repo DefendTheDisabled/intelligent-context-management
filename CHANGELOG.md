@@ -135,9 +135,9 @@ to native compaction, and ICM can take one over from another plugin.
 
 ### Host contract and tests
 
-- The C0 pin moves to acf-opencode `21e32117e2`, the owner-takeover merge (CP-ocp-097), whose context contract also
+- The C0 pin moves to acf-opencode `47bfc70046`, the owner-takeover merge (CP-ocp-097), whose context contract also
   carries the cache anchor (CP-ocp-126). The A1 converter check runs the v2.4.3 merge's own converter
-  (`9ddacac735`), and new A1 checks compare ICM's rules for refused rows, replayed GPT reasoning and `!` results with
+  (`09a6cf0d73`), and new A1 checks compare ICM's rules for refused rows, replayed GPT reasoning and `!` results with
   that converter, OpenAI's request lowering and OpenCode's own shell notice.
 - Development dependencies are updated within their ranges, `solid-js` is pinned to 1.9.17 and `cross-spawn` is
   overridden to `^7.1.1`. `npm audit` reports no critical entries for the development tree, and none for the runtime

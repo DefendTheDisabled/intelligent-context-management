@@ -1,7 +1,7 @@
 /**
  * CP-ctx-103 A2 (review r6, GPT-6.2 Astra, Dec 5): work that outlives its lifetime cannot reach its successor.
  * The lifetime registry and lifetime-scoped holders (lib/host/v2/lifetimes.ts), and the review's findings 1, 2 and 4
- * on the services fixture and the C0 fake (pin 21e32117e2). Findings 3 and 5 are in host-v2-floor.test.ts and
+ * on the services fixture and the C0 fake (pin 47bfc70046). Findings 3 and 5 are in host-v2-floor.test.ts and
  * host-v2-a7-presentation.test.ts, beside their fixtures.
  */
 import assert from "node:assert/strict"

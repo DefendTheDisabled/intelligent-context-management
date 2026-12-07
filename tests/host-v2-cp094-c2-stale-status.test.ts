@@ -5,7 +5,7 @@
  * response k. When response k's own execute-management applies a queue, that status describes the context before the
  * application. With Core's `session.withdrawNotice` (CP-ocp-124) execute-management withdraws it, by the exact receipt
  * Core returned and its key, while it still waits; without the seam nothing changes. Only the bare figure is withdrawn:
- * a notice with anything else in it is kept whole. Real C0 inbox (the C0 pin: 0c14d3e5d4 when written, 21e32117e2 since CP-ctx-103) through the A3 fixture's opt-in
+ * a notice with anything else in it is kept whole. Real C0 inbox (the C0 pin: 0c14d3e5d4 when written, 47bfc70046 since CP-ctx-103) through the A3 fixture's opt-in
  * `noticeInbox`, bound to ICM's writer identity, with Core's own dedupe, ownership, promotion and durability.
  */
 import { describe, it } from "node:test"

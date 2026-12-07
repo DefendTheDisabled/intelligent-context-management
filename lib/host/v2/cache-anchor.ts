@@ -204,7 +204,7 @@ function signedThinking(part: Message["content"][number], metadataKey: string | 
     return typeof signature === "string" && signature.trim().length > 0
 }
 /** The key Core's Anthropic lowering reads reasoning signatures under: the request route's `providerMetadataKey`, else
- * its provider (acf-opencode 1375574 `anthropic-messages.ts`; the same key and signature reading at 9ddacac735, CP-ctx-101 C7). */
+ * its provider (acf-opencode 1375574 `anthropic-messages.ts`; the same key and signature reading at 09a6cf0d73, CP-ctx-101 C7). */
 export function servingMetadataKey(request: { readonly model?: unknown }): string | undefined {
     const model = request.model as { readonly provider?: unknown; readonly route?: { readonly providerMetadataKey?: unknown } } | undefined
     const key = model?.route?.providerMetadataKey ?? model?.provider
@@ -221,7 +221,7 @@ function emitsMarker(part: Message["content"][number], role: Message["role"]): b
 }
 
 /** Where Core would key a declared row in this request (CP-ocp-126 `resolveCacheAnchor`, acf-opencode 1375574; that file and
- * `anthropic-marker.ts` are unchanged at 9ddacac735, CP-ctx-101 C7): the
+ * `anthropic-marker.ts` are unchanged at 09a6cf0d73, CP-ctx-101 C7): the
  * kind of key and the index of the message it marks, or undefined when Core would key nothing. A prediction from the
  * same array Core resolves on, used only to choose between two rows; Core's own resolution still governs. */
 export function predictedCoreKey(messages: readonly Message[], sources: AnchorSources, row: AnchorRow):
@@ -251,7 +251,7 @@ export function compressStartsAt(ops: readonly StagedOperation[], row: string): 
 }
 
 /**
- * CP-ctx-101 C7 (review S6). Since the v2.4.3 merge (acf-opencode 9ddacac735), Core's Anthropic lowering holds a tool-change marker (a system
+ * CP-ctx-101 C7 (review S6). Since the v2.4.3 merge (acf-opencode 09a6cf0d73), Core's Anthropic lowering holds a tool-change marker (a system
  * message carrying `tools`) that sits between a tool call and its result and releases it just before the next assistant
  * message (`anthropic-messages.ts` `releaseHeld`), so on the wire the result is followed by that marker, not by the
  * follower this request shows next to it. The request is then the shape where a marker follows the result, which the

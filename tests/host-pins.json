@@ -1,6 +1,6 @@
 {
     "about": "acf-opencode commits that ICM's tests, instruments and scripts name, and whether acf-opencode's published history holds them. Public ones are in acf-main-v2 as acf-opencode publishes it: its history was rewritten once before its first public release, and the IDs here are the rewritten ones. Maintainer-only ones are from acf-opencode's unpublished 1.x line: a test that reads one skips, naming the commit, when ICM_HOST_REPO lacks it, and ICM_REQUIRE_V1_ORACLES=1 turns that skip into a failure (tests/local-checkouts.ts). `readers` are the files that read a maintainer-only commit from Git; its other sites cite it as a label. tests/host-pins.test.ts checks this file against the tree. tests/history-pins.json lists this repository's own commits.",
-    "checkedAgainst": "acf-opencode local v2.2.5-acf.1 (tag object f9c1cf37ae16719c308baf79fae04e7884910593, commit ed7bada74dcda98cd58dbdffcb9ec42e4a55fd05), 2026-11-28; public fork not verified; 0c14d3e5d4 (C0) and 9ddacac735 (A1 converter, the frozen v2.4.3 head, a fast-forward of the merge 623c1e609a through b418ce8acc), added for ICM 3.3.0-trial.1 (CP-ctx-101), are on local acf-main-v2 / agent/upstream-v2.4.3-merge and not yet in a published tag; 21e32117e2 (C0, the owner-takeover merge of d5a1104d6e into 4076df8869), added for ICM 3.3.0-trial.3 (CP-ctx-103), is on local agent/cp-ocp-097-owner-takeover and not yet in a published tag",
+    "checkedAgainst": "acf-opencode local v2.2.5-acf.1 (tag object f9c1cf37ae16719c308baf79fae04e7884910593, commit ed7bada74dcda98cd58dbdffcb9ec42e4a55fd05), 2026-11-28; public fork not verified; 0c14d3e5d4 (C0) and 09a6cf0d73 (A1 converter, the frozen v2.4.3 head, a fast-forward of the merge 623c1e609a through a56b6fb0bb), added for ICM 3.3.0-trial.1 (CP-ctx-101), are on local acf-main-v2 / agent/upstream-v2.4.3-merge and not yet in a published tag; 47bfc70046 (C0, the owner-takeover merge of d5a1104d6e into b0b4d5a3c4), added for ICM 3.3.0-trial.3 (CP-ctx-103), is on local agent/cp-ocp-097-owner-takeover and not yet in a published tag",
     "maintainerOnly": [
         {
             "commit": "9d75c7495ee577509fd158c2c6ac752880e8f3c0",
@@ -54,7 +54,7 @@
     ],
     "public": [
         {
-            "commit": "21e32117e2ca05a73f7529d3604cd097b2dcc2ba",
+            "commit": "47bfc70046df162af9f3781813bb630c780f84c0",
             "sites": [
                 "c0-pin.json",
                 "tests/fixtures/icm3-a1.json",
@@ -68,7 +68,7 @@
             ]
         },
         {
-            "commit": "9ddacac7351a41a51acc674b47a747d2b8289bbd",
+            "commit": "09a6cf0d73cda5accda8beaae8928931d3288423",
             "sites": [
                 "lib/host/v2/cache-anchor.ts",
                 "lib/host/v2/replay.ts",

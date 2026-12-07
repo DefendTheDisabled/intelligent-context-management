@@ -67,7 +67,7 @@ export function translateArgs(tool: Stage["tool"], args: any, rows: readonly Inp
     return out
 }
 
-/** Same event/through input for both runners. IDs follow projector.ts at ae46ce0103 (the same forkedID at 9ddacac735). */
+/** Same event/through input for both runners. IDs follow projector.ts at ae46ce0103 (the same forkedID at 09a6cf0d73). */
 export function forkInput(name: string, target: string, rows: readonly Pick<InputRow, "seq">[]) {
     return {
         sessionID: target,

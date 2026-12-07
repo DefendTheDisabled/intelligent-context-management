@@ -476,7 +476,7 @@ test("M1b-A10 unparsed user-shell diagnostic collector: warns once with rowID on
     )
     const plainAgent = `<shell id="${SHELL_ID}" state="completed">\nbackground completion notice\n</shell>`
     const plainRestart = `<shell id="${SHELL_ID}" state="completed">\nrestart notice\n</shell>`
-    // CP-ctx-101 C9: Core since the v2.4.3 merge (9ddacac735, shell/result.ts::notification).
+    // CP-ctx-101 C9: Core since the v2.4.3 merge (09a6cf0d73, shell/result.ts::notification).
     const newHead = `${USER_SHELL_PREFIX}<background-result kind="shell" id="${SHELL_ID}" state="completed" command="${COMMAND}">\n`
     const newTail = "\n</background-result>"
     const newGood = newHead + BODY + newTail

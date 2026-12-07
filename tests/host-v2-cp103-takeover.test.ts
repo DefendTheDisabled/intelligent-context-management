@@ -2,7 +2,7 @@
 // S4 (tenure fence), M5 (a warm entry meets a session another owner took over) and the block-ID
 // ceiling. The rewind-with-a-surviving-earlier-mark case is composed from view facts (the fake cannot
 // write an earlier same-owner mark beside a later takeover cheaply); every takeover below the unit
-// tests runs on the C0 fake's own takeover driver (pin 21e32117e2).
+// tests runs on the C0 fake's own takeover driver (pin 47bfc70046).
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { createFake } from "../.c0/packages/core/test/acf/context/fake"
@@ -127,7 +127,7 @@ test("CP-103 block numbers: the census counts every safe-integer blockId, foreig
     assert.equal(censusBlockId({ blockId: 12 }), 12)
 })
 
-// --- On the C0 fake's own takeover driver (pin 21e32117e2). ---
+// --- On the C0 fake's own takeover driver (pin 47bfc70046). ---
 
 type Fake = ReturnType<typeof createFake>
 /** Another context-management plugin: a minimal owner that accepts every session. */

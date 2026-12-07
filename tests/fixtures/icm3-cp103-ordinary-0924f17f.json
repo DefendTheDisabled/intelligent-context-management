@@ -1,5 +1,5 @@
 {
- "provenance": "Recorded by tests/host-v2-cp103-ordinary.test.ts run at ICM 0924f17f (git archive, its own fixture and code) on C0 21e32117e2 (the CP-103 pin; additive over 0924f17f's 0c14d3e5d4 for sessions without a takeover), Dec 5 2026, Partner-Opus ses_dc1a1d107ffe",
+ "provenance": "Recorded by tests/host-v2-cp103-ordinary.test.ts run at ICM 0924f17f (git archive, its own fixture and code) on C0 47bfc70046 (the CP-103 pin; additive over 0924f17f's 0c14d3e5d4 for sessions without a takeover), Dec 5 2026, Partner-Opus ses_dc1a1d107ffe",
  "allow": [
   {
    "name": "seed",
