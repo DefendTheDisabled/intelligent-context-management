@@ -8,7 +8,7 @@ development session.
 
 ---
 
-## [3.3.0] — not yet released
+## [3.3.0] — 2026-12-08
 
 ICM for acf-opencode's merge of upstream OpenCode v2.4.3. It carries the changes of the 3.2.0 and 3.3.0 trial builds,
 which ran in our daily use and were not published on their own; there is no public 3.2.0. It reads OpenCode v2.4.3's
